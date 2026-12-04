@@ -10,13 +10,36 @@ On the six-task N1X smoke test, both stock models tied their best loop variant a
 
 The local reasoning tasks, including the newly generated short and long sets, are smoke tests for serving, scoring, and failure modes. Use standardized evaluations to rank candidates for reasoning quality.
 
-### Next evaluation round
+### Serving decision
 
-Stop extending individual answers to rank candidates. Freeze a representative set of MATH-500 and GPQA questions before each round, and run matched candidate pairs in batches capped at 20 minutes per benchmark. Use separate independent batches to expand coverage; aggregate paired outcomes across batches without treating retries or answer-order variants as new questions. Preserve cap hits as unresolved and report completed accuracy, correct answers within 120 seconds, output lengths, and latency separately. Report uncertainty and the number of independent items; do not rank on a handful of examples.
+Use stock inference for the N1X serving profiles. The completed comparisons did not establish a repeatable accuracy or latency gain that justifies deploying layer replay or LoopCD. The dense Qwen correction reproduced on one problem. Broader matched screens did not establish a quality improvement. Keep the diagnostics and results for reference.
 
-Prioritize stock versus the trained two-visit adapter with LoopCD, with matched bare and trained-only controls where the time budget permits. Compare trained two and three visits on additional batches rather than inferring their quality from one item. Keep VarLoop as a separate model comparison. Requalify only failures that could materially change interpretation, using a prespecified retry budget; retain original results and avoid repeated cap increases on a single item.
+Where the caller has an independent verifier, allow one stock retry after a failed check and account for both attempts.
 
-### Candidates for standardized evaluation
+### LoopCD version and applicability
+
+As checked December 3, 2026, Apple's LoopCD paper lists one revision, v1 from October 1. The paper defines fixed Hidden guidance and fixed or adaptive Logits guidance. Hidden extrapolates the final residual away from a reference visit before a single coda and head. Logits runs a separate readout for the reference visit. Adaptive Logits scales the strength by one minus the unguided top-two probability gap. With a stateful coda, a faithful reference readout needs its own history across tokens. [Apple paper](https://arxiv.org/abs/2610.02185) · [Merged Inkling MLX implementation](https://github.com/ddalcu/mlx-serve/pull/1348)
+
+A different paper by Yu et al. also calls its method LoopCD. It uses loop-wise logit contrast with a plausibility filter. Treat these as two research methods, with their own settings and reference choice. [EMNLP paper](https://aclanthology.org/2026.emnlp-main.1367/)
+
+The local dense Qwen tests used a fixed strength of 0.15, the preceding visit, RMS matching and a thinking-only mask. At two visits the preceding visit is the first visit. Flash Next's fixed Hidden experiment instead used RMS matching over four residual streams. The local DeepSeek experiment applied a fixed extrapolation to its full hyper-connection stream. These are scoped Hidden experiments. Research results for adaptive Logits require their own validation.
+
+The December 1 trained Flash Next release is a stronger candidate than another bare four-layer replay sweep. Its pinned v3.1 checkpoint repeats physical layers 16–31, includes trained entry and mixing, router and coda LoRA, and uses two visits by default. The checkpoint config sets LoopCD to zero. Its author-reported 46/50 versus 40/50 GPQA result is evidence for the trained configuration and gives no isolated LoopCD effect. The native pilot's four-layer, four-coefficient adapter cannot load this sidecar. Qualify the new trained artifact on the existing base before isolating an optional contrastive exit. [Flash Next release and scorecard](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next) · [Pinned checkpoint config](https://huggingface.co/sliderforthewin/Looped-Qwen3.8-Flash-Next/blob/e494c4da2b1461e128e3034f1a006148dbd50d9f/ckpt_final.json)
+
+The December 1 DeepSeek adapter targets layers 24–35, a separate trained configuration from the local 15–18 and 11–14 replays. In the author's matched-depth MXFP4 run, two visits scored 28/33 without LoopCD and 27/33 with it. The reported low-bit gain compares stock against a combined trained recurrence and LoopCD configuration. It does not isolate the exit. [DeepSeek paired scorecard](https://blog.tiltastech.com/projects/looped-deepseek-v41-recurrent-depth/)
+
+The paper-style Hidden exit reproduced the known dense Qwen correction and gave identical tokens to the local exit on both matched prompts. The fresh item reached the cap in both arms. If research resumes, the published trained Flash Next adapter is the strongest remaining candidate for native parity. Its unguided exit gives a baseline for measuring the effect of Hidden guidance at the same depth. [Local version comparison and evidence](docs/evidence/experiments/n1x-layer-loop-2026-11-30.md)
+
+### Four accuracy experiments
+
+1. **Verifier-triggered Flash Next retry.** Run stock once. For a failed local check, compare stock retry and two-visit replay retry with the same feedback and output budget. Count corrections and charge both attempts to each policy. A benchmark key can test the policy offline. A serving trigger needs a verifier available at request time.
+2. **Train Flash Next re-entry.** Fit a small adapter at the 19-to-16 boundary with the block entrance and first visit output as inputs. Start at the bare-replay function and freeze base weights. Separate training, tuning, and held-out items. Compare stock, bare two visits, trained two visits, and the same trained exit with LoopCD.
+3. **Split VarLoop depth.** Select the first token with one visit, then reconstruct causal histories at three visits before continuing. Include all reconstruction and process startup in time. Compare fixed one and fixed three. When the first token matches fixed three, verify the continuation matches it too.
+4. **DeepSeek loop range.** Earlier development results selected 11-14 over 15-18 and 19-22. Check 11-14 on fresh standardized questions against stock and 15-18 at the same plain exit and visit count. Keep gains and regressions paired by item and separate completion from the 120-second serving target.
+
+The paired retries corrected the same fresh GPQA failure with or without replay. The fitted Flash Next adapter and both controls tied on GPQA and MATH-500. Resident VarLoop split preserved fixed-three output on the two tested reasoning prompts and added full-depth rebuild work. On fresh GPQA and MATH-500, stock DeepSeek scored 4/4 versus 3/4 at either replay range. Retain the tested stock serving profiles. These conclusions apply to the measured samples. [Results and reproducibility details](docs/evidence/experiments/n1x-layer-loop-2026-11-30.md)
+
+### Candidates if research resumes
 
 | Priority | Candidate | Matched comparison |
 |---|---|---|

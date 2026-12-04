@@ -280,10 +280,26 @@ def main():
                                  check=True, capture_output=True, text=True)
         assert "decode passes [2, 2, 2, 2, 2]" in lowered.stderr
         assert lowered.stdout.split(",")[0] == fixed.stdout.split(",")[0]
+        for backend in ["cpu", "cuda"] if args.cuda else ["cpu"]:
+            split_cmd = [exe, "-m", str(template), "--backend", backend]
+            shallow = subprocess.check_output(
+                [*split_cmd, "--tokens", "1,2,3", "--passes", "1", "-n", "1"], text=True
+            ).strip()
+            continued = subprocess.check_output(
+                [*split_cmd, "--tokens", f"1,2,3,{shallow}", "--passes", "3", "-n", "5"], text=True
+            ).strip()
+            split = subprocess.run(
+                [*split_cmd, "--tokens", "1,2,3", "--passes", "3", "--prefill-passes", "1",
+                 "-n", "6", "--timings"], check=True, capture_output=True, text=True
+            )
+            assert split.stdout.strip() == f"{shallow},{continued}"
+            assert "full-depth backfill 3 tokens" in split.stderr
+            assert "decode 5 steps" in split.stderr
         for inputs in (
             ["--tokens", "64"],
             ["--tokens", "1", "--passes", "0"],
             ["--tokens", "1", "--passes", "6"],
+            ["--tokens", "1", "--passes", "3", "--prefill-passes", "3"],
         ):
             assert (
                 subprocess.run(

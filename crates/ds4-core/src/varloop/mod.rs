@@ -210,6 +210,14 @@ impl Session {
         Ok(())
     }
 
+    /// Discard all token histories and restore the session's configured depth.
+    /// The caller must replay the prefix before continuing at that depth.
+    pub fn reset_to_full_depth(&mut self) {
+        self.state.fill_with(History::default);
+        self.position = 0;
+        self.active_passes = self.shape.passes;
+    }
+
     /// Append one token. Only project the vocabulary when the caller needs logits.
     pub fn step(&mut self, token: u32, logits: bool) -> Result<Option<Row>> {
         let s = &self.shape;

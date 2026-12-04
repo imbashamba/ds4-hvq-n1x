@@ -11,8 +11,9 @@ use std::{
 const HELP: &str = concat!(
     "ds4-varloop -m MODEL.gguf (--tokens 1,2,3 | -p TEXT) [--passes 1..5] ",
     "[-n COUNT] [--backend cpu|cuda] [--dump-logits FILE | --dump-last-logits FILE] ",
-    "[--timings] [--adaptive-margin FLOAT] [--stop-token ID]\n",
-    "-p takes raw completion text. Logit dumps use little-endian FP32."
+    "[--timings] [--adaptive-margin FLOAT | --prefill-passes COUNT] [--stop-token ID]\n",
+    "-p takes raw completion text. Logit dumps use little-endian FP32. ",
+    "--prefill-passes chooses the first token at lower depth, then rebuilds the prefix at --passes."
 );
 
 fn run() -> Result<(), String> {
@@ -23,6 +24,7 @@ fn run() -> Result<(), String> {
     let mut cuda = cfg!(feature = "varloop-cuda");
     let mut timings = false;
     let mut adaptive_margin = None;
+    let mut prefill_passes = None;
     let mut stop_token = None;
     let mut dump_all = false;
     while let Some(arg) = it.next() {
@@ -49,6 +51,12 @@ fn run() -> Result<(), String> {
                 )
             }
             "--passes" => passes = Some(v.parse().map_err(|_| "invalid pass count")?),
+            "--prefill-passes" => {
+                prefill_passes = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| "invalid prefill pass count")?,
+                )
+            }
             "--stop-token" => {
                 stop_token = Some(v.parse::<usize>().map_err(|_| "invalid stop token")?)
             }
@@ -98,7 +106,17 @@ fn run() -> Result<(), String> {
     if adaptive_margin.is_some() && passes != Some(4) {
         return Err("adaptive margin requires --passes 4".into());
     }
+    if let Some(shallow) = prefill_passes {
+        if adaptive_margin.is_some() || !passes.is_some_and(|full| shallow > 0 && shallow < full) {
+            return Err(
+                "--prefill-passes requires a larger --passes and no adaptive margin".into(),
+            );
+        }
+    }
     let mut model = Session::open(&path, passes, cuda)?;
+    if let Some(shallow) = prefill_passes {
+        model.lower_passes(shallow)?;
+    }
     // Refuse to truncate the mapped model or a previously saved run.
     let mut writer = dump
         .map(|p| File::create_new(p).map(BufWriter::new))
@@ -124,6 +142,7 @@ fn run() -> Result<(), String> {
     let mut decode_steps = 0;
     let mut depth = passes.unwrap_or_default();
     let mut decode_passes = Vec::new();
+    let mut backfill = std::time::Duration::ZERO;
     for i in 0..count {
         let values = logits.take().unwrap();
         if !values.iter().all(|v| v.is_finite()) {
@@ -149,6 +168,15 @@ fn run() -> Result<(), String> {
             write!(out, "{}{best}", if i == 0 { "" } else { "," }).map_err(|e| e.to_string())?;
         }
         if i + 1 < count {
+            if i == 0 && prefill_passes.is_some() {
+                // Deeper visits have no prefix history after shallow prefill.
+                let begin = Instant::now();
+                model.reset_to_full_depth();
+                for &token in &tokens {
+                    let _ = model.step(token, false)?;
+                }
+                backfill = begin.elapsed();
+            }
             if let Some(margin) = adaptive_margin.filter(|_| depth == 4) {
                 let second = values
                     .iter()
@@ -172,12 +200,19 @@ fn run() -> Result<(), String> {
         eprintln!("prefill passes 4; decode passes {decode_passes:?}");
     }
     if timings {
+        if !backfill.is_zero() {
+            eprintln!(
+                "full-depth backfill {} tokens {:.3} ms",
+                tokens.len(),
+                backfill.as_secs_f64() * 1000.
+            );
+        }
         eprintln!(
             "prefill {} tokens {:.3} ms, decode {} steps {:.3} ms",
             tokens.len(),
             decode_start.duration_since(start).as_secs_f64() * 1000.,
             decode_steps,
-            decode_start.elapsed().as_secs_f64() * 1000.
+            (decode_start.elapsed() - backfill).as_secs_f64() * 1000.
         );
     }
     writeln!(out).map_err(|e| e.to_string())
