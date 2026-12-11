@@ -1,10 +1,11 @@
 /* Included by the native CUDA backend; no host or Rust ABI state escapes. */
 #include "cuda/ling3vl_primitives.cuh"
+#include "ds4_ling31.h"
 
-extern "C" int ds4_gpu_ling3vl_router(
+extern "C" int ds4_gpu_l31_router(
         ds4_gpu_tensor *ids, ds4_gpu_tensor *weights, const ds4_gpu_tensor *logits,
         const void *map, uint64_t size, uint64_t offset, uint32_t rows,
-        float weight_scale) {
+        float weight_scale, ds4_ling_route mode) {
     const uint64_t bias_bytes = LING_EXPERTS * sizeof(float);
     if (!ids || !weights || !logits || !map || !rows || rows > INT_MAX ||
         offset > size || bias_bytes > size - offset ||
@@ -15,10 +16,17 @@ extern "C" int ds4_gpu_ling3vl_router(
     const float *bias = (const float *)cuda_model_range_ptr(
         map, offset, bias_bytes, "ling3vl router bias");
     if (!bias) { return 0; }
-    ling3vl_router<<<rows, 256, 0, ds4_current_stream()>>>(
+    const auto router = mode == DS4_LING_ROUTE_GROUPED ? ling3vl_group_router : ling3vl_router;
+    router<<<rows, LING_GROUPS * 32, 0, ds4_current_stream()>>>(
         (int *)ids->ptr, (float *)weights->ptr, (const float *)logits->ptr,
         bias, weight_scale);
     return cuda_ok(cudaGetLastError(), "Ling-3.0 grouped router");
+}
+
+extern "C" int ds4_gpu_ling3vl_router(
+        ds4_gpu_tensor *ids, ds4_gpu_tensor *weights, const ds4_gpu_tensor *logits,
+        const void *map, uint64_t size, uint64_t offset, uint32_t rows, float scale) {
+    return ds4_gpu_l31_router(ids, weights, logits, map, size, offset, rows, scale, DS4_LING_ROUTE_SERIAL);
 }
 
 /* `positions` is the interleaved [t, h, w] triple per row. `head_stride` and
@@ -28,11 +36,11 @@ extern "C" int ds4_gpu_ling3vl_mrope(
         ds4_gpu_tensor *x, const ds4_gpu_tensor *positions,
         const ds4_gpu_tensor *inv_freq, uint32_t rows, uint32_t heads,
         uint32_t head_stride, uint32_t offset, uint32_t rotary,
-        uint32_t section_t, uint32_t section_h, float attn_factor) {
+        uint32_t section_t, uint32_t section_h, uint32_t hw_pairs, float attn_factor) {
     const uint32_t half = rotary / 2u;
     if (!x || !positions || !inv_freq || !rows || !heads || !rotary ||
         (rotary & 1u) || offset + rotary > head_stride ||
-        section_t + section_h > half ||
+        section_t + section_h > half || hw_pairs > half ||
         !isfinite(attn_factor) || attn_factor <= 0.0f ||
         (uint64_t)rows > UINT64_MAX / heads / head_stride) { return 0; }
     const uint64_t values = (uint64_t)rows * heads * head_stride;
@@ -44,7 +52,7 @@ extern "C" int ds4_gpu_ling3vl_mrope(
     ling3vl_mrope<<<(pairs + 255u) / 256u, 256, 0, ds4_current_stream()>>>(
         (float *)x->ptr, (const int32_t *)positions->ptr,
         (const float *)inv_freq->ptr, heads, head_stride, offset, half,
-        section_t, section_t + section_h, pairs, attn_factor);
+        section_t, section_t + section_h, hw_pairs, pairs, attn_factor);
     return cuda_ok(cudaGetLastError(), "Ling-3.0 M-RoPE");
 }
 

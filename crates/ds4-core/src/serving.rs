@@ -687,6 +687,14 @@ pub fn native_ctx_default(caps: ServingCaps) -> Option<u32> {
     }
 }
 
+/// Whether a boot at `ctx` encodes media. A serial media graph keeps its own
+/// full-context bank beside the text lane's, so above the native context such
+/// a family serves text only (Ling-3.2 at 1,048,576: another 5.9 GiB bank and
+/// the 2 GiB tower workspace exceed one 128 GB host).
+pub(crate) fn serves_media(caps: ServingCaps, ctx: i32) -> bool {
+    !caps.media_serial || native_ctx_default(caps).map_or(true, |native| ctx <= native as i32)
+}
+
 pub fn serving_caps(family: ModelFamily, variant: Variant) -> ServingCaps {
     // V4.1 has no ds4_session, but its native prompt-end checkpoint provides
     // exact prefix reuse and KVC disk restoration. Common off|exact|auto
@@ -957,7 +965,8 @@ pub fn serving_caps(family: ModelFamily, variant: Variant) -> ServingCaps {
             qualified_ctx: None,
             qualified_banks: None,
             qualified_prompt: None,
-            media_serial: false,
+            // Ling-3.2 media runs on the serial graph beside text banks.
+            media_serial: variant == Variant::Ling32FlashVq,
         },
         // Banks own their KV rows (FP8 full-layer rows, sliding rings) over
         // graph 0's scratch; partial reuse checkpoints the rings' windows.
@@ -1401,9 +1410,14 @@ pub fn resolve_plan(
             quote: None,
         };
     };
-    // The native open refuses Beam banks beside the DFlash2 drafter, so the
-    // drafter puts Beam on its serial lane.
-    let caps = if caps.family == ModelFamily::BeamVq && req.mtp_path.is_some() {
+    // Beam cannot open banks beside DFlash2. On Gemma, an explicit draft
+    // request takes the serial lane when the operator left bank width on auto.
+    let serial_sidecar = match caps.family {
+        ModelFamily::BeamVq => req.mtp_path.is_some(),
+        ModelFamily::Gemma4Vq => req.max_seqs == MaxSeqs::Auto && req.mtp_mode == MtpMode::On,
+        _ => false,
+    };
+    let caps = if serial_sidecar {
         ServingCaps {
             banks: BankLane::Serial,
             bank_support: Support::None,
@@ -1476,6 +1490,7 @@ pub fn resolve_plan(
         caps.family,
         ModelFamily::Glm53
             | ModelFamily::Glm53Vq
+            | ModelFamily::Gemma4Vq
             | ModelFamily::Ling31Vq
             | ModelFamily::Hy4
             | ModelFamily::Xing41Vq
@@ -1602,6 +1617,12 @@ pub fn resolve_plan(
         issues.push(warn(
             "media_serial",
             "image requests use the serial lane beside text banks",
+        ));
+    }
+    if !serves_media(caps, req.ctx) {
+        issues.push(warn(
+            "media_text_only",
+            format!("ctx {} above the native context serves text only", req.ctx),
         ));
     }
 
@@ -1819,6 +1840,7 @@ impl ServingCaps {
             Variant::Glm53Flash => "glm5-next",
             Variant::Glm53FlashVq => "GLM-5.3-Flash-VQ",
             Variant::Ling31FlashVq => "ling31_vq",
+            Variant::Ling32FlashVq => "ling32_vq",
             Variant::BeamVq => "beam_vq",
             Variant::MinimaxVq => "minimax_m3_vq",
             Variant::Xing41PreviewVq => "xing41_vq",
@@ -2441,8 +2463,11 @@ fn partial_block(
 ) -> Option<PartialBlock> {
     if driver == BankDriver::Absent {
         // These serial graphs restore their retained window at a common prefix.
-        return (!matches!(family, ModelFamily::Ernie55Vq | ModelFamily::Xing41Vq))
-            .then_some(PartialBlock::Lane);
+        return (!matches!(
+            family,
+            ModelFamily::Ernie55Vq | ModelFamily::Xing41Vq | ModelFamily::Gemma4Vq
+        ))
+        .then_some(PartialBlock::Lane);
     }
     (facts.partial_reuse == Some(false)).then_some(PartialBlock::Runtime)
 }
@@ -3971,6 +3996,45 @@ mod tests {
     }
 
     #[test]
+    fn gemma4_draft_selects_serial() {
+        let mut req = ServingRequest {
+            backend: Backend::Cuda,
+            ctx: 8192,
+            mtp_mode: MtpMode::On,
+            mtp_path: Some("assistant.gguf".into()),
+            mtp_draft: Some(2),
+            prefix_reuse: PrefixReuse::Partial,
+            ..ServingRequest::default()
+        };
+        let resolve = |r| plan(r, ModelFamily::Gemma4Vq, Variant::Gemma4A4bVq);
+        let auto = resolve(req.clone());
+        assert!(auto.may_listen(), "{:?}", auto.issues);
+        assert!(auto.uses_serial_mtp());
+        assert_eq!(auto.effective.prefix_reuse, ReuseKind::Partial);
+        assert_eq!(auto.effective.max_seqs, 1);
+
+        req.mtp_draft = Some(crate::GEMMA4_MTP_DRAFTS + 1);
+        assert!(resolve(req.clone())
+            .issues
+            .iter()
+            .any(|i| i.code == "mtp_draft"));
+        req.mtp_draft = Some(crate::GEMMA4_MTP_DRAFTS);
+        for n in [1, 2] {
+            req.max_seqs = MaxSeqs::Fixed(n);
+            assert!(resolve(req.clone())
+                .issues
+                .iter()
+                .any(|i| i.code == "mtp_lane"));
+        }
+        req.max_seqs = MaxSeqs::Auto;
+        req.mtp_mode = MtpMode::Auto;
+        let banks = resolve(req);
+        assert!(banks.may_listen());
+        assert_eq!(banks.effective.mtp_mode, MtpMode::Off);
+        assert!(banks.effective.max_seqs > 1);
+    }
+
+    #[test]
     fn glm_vq_mtp_contract() {
         let family = ModelFamily::Glm53Vq;
         let variant = Variant::Glm53FlashVq;
@@ -4602,6 +4666,22 @@ mod tests {
         assert!(p.issues.iter().any(|i| i.code == "disk_unverified"));
         assert_eq!(p.caps.unwrap().snapshot, Support::Present);
         assert!(p.issues.iter().any(|i| i.code == "media_serial"));
+    }
+
+    #[test]
+    fn ling32_yarn_serves_text_only() {
+        let at = |ctx| {
+            let req = ServingRequest {
+                ctx,
+                ..ServingRequest::default()
+            };
+            plan(req, ModelFamily::Ling31Vq, Variant::Ling32FlashVq)
+                .issues
+                .iter()
+                .any(|i| i.code == "media_text_only")
+        };
+        assert!(!at(262_144));
+        assert!(at(1_048_576));
     }
 
     #[test]

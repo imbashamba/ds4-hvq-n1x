@@ -67,6 +67,7 @@
 /naive-n05-flash-spark-handoff/
 /ling-3.1-flash-vq-handoff/
 /ling-3.1-flash-1019-vq-handoff/
+/ling-3.2-flash-vq-handoff/
 /xing4.1-preview-vq-handoff/
 /ds4_native
 /ds4_server_test
@@ -245,8 +246,10 @@ tests/naive_banks
 /tests/libglm_vq_mma.so
 /tests/glm_vq_quality
 /tests/ling31_quality
+/tests/ling32_goldens
 /tests/beam_quality
 /tests/minimax_quality
+/tests/gemma4_quality
 /tests/hy4_quality
 /tests/ernie55_quality
 /tests/test_hy4_cuda
@@ -294,6 +297,7 @@ tests/naive_banks
 /glm-vq-gate
 /tests/test_glm_vq_flash
 /tests/test_glm_vq_q4p
+/tests/test_glm_vq_q4f8
 /tests/test_glm_vq_kda
 /tests/test_glm_vq_verify
 /tests/test_glm_vq_res
@@ -305,6 +309,7 @@ tests/naive_banks
 
 # tools/minimax_h3 host driver outputs
 /tools/minimax_h3/ppm_diff
+
 
 # Reference-suite binaries (`make tests/h3-<name>`). The sources live in
 # /tests/h3/, which this rule does not cover.
@@ -328,8 +333,15 @@ tests/naive_banks
 /tests/gemma4_q4_decode
 /tests/gemma4_mtp_gate
 /tests/gemma4_ring
+/tests/gemma4_drafter_knob
 /tests/test_inkling2_res
 /tests/test_inkling2_attn
 
-@ # Test scripts
+# Test scripts
 Test-Ds4.ps1
+
+# Regenerable indexes (project rule 12.4)
+/.callgraph-index.bin
+/graphify-rs-out/
+/.rag-index/
+/tests/gemma4_q8_down_gate

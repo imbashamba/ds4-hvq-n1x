@@ -178,6 +178,12 @@ int ds4_session_sync_ling3vl(ds4_session *s, const ds4_tokens *prompt,
     (void)s; (void)prompt; (void)images; (void)image_count; (void)err; (void)errlen;
     STUB("ds4_session_sync_ling3vl");
 }
+int ds4_session_sync_ling32(ds4_session *s, const ds4_tokens *prompt,
+                            const ds4_ling32_span *spans, uint32_t count,
+                            char *err, size_t errlen) {
+    (void)s; (void)prompt; (void)spans; (void)count; (void)err; (void)errlen;
+    STUB("ds4_session_sync_ling32");
+}
 int ds4_session_sync_step37(ds4_session *s, const ds4_tokens *prompt,
                              const ds4_step37_pixels *crops, uint32_t crop_count,
                              char *err, size_t errlen) {
@@ -215,6 +221,16 @@ int ds4_session_step37_trial(ds4_session *s, int first, int max_tokens,
     (void)s; (void)first; (void)max_tokens; (void)tokens; (void)target;
     (void)cap; (void)err; (void)errlen;
     STUB("ds4_session_step37_trial");
+}
+int ds4_host_gemma4_trial(ds4_session *s, int first, int max_tokens,
+        int *tokens, int *target, int cap, char *err, size_t len) {
+    (void)s; (void)first; (void)max_tokens; (void)tokens; (void)target; (void)cap;
+    (void)err; (void)len;
+    STUB("ds4_host_gemma4_trial");
+}
+int ds4_host_gemma4_commit(ds4_session *s, int keep, char *err, size_t len) {
+    (void)s; (void)keep; (void)err; (void)len;
+    STUB("ds4_host_gemma4_commit");
 }
 int ds4_session_step37_commit(ds4_session *s, int keep, char *err, size_t errlen) {
     (void)s; (void)keep; (void)err; (void)errlen;

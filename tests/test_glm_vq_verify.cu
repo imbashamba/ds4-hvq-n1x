@@ -116,13 +116,19 @@ static int q4m_case(uint32_t rows, uint32_t cols, uint32_t tokens) {
     for (auto &v : x) { v = __bfloat162float(__float2bfloat16_rn(nd(rng))); }   // graph inputs are BF16-rounded
     uint8_t *dw = up(w); float *dx = up(x), *dy;
     CK(cudaMalloc(&dy, (size_t)tokens * rows * 4));
-    CK(glmvq_q4m_decode(dw, dx, dy, rows, cols, tokens, 0, GLMVQ_LAUNCH_PLAIN));
+    CK(glmvq_q4m_decode(dw, dx, dy, rows, cols, tokens, 0, GLMVQ_LAUNCH_PLAIN, GLMVQ_Q4M_FIT_ROW));
     CK(cudaDeviceSynchronize());
     auto got = down(dy, (size_t)tokens * rows);
     std::vector<float> staged;
     if (blocks > GLMVQ_Q4M_CHUNK && blocks <= GLMVQ_Q4M_ROW) {
         CK(glmvq_q4m_decode(dw, dx, dy, rows, cols, tokens, 0, GLMVQ_LAUNCH_PLAIN, GLMVQ_Q4M_STAGED));
         staged = down(dy, (size_t)tokens * rows);
+    }
+    bool same = true;
+    if (blocks <= GLMVQ_Q4M_CHUNK) {
+        CK(glmvq_q4m_decode(dw, dx, dy, rows, cols, tokens, 0, GLMVQ_LAUNCH_PLAIN, GLMVQ_Q4M_STAGED));
+        CK(cudaDeviceSynchronize());
+        same = got == down(dy, (size_t)tokens * rows);
     }
     uint32_t differ = 0, beyond = 0, failures = 0;
     for (uint32_t r = 0; r < rows; r++) {
@@ -150,7 +156,7 @@ static int q4m_case(uint32_t rows, uint32_t cols, uint32_t tokens) {
             }
         }
     }
-    const bool ok = !failures && differ * 50 <= rows * tokens;
+    const bool ok = same && !failures && differ * 50 <= rows * tokens;
     printf("q4 mma %ux%u tokens=%u: %u differ, %u beyond one ulp, %u failed %s\n",
         rows, cols, tokens, differ, beyond, failures, ok ? "ok" : "FAIL");
     cudaFree(dw); cudaFree(dx); cudaFree(dy);
@@ -547,6 +553,7 @@ int main(int argc, char **argv) {
     CK(glmvq_q4m_prepare());
     for (uint32_t tokens : {2u, 3u, 8u}) {
         failures += q4m_case(1024, 4096, tokens);   // KDA q/k/v rows
+        failures += q4m_case(997, 1280, tokens);    // Ling shared expert, five blocks
         failures += q4m_case(1000, 1536, tokens);   // q_b: partial last stage and row tile
         failures += q4m_case(1024, 4608, tokens);   // Inkling 2: 18-block rows, one stage
         failures += q4m_case(1000, 4352, tokens);   // 17 blocks: an idle warp and a row tail

@@ -105,11 +105,19 @@ name = "ling31_mtp_gate"
 required-features = ["native"]
 
 [[example]]
+name = "ling32_goldens"
+required-features = ["native"]
+
+[[example]]
 name = "beam_quality"
 required-features = ["native"]
 
 [[example]]
 name = "ernie55_quality"
+required-features = ["native"]
+
+[[example]]
+name = "gemma4_quality"
 required-features = ["native"]
 
 [[example]]

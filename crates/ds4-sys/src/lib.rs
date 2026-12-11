@@ -349,6 +349,16 @@ pub struct ds4_bridge_step37_pixels {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct ds4_bridge_ling32_span {
+    pub first: *const f32,
+    pub second: *const f32,
+    pub token_offset: u32,
+    pub grid_h: u32,
+    pub grid_w: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct ds4_bridge_inkling_audio {
     pub codes: *const i32,
     pub code_count: u64,
@@ -757,6 +767,16 @@ extern "C" {
         errlen: usize,
     ) -> c_int;
 
+    pub fn ds4_bridge_sync_ling32(
+        s: *mut ds4_bridge_session,
+        tokens: *const i32,
+        n_tokens: c_int,
+        spans: *const ds4_bridge_ling32_span,
+        count: u32,
+        err: *mut c_char,
+        errlen: usize,
+    ) -> c_int;
+
     pub fn ds4_bridge_sync_inkling(
         s: *mut ds4_bridge_session,
         tokens: *const i32,
@@ -834,6 +854,24 @@ extern "C" {
     ) -> c_int;
 
     pub fn ds4_bridge_inkling_commit(
+        s: *mut ds4_bridge_session,
+        keep: i32,
+        err: *mut c_char,
+        errlen: usize,
+    ) -> c_int;
+
+    pub fn ds4_bridge_gemma4_trial(
+        s: *mut ds4_bridge_session,
+        first: i32,
+        max_tokens: i32,
+        tokens: *mut i32,
+        target: *mut i32,
+        cap: i32,
+        err: *mut c_char,
+        errlen: usize,
+    ) -> c_int;
+
+    pub fn ds4_bridge_gemma4_commit(
         s: *mut ds4_bridge_session,
         keep: i32,
         err: *mut c_char,

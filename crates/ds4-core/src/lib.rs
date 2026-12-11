@@ -115,6 +115,7 @@ pub use ling31_vq::Feature as Ling31Feature;
 
 pub use gemma4_vq::Gemma4VqFeature;
 pub use inkling2_vq::Feature as Inkling2Feature;
+pub use ling31_vq::media as ling32_media;
 pub use ling3vl::{Ling3VlError, Ling3VlLayer, Ling3VlPlan, Ling3VlVisionPlan};
 pub use mem::{
     snapshot_mem, MemCell as HostMemCell, MemCensus, MemObserve, MemSnap, MEMC_COUNT, MEMD_COUNT,
@@ -2252,6 +2253,22 @@ impl Model {
             tuning.vision_path =
                 minimax_vq::vision_path(Path::new(path)).map(|p| p.to_string_lossy().into_owned());
         }
+        // So does Ling-3.2 (read only while media encodes), at contexts that
+        // serve media.
+        let ling32_media = tuning.serving_budget.as_ref().map_or(true, |req| {
+            serving::serves_media(
+                serving_caps(identified.shape.family, identified.shape.variant),
+                req.ctx,
+            )
+        });
+        if identified.shape.variant == Variant::Ling32FlashVq && ling32_media {
+            tuning.vision_path = ling31_vq::vision_part(Path::new(path))
+                .map_err(|e| Error {
+                    code: 1,
+                    message: e.to_string(),
+                })?
+                .map(|p| p.to_string_lossy().into_owned());
+        }
         // So does Inkling-2 (read only for images).
         if identified.shape.family == ModelFamily::Inkling2Vq {
             tuning.vision_path =
@@ -2301,6 +2318,7 @@ impl Model {
             .transpose()?;
         let mem_policy = mem_policy::resolve(
             identified.shape.family,
+            identified.shape.variant,
             tuning.mem_floor_gb,
             tuning.mem_budget_mb,
         );
@@ -2860,6 +2878,7 @@ impl Session<'_> {
         if !matches!(
             self.host.family,
             ModelFamily::Step37
+                | ModelFamily::Gemma4Vq
                 | ModelFamily::Hy4
                 | ModelFamily::Ling3Vl
                 | ModelFamily::Dots3Note
@@ -3274,6 +3293,49 @@ impl Session<'_> {
                 ptrs.as_ptr(),
                 starts.len() as u32,
                 tag,
+                err.as_mut_ptr().cast(),
+                err.len(),
+            )
+        };
+        self.host.invalidate();
+        if rc != 0 {
+            return Err(fail(rc, &err));
+        }
+        self.host.replace_checkpoint(ids);
+        Ok(())
+    }
+
+    /// Ling-3.2 media: every placeholder run of `tokens` (a still, or one
+    /// frame pair of a video) through the tower, then a prefill from row 0.
+    pub fn sync_ling32_media(
+        &mut self,
+        tokens: &TokenBuffer,
+        visuals: &[&ling32_media::Visual],
+    ) -> Result<()> {
+        self.check_sync(tokens)?;
+        let ids = tokens.as_slice();
+        let runs =
+            ling32_media::runs(ids, visuals).map_err(|message| Error { code: 1, message })?;
+        let spans: Vec<_> = runs
+            .iter()
+            .map(|run| ds4_sys::ds4_bridge_ling32_span {
+                first: run.first.as_ptr(),
+                second: run.second.map_or(std::ptr::null(), <[f32]>::as_ptr),
+                token_offset: run.start,
+                grid_h: run.grid_h,
+                grid_w: run.grid_w,
+            })
+            .collect();
+        let mut err = [0u8; 512];
+        // The frames stay borrowed until this synchronous encode and refill
+        // returns; native keeps only the span geometry.
+        let rc = unsafe {
+            ds4_sys::ds4_bridge_sync_ling32(
+                self.raw.as_ptr(),
+                ids.as_ptr(),
+                ids.len() as i32,
+                spans.as_ptr(),
+                spans.len() as u32,
                 err.as_mut_ptr().cast(),
                 err.len(),
             )
@@ -3922,6 +3984,11 @@ impl Session<'_> {
         }
         if self.host.family == ModelFamily::Step37 {
             return self.eval_block_argmax::<4>(first, max_tokens, eos, limit);
+        }
+        if self.host.family == ModelFamily::Gemma4Vq {
+            return self.eval_block_argmax::<{ GEMMA4_MTP_DRAFTS as usize + 1 }>(
+                first, max_tokens, eos, limit,
+            );
         }
         if self.host.family == ModelFamily::Xing41Vq {
             return self.eval_block_argmax::<2>(first, max_tokens, eos, limit);
@@ -4758,6 +4825,8 @@ mod tests {
         static GLM_TRIAL_CALLS: Cell<u32> = const { Cell::new(0) };
         static GLM_FIRST: Cell<i32> = const { Cell::new(0) };
         static GLM_KEEP: Cell<i32> = const { Cell::new(0) };
+        static GEMMA_VERIFY: Cell<Option<(SpecVerifyFn, *mut std::ffi::c_void)>> = const { Cell::new(None) };
+        static GEMMA_KEEP: Cell<i32> = const { Cell::new(0) };
         static SYNC_KEEP: Cell<i32> = const { Cell::new(-1) };
     }
 
@@ -4786,6 +4855,52 @@ mod tests {
             STEP_GENERATION.with(|g| g.set(g.get() + 1));
         }
         1
+    }
+
+    #[no_mangle]
+    unsafe extern "C" fn ds4_bridge_gemma4_trial(
+        _s: *mut ds4_bridge_session,
+        first: i32,
+        max: i32,
+        tokens: *mut i32,
+        target: *mut i32,
+        cap: i32,
+        _err: *mut c_char,
+        _errlen: usize,
+    ) -> i32 {
+        if first < 0 {
+            if first == -2 {
+                STEP_GENERATION.with(|g| g.set(g.get() + 1));
+            }
+            return -1;
+        }
+        assert_eq!(first, 10);
+        assert!(cap >= 3 && max >= 3);
+        // The two draft tokens match their target rows.
+        unsafe {
+            std::ptr::copy_nonoverlapping([10, 11, 12].as_ptr(), tokens, 3);
+            if let Some((verify, ud)) = GEMMA_VERIFY.with(Cell::get) {
+                let mut rows = [[-80.0; 14]; 3];
+                for (i, row) in rows.iter_mut().enumerate() {
+                    row[11 + i] = 0.0;
+                }
+                verify(ud, rows[0].as_ptr(), 14, 14, tokens, 3, target);
+            } else {
+                std::ptr::copy_nonoverlapping([11, 12, 13].as_ptr(), target, 3);
+            }
+        }
+        3
+    }
+
+    #[no_mangle]
+    extern "C" fn ds4_bridge_gemma4_commit(
+        _s: *mut ds4_bridge_session,
+        keep: i32,
+        _err: *mut c_char,
+        _errlen: usize,
+    ) -> i32 {
+        GEMMA_KEEP.with(|value| value.set(keep));
+        0
     }
 
     #[no_mangle]
@@ -5005,19 +5120,10 @@ mod tests {
     #[no_mangle]
     extern "C" fn ds4_bridge_session_set_spec_sampler(
         _s: *mut ds4_bridge_session,
-        _verify: Option<
-            unsafe extern "C" fn(
-                *mut std::ffi::c_void,
-                *const f32,
-                usize,
-                u32,
-                *const i32,
-                u32,
-                *mut i32,
-            ),
-        >,
-        _ud: *mut std::ffi::c_void,
+        verify: Option<SpecVerifyFn>,
+        ud: *mut std::ffi::c_void,
     ) -> i32 {
+        GEMMA_VERIFY.with(|cb| cb.set(verify.map(|f| (f, ud))));
         0
     }
 
@@ -5048,14 +5154,19 @@ mod tests {
     #[no_mangle]
     extern "C" fn ds4_bridge_eval_speculative_argmax(
         _s: *mut ds4_bridge_session,
-        _first: i32,
-        _max: i32,
+        first: i32,
+        max: i32,
         _eos: i32,
-        _accepted: *mut i32,
-        _cap: i32,
+        accepted: *mut i32,
+        cap: i32,
         _err: *mut c_char,
         _errlen: usize,
     ) -> i32 {
+        if first == 10 && max == 3 && cap >= 3 {
+            // The combined native API commits the full matching prefix.
+            unsafe { std::ptr::copy_nonoverlapping([10, 11, 12].as_ptr(), accepted, 3) };
+            return 3;
+        }
         -1
     }
 
@@ -5412,6 +5523,60 @@ mod tests {
                 _ => &[],
             };
             assert_eq!(session.host.tokens(), expected);
+        }
+    }
+
+    #[test]
+    fn gemma_commits_host_cut() {
+        let sampled = Sampler {
+            temperature: 0.8,
+            top_p: 0.95,
+            ..Sampler::GREEDY
+        };
+        for sampler in [Sampler::GREEDY, sampled] {
+            let mut stream = None;
+            for keep in 1..=3 {
+                let mut session = std::mem::ManuallyDrop::new(Session {
+                    raw: NonNull::<ds4_bridge_session>::dangling(),
+                    shape: SHAPE_FLASH,
+                    host: SessionLedger::new(ModelFamily::Gemma4Vq, SessionBackend::Cuda, 1024, 64),
+                    _model: PhantomData,
+                    _not_send: PhantomData,
+                });
+                session.host.replace_checkpoint(&[9]);
+                let mut rng = 1;
+                let accepted = session
+                    .eval_speculative(10, 3, 99, sampler, &mut rng, &mut |p| {
+                        assert_eq!(p, [10, 11, 12]);
+                        keep
+                    })
+                    .unwrap();
+                assert_eq!(accepted, [10, 11, 12][..keep]);
+                assert_eq!(GEMMA_KEEP.with(Cell::get), keep as i32);
+                assert_eq!(session.host.tokens(), &[9, 10, 11, 12][..keep + 1]);
+                let pending = session.host.pending_draw.map(|draw| draw.token);
+                assert_eq!(pending, (sampler == sampled && keep == 3).then_some(13));
+                assert_eq!(rng != 1, sampler == sampled);
+                assert_eq!(rng, *stream.get_or_insert(rng));
+            }
+        }
+    }
+
+    #[test]
+    fn gemma_trial_error_invalidates_written_state() {
+        for first in [-1, -2] {
+            STEP_GENERATION.with(|g| g.set(1));
+            let mut session = std::mem::ManuallyDrop::new(Session {
+                raw: NonNull::<ds4_bridge_session>::dangling(),
+                shape: SHAPE_FLASH,
+                host: SessionLedger::new(ModelFamily::Gemma4Vq, SessionBackend::Cuda, 1024, 64),
+                _model: PhantomData,
+                _not_send: PhantomData,
+            });
+            session.host.replace_checkpoint(&[9]);
+            assert!(session.eval_speculative_argmax(first, 3, 99).is_err());
+            assert_eq!(session.host.valid, first == -1);
+            assert_eq!(session.generation(), session.native_generation());
         }
     }
 
