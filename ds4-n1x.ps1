@@ -110,6 +110,7 @@ switch ($Action) {
 .\ds4-n1x.ps1 stop                         Release the resident model and GPU cache
 .\ds4-n1x.ps1 prepare -Profile qwen38fn-best   Convert the W4 target, PLE and DFlash2 for native serving
 .\ds4-n1x.ps1 build                        Build the native hosts and run model-free smoke checks
+.\native\windows\build.ps1 -GgufServerOnly   Build the standalone DeepSeek server for start -Profile ds41f
 .\ds4-n1x.ps1 test                         Test the resident HTTP server, or the CLI when stopped
 .\ds4-n1x.ps1 run "What is two plus two?"  Generate one answer and exit
 
@@ -137,6 +138,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             ServerLog = $log
             Executable = $exe
             Built = Test-Path -LiteralPath $exe -PathType Leaf
+            ServerBuilt = Test-Path -LiteralPath $server -PathType Leaf
             Target = $Model
             FirstShard = $Model
             FirstShardPresent = Test-Path -LiteralPath $Model

@@ -5,6 +5,8 @@ param(
     [switch]$Smoke,
     [switch]$VarloopOnly,
     [switch]$GgufCpuOnly,
+    # Build the standalone DeepSeek HTTP endpoint without the all-family Rust hosts.
+    [switch]$GgufServerOnly,
     [string]$UnslothModel,
     # Explicitly reuse a previously compiled set of native objects.
     [switch]$Relink
@@ -42,6 +44,11 @@ try {
     $env:PATH = (Join-Path $env:CUDA_PATH 'bin/arm64') + ';' + $env:PATH
     $cudaLib = Join-Path $env:CUDA_PATH 'lib/arm64'
     $out = (New-Item -ItemType Directory -Force target/n1x).FullName
+    if ($GgufServerOnly) {
+        if ($UnslothModel -or $Relink -or $VarloopOnly) { throw 'Incompatible GGUF server build options.' }
+        & "$PSScriptRoot/build-gguf.ps1" -Out $out -CpuOnly:$GgufCpuOnly -Smoke:$Smoke
+        return
+    }
     $installed = Join-Path $out 'deps/vcpkg_installed'
     if (!$VarloopOnly) {
         Invoke-Checked $vcpkg @('install', '--triplet=arm64-windows', '--host-triplet=arm64-windows',
