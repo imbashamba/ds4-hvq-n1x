@@ -135,6 +135,9 @@ pub(super) fn serve_ds41(
                 | "-c"
                 | "--ctx"
                 | "--max-seqs"
+                | "--mtp-mode"
+                | "--mtp"
+                | "--mtp-draft"
                 | "--check-config"
         )
     }) {
@@ -158,14 +161,48 @@ pub(super) fn serve_ds41(
         Backend::Cpu => "cpu",
         _ => return Err("N1X requires CUDA or CPU".into()),
     };
-    if req.check_config {
-        return Ok(0);
+    let sibling = model
+        .parent()
+        .and_then(Path::parent)
+        .map(|dir| dir.join("dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"));
+    let draft = req
+        .mtp_path
+        .as_deref()
+        .map(std::path::PathBuf::from)
+        .or(sibling);
+    let draft =
+        draft.filter(|p| p.is_file() && backend == Backend::Cuda && req.mtp_mode != MtpMode::Off);
+    let width = req.mtp_draft.unwrap_or(3);
+    if !(1..=5).contains(&width)
+        || (draft.is_none()
+            && (req.mtp_mode == MtpMode::On || req.mtp_path.is_some() || req.mtp_draft.is_some()))
+    {
+        return Err(
+            "DSpark requires CUDA, enabled MTP, a matching draft GGUF and width 1..5".into(),
+        );
     }
     let exe = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name("ds4-gguf-server.exe");
-    std::process::Command::new(exe)
-        .arg("--ds41f")
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(path) = draft {
+        eprintln!(
+            "ds41f: DSpark {} (maximum {width} draft tokens)",
+            path.display()
+        );
+        cmd.env("LLAMA_ARG_SPEC_TYPE", "draft-dspark")
+            .env("LLAMA_ARG_SPEC_DRAFT_MODEL", path)
+            .env("LLAMA_ARG_SPEC_DRAFT_N_MAX", width.to_string())
+            .env("LLAMA_ARG_N_GPU_LAYERS_DRAFT", "99");
+    } else {
+        eprintln!("ds41f: DSpark off");
+        cmd.env("LLAMA_ARG_SPEC_TYPE", "none")
+            .env_remove("LLAMA_ARG_SPEC_DRAFT_MODEL");
+    }
+    if req.check_config {
+        return Ok(0);
+    }
+    cmd.arg("--ds41f")
         .arg(std::process::id().to_string())
         .arg(model)
         .args([

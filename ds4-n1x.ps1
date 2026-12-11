@@ -17,6 +17,11 @@ param(
     [int]$Context = 512,
     [ValidateRange(1, 2147483647)]
     [int]$MaxSeqs,
+    [ValidateSet('auto', 'on', 'off')]
+    [string]$MtpMode = 'auto',
+    [string]$DraftModel,
+    [ValidateRange(1, 5)]
+    [int]$MtpDraft = 3,
     [string]$Python = 'python'
 )
 
@@ -25,6 +30,8 @@ if ($PSBoundParameters.ContainsKey('MaxSeqs') -and $Action -ne 'start') {
     throw 'Choose -MaxSeqs when starting the resident server.'
 }
 $Backend = $Backend.ToLowerInvariant()
+if (($PSBoundParameters.ContainsKey('MtpMode') -or $DraftModel -or $PSBoundParameters.ContainsKey('MtpDraft')) -and
+    ($Profile -ne 'ds41f' -or $Action -ne 'start')) { throw 'Choose DSpark settings with start -Profile ds41f.' }
 $exe = Join-Path $PSScriptRoot 'target/n1x/ds4.exe'
 $server = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
 $url = 'http://127.0.0.1:8081'
@@ -117,6 +124,8 @@ switch ($Action) {
 The default profile is qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
 Start, run and test accept -Backend cuda|cpu and -Model <first-shard.gguf>.
 Start accepts -MaxSeqs and -Context. Qwen shares context across slots.
+DeepSeek CUDA start detects the 1017 DSpark Q8_0 GGUF beside the target quant directory.
+Use -MtpMode on|auto|off, -DraftModel <GGUF> and -MtpDraft 1..5 to control drafting.
 DeepSeek CUDA start reads DS4_N1X_PREFILL_ROWS (default 2048). Set DS4_N1X_PREFILL_TARGET_MS
 to enable live slicing for competing text requests. The startup cap sets scratch size.
 Run also accepts -MaxTokens (default 64) and -Context (default 512).
@@ -165,7 +174,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     'start' {
         $resident = Get-ResidentServer
         if ($resident) {
-            if (@('Model', 'Context', 'Backend', 'MaxSeqs') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
@@ -198,7 +207,44 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 if ($PSBoundParameters.ContainsKey('Context')) { $launch.ArgumentList += @('--ctx', $Context) }
                 if ($PSBoundParameters.ContainsKey('MaxSeqs')) { $launch.ArgumentList += @('--max-seqs', $MaxSeqs) }
             } elseif ($PSBoundParameters.ContainsKey('MaxSeqs')) { $launch.ArgumentList += $MaxSeqs }
-            $process = Start-Process @launch
+            if ($qwen) {
+                $process = Start-Process @launch
+            } else {
+                $quantDir = (Get-Item -LiteralPath $shard).Directory
+                $draftName = 'dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf'
+                $candidate = Join-Path $quantDir.Parent.FullName $draftName
+                if ($DraftModel) { $candidate = (Get-Item -LiteralPath $DraftModel).FullName }
+                $enabled = $Backend -eq 'cuda' -and $MtpMode -ne 'off' -and (Test-Path -LiteralPath $candidate -PathType Leaf)
+                if (!$enabled -and ($MtpMode -eq 'on' -or $DraftModel -or $PSBoundParameters.ContainsKey('MtpDraft'))) {
+                    throw 'DSpark requires CUDA, enabled MTP and a matching draft GGUF.'
+                }
+                # Pass options to this child only. The backend verifies the DFLASH graph on load.
+                $settings = @{
+                    LLAMA_ARG_SPEC_TYPE = 'none'; LLAMA_ARG_SPEC_DRAFT_MODEL = $null
+                    LLAMA_ARG_SPEC_DRAFT_N_MAX = $null; LLAMA_ARG_N_GPU_LAYERS_DRAFT = $null
+                }
+                if ($enabled) {
+                    $settings.LLAMA_ARG_SPEC_TYPE = 'draft-dspark'
+                    $settings.LLAMA_ARG_SPEC_DRAFT_MODEL = $candidate
+                    $settings.LLAMA_ARG_SPEC_DRAFT_N_MAX = "$MtpDraft"
+                    $settings.LLAMA_ARG_N_GPU_LAYERS_DRAFT = '99'
+                    Write-Host "DSpark: $candidate (maximum $MtpDraft draft tokens)"
+                } else { Write-Host 'DSpark off.' }
+                $prior = @{}
+                try {
+                    foreach ($key in $settings.Keys) {
+                        $prior[$key] = [Environment]::GetEnvironmentVariable($key)
+                        if ($null -eq $settings[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+                        else { [Environment]::SetEnvironmentVariable($key, $settings[$key]) }
+                    }
+                    $process = Start-Process @launch
+                } finally {
+                    foreach ($key in $prior.Keys) {
+                        if ($null -eq $prior[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+                        else { [Environment]::SetEnvironmentVariable($key, $prior[$key]) }
+                    }
+                }
+            }
             Write-Host "Loading the model (PID $($process.Id)). Log: $log"
         } else {
             $process = $resident

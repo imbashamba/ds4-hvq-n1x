@@ -9,6 +9,8 @@ and [model contracts](../models/README.md) for the artifact and serving defaults
 
 ### 2026-12
 
+- 2026-12-11 · [DeepSeek 1017 SSD layouts and DSpark on Windows N1X](experiments/n1x-1017-ssd.md)
+
 - 2026-12-10 · [Ling-3.2 Flash VQ follow-up on GB10](campaigns/2026-12/ling32-followup.md) · [Initial campaign](campaigns/2026-12/ling32-optimization.md)
 
 - 2026-12-04 · [Gemma-4 hVQ integration on GB10](campaigns/2026-12/gemma4-hvq-review.md)
