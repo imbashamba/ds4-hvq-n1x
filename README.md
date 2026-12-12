@@ -153,6 +153,12 @@ With the 1017 Q8_0 DSpark sidecar and layer sweeps enabled, DeepSeek also
 that cannot affect the next checkpoint or answer. Set `$env:DS4_N1X_DECODER_ROWS = '0'`
 to disable just this optimization.
 
+On the default three-slot `ds41f` profile, the direct SSD reader can also
+[read one expert ahead](docs/evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads)
+during decode. It uses about 16 MiB more pinned host memory. The log reports
+`reused predicted expert read` on the first hit. Set
+`$env:DS4_N1X_PREDICT_EXPERTS = '0'` before startup to disable read-ahead.
+
 For long prompts on the 96 GiB N1X, the following opt-in configuration
 shares more expert reads across prompt rows. The wider batch uses more
 scratch and can change generated text.

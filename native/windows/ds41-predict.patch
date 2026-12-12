@@ -1,0 +1,129 @@
+--- a/src/llama-moe-cache.h
++++ b/src/llama-moe-cache.h
+@@ -16,6 +16,7 @@
+     ggml_tensor * gate_exps;
+     ggml_tensor * down_exps;
+     ggml_tensor * gate_up_exps;
++    ggml_tensor * input;
+     bool          weight_before_ffn; // the router weights scale the expert input
+ };
+
+--- a/src/llama-graph.cpp
++++ b/src/llama-graph.cpp
+@@ -2546,7 +2546,7 @@
+
+     // the experts of host-resident layers may be read from the MoE cache (see llama_moe_cache::build_lookup)
+     const llama_moe_cache_lookup cache = moe_cache == nullptr ? llama_moe_cache_lookup{} :
+-        moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, weight_before_ffn }, selected_experts);
++        moe_cache->build_lookup(*this, { il, up_exps, gate_exps, down_exps, gate_up_exps, cur, weight_before_ffn }, selected_experts);
+
+     cur = ggml_reshape_3d(ctx0, cur, n_embd, 1, n_tokens);
+
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -389,6 +389,9 @@
+     std::unordered_map<const ggml_tensor *, binding> bindings; // host experts -> cached experts
+     std::unordered_map<const ggml_tensor *, std::pair<int32_t, bool>> layer_of; // slot map -> layer, and if the graph that looks it up has a CPU part
+
++    static constexpr int forecast_ranks = 2;
++    static constexpr int forecast_rows = 4; // anchor and up to three DSpark proposals
++    static constexpr const char * forecast_view = "ds41_routes";
+     std::vector<int32_t> ids;
+     std::vector<moe_cache_lru::fill> fills;
+     std::vector<moe_cache_lru::fill> cpu;
+@@ -836,6 +839,53 @@
+         return n;
+     }
+
++    ggml_tensor * forecast(ggml_context * ctx, const llama_moe_cache_layer & layer, ggml_tensor * selected) const {
++        const int il = layer.il + 1;
++        const auto & hp = source_model.hparams;
++        const auto rows = selected->ne[1];
++        if (source_model.arch != LLM_ARCH_DEEPSEEK41 || layers.size() != 40 || hp.n_swa != 128 ||
++            hp.dsv41_kv_src[39] != 20 || il >= 40 || layers[il].ig < 0 || cpu_share ||
++            !ggml_is_matrix(selected) || rows > forecast_rows || selected->ne[0] != 6 || layer.input->ne[1] != rows) {
++            return selected;
++        }
++        const auto & dev = devices[groups[layers[il].ig].id];
++        const auto & next = source_model.layers[il];
++        if (!dev.upload || !dev.upload->predicting() || backend(il) != backend(layer.il) ||
++            !next.ffn_gate_inp || !next.ffn_exp_probs_b) {
++            return selected;
++        }
++
++        // The extra router never selects an expert. Append its best two guesses
++        // to the same readback, keeping only the true IDs visible to the graph.
++        auto * scores = ggml_mul_mat(ctx, next.ffn_gate_inp, layer.input);
++        scores = ggml_add(ctx, ggml_sqrt(ctx, ggml_softplus(ctx, scores)), next.ffn_exp_probs_b);
++        auto * guesses = ggml_cont(ctx, ggml_argsort_top_k(ctx, scores, forecast_ranks));
++        auto * both = ggml_concat(ctx, ggml_reshape_1d(ctx, selected, ggml_nelements(selected)),
++                                      ggml_reshape_1d(ctx, guesses, ggml_nelements(guesses)), 0);
++        auto * view = ggml_view_2d(ctx, both, selected->ne[0], rows, selected->nb[1], 0);
++        return ggml_set_name(view, forecast_view);
++    }
++
++    void predict(int il, const int32_t * guesses, int rows) {
++        auto & next = layers[il];
++        auto & g = groups[next.ig];
++        const auto * map = g.lru.slot_map[il];
++        if (!map) return;
++
++        // Rank before row. Stage at most one cold expert, without reserving
++        // a cache slot or touching the replacement policy.
++        for (int rank = 0; rank < forecast_ranks; ++rank) {
++            for (int row = 0; row < rows; ++row) {
++                int e = guesses[row*forecast_ranks + rank];
++                if (e < 0 || e >= g.lru.n_expert || map[e] < g.n_slots) continue;
++                for (const auto * w : next.experts) {
++                    devices[g.id].upload->predict(source_model, (const uint8_t *) w->data + e*w->nb[2], w->nb[2]);
++                }
++                return;
++            }
++        }
++    }
++
+     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
+         const auto it = layer_of.find(src);
+         if (it == layer_of.end()) {
+@@ -873,9 +923,21 @@
+
+         const int32_t n_used = (int32_t) sel->src[0]->ne[0];
+
+-        ids.resize(ggml_nelements(sel));
+-        ggml_backend_tensor_get_async(backend, sel, ids.data(), 0, ggml_nbytes(sel));
++        const bool predicted = sel->view_src && sel->view_src->op == GGML_OP_CONCAT &&
++            std::strcmp(sel->src[0]->name, forecast_view) == 0;
++        const auto * routes = predicted ? sel->view_src : sel;
++        ids.resize(ggml_nelements(routes));
++        ggml_backend_tensor_get_async(backend, routes, ids.data(), 0, ggml_nbytes(routes));
+         ggml_backend_synchronize(backend);
++
++        int32_t guesses[forecast_rows * forecast_ranks];
++        const int rows = sel->src[0]->ne[1];
++        if (predicted) {
++            const auto n = ggml_nelements(sel);
++            GGML_ASSERT(rows <= forecast_rows && ggml_nelements(routes) == n + rows*forecast_ranks);
++            std::copy_n(ids.data() + n, rows*forecast_ranks, guesses);
++            ids.resize(n);
++        }
+
+         if (trace != nullptr) {
+             write_trace(il, n_used);
+@@ -910,6 +972,9 @@
+             log_routes(il, sel->src[0]->ne[1], fills.size() + cpu.size(), routes);
+         }
+         const size_t bytes = upload_fills(backend, l, g);
++        if (devices[g.id].upload) devices[g.id].upload->retire();
++        if (predicted) predict(il + 1, guesses, rows);
++
+         stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+         st.hits   += n_hit;
+         st.misses += fills.size() + cpu.size();
+@@ -1100,6 +1165,7 @@
+     if (!ggml_is_contiguous(ids)) {
+         ids = ggml_cont(ctx0, ids);
+     }
++    ids = pimpl->forecast(ctx0, layer, ids);
+     ids = ggml_reshape_1d(ctx0, ids, ggml_nelements(ids));
+
+     // the slot map is a host weight, so the scheduler starts a new split here and copies it with the copy callback

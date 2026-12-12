@@ -164,9 +164,17 @@ int main(int argc, char **argv) {
         return 2;
     }
     const std::string path = model ? model : "";
-    if (!pair || path.substr(path.find_last_of("/\\") + 1) != "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf") {
+    const bool dspark1017 = pair && path.substr(path.find_last_of("/\\") + 1) == "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf";
+    if (!dspark1017) {
         _putenv_s("DS4_N1X_DECODER_ROWS", "0");
     }
+    const char *predict = std::getenv("DS4_N1X_PREDICT_EXPERTS");
+    if (predict && std::strcmp(predict, "0") && std::strcmp(predict, "1")) {
+        fprintf(stderr, "DS4_N1X_PREDICT_EXPERTS accepts 0 or 1\n");
+        return 2;
+    }
+    const bool ahead = dspark1017 && slots == 3 && context == 250000 && (!predict || *predict == '1');
+    _putenv_s("DS4_N1X_PREDICT_EXPERTS", ahead ? "1" : "0");
     const int logical = pair ? 2 * ubatch : (cuda ? ubatch_limit : batch_rows);
     std::vector<std::string> options = {
         argv[0], "-m", argv[1], "--host", "127.0.0.1", "--port", argv[4],

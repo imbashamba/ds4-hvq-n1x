@@ -5,6 +5,7 @@
 #include "llama-model.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
@@ -27,6 +28,13 @@ class ds41_expert_upload {
 
     ggml_backend_buffer_ptr buffer;
     slot ring[slots];
+    // One extra pinned chunk holds gate, up and down until the real
+    // router confirms their exact file ranges or the layer retires.
+    static constexpr size_t projections = 3;
+    slot early[projections]{};
+    size_t used = 0, count = 0;
+    bool enabled = false;
+    bool reported = false;
     uint8_t *base = nullptr;
     int oldest = 0, next = 0, queued = 0, depth = 2;
 
@@ -53,7 +61,16 @@ public:
             s.copied.reset(ggml_backend_event_new(device));
             if (!s.copied) return;
         }
-        buffer.reset(ggml_backend_buft_alloc_buffer(type, slots*stride + alignment));
+        const char *predict = std::getenv("DS4_N1X_PREDICT_EXPERTS");
+        enabled = predict && !std::strcmp(predict, "1");
+        if (enabled) {
+            for (auto &s : early) {
+                s.copied.reset(ggml_backend_event_new(device));
+                if (!s.copied) enabled = false;
+            }
+        }
+        const int chunks = enabled ? slots + 1 : slots;
+        buffer.reset(ggml_backend_buft_alloc_buffer(type, chunks*stride + alignment));
         if (!buffer || ggml_backend_buffer_get_type(buffer.get()) != type) {
             buffer.reset();
             return;
@@ -63,9 +80,37 @@ public:
     }
 
     ~ds41_expert_upload() {
+        retire();
         for (auto &s : ring) {
             if (s.copying) ggml_backend_event_synchronize(s.copied.get());
         }
+    }
+
+    bool predicting() const { return base && enabled; }
+
+    void predict(const llama_model &model, const uint8_t *src, size_t bytes) {
+        if (!predicting() || count == projections || bytes > chunk) return;
+        const size_t space = ((bytes + alignment - 1)/alignment + 2)*alignment;
+        if (space > stride - used) return;
+
+        auto &s = early[count];
+        s.src = src;
+        s.bytes = bytes;
+        s.staged = model.read_mapped_block(src, bytes, base + slots*stride + used, space, &s.read);
+        if (!s.staged) return;
+        used += space;
+        ++count;
+    }
+
+    void retire() {
+        for (size_t i = 0; i < count; ++i) {
+            auto &s = early[i];
+            if (s.copying) ggml_backend_event_synchronize(s.copied.get());
+            if (s.staged) s.read.finish();
+            s.copying = false;
+            s.staged = nullptr;
+        }
+        count = used = 0;
     }
 
     // Enqueue all remaining GPU copies before a consumer can use this batch.
@@ -75,6 +120,21 @@ public:
 
     void send(const llama_model &model, ggml_backend_t backend, ggml_tensor *dst,
               const uint8_t *src, size_t offset, size_t bytes) {
+        for (size_t i = 0; i < count; ++i) {
+            auto &s = early[i];
+            if (!s.staged || s.src != src || s.bytes != bytes) continue;
+            const void *data = s.staged;
+            s.staged = nullptr;
+            if (!s.read.finish()) break; // retry as a confirmed read
+            if (!reported) {
+                std::fprintf(stderr, "ds41: reused predicted expert read\n");
+                reported = true;
+            }
+            ggml_backend_tensor_set_async(backend, dst, data, offset, bytes);
+            ggml_backend_event_record(s.copied.get(), backend);
+            s.copying = true;
+            return;
+        }
         while (base && bytes >= 65536) {
             auto &s = ring[next];
             if (s.copying) {
