@@ -123,8 +123,10 @@ switch ($Action) {
 
 The default profile is qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
 Start, run and test accept -Backend cuda|cpu and -Model <first-shard.gguf>.
-Start accepts -MaxSeqs and -Context. Qwen shares context across slots.
+Start accepts -MaxSeqs and -Context. DeepSeek defaults to three slots of 250,000 tokens each. Qwen shares context across slots.
 DeepSeek CUDA start detects the 1017 DSpark Q8_0 GGUF beside the target quant directory.
+The DSpark confidence cutoff defaults to 0.55. Set LLAMA_ARG_SPEC_DRAFT_P_MIN=0 to disable the cutoff.
+DeepSeek CUDA skips fully hidden index tiles above 16,384 keys by default. Set DS4_N1X_INDEX_SKIP=0 to disable it.
 Use -MtpMode on|auto|off, -DraftModel <GGUF> and -MtpDraft 1..5 to control drafting.
 DeepSeek CUDA start reads DS4_N1X_PREFILL_ROWS (default 2048). Set DS4_N1X_PREFILL_TARGET_MS
 to enable live slicing for competing text requests. The startup cap sets scratch size.
@@ -178,7 +180,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
-                Write-Host "$Profile is already ready at $url/v1 (PID $($resident.Id))."
+                Write-Host "$Profile is already ready (PID $($resident.Id))."
+                Write-Host "Models: $url/v1/models"
+                Write-Host "OpenAI API base URL: $url/v1"
                 return
             }
             Write-Host "Waiting for $Profile (PID $($resident.Id)). Log: $log"
@@ -253,7 +257,8 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
         while (!$process.HasExited -and (Get-Date) -lt $deadline) {
             try {
                 if (Test-ProfileReady) {
-                    Write-Host "Ready: $url/v1"
+                    Write-Host "Ready. Models: $url/v1/models"
+                    Write-Host "OpenAI API base URL: $url/v1"
                     return
                 }
             } catch {}

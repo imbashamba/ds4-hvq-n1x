@@ -1,0 +1,74 @@
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -17,4 +17,5 @@
+ #include <cstring>
+ #include <stdexcept>
++#include <string>
+ #include <unordered_map>
+ #include <vector>
+@@ -403,4 +404,14 @@
+     FILE * trace = nullptr;
+
++    // MCT1 omits wide prefill. Record its route counts too, without another GPU read.
++    bool trace_routes = false;
++    void log_routes(int32_t il, int64_t rows, size_t misses, const std::string & routes) const {
++        const auto & l = layers[il];
++        size_t stride = 0;
++        for (const auto * w : l.experts) stride += w->nb[2];
++        fprintf(stderr, "n1x-routes %d %d %d %zu %lld %zu%s\n", il, l.ig, groups[l.ig].n_slots,
++                stride, (long long) rows, misses, routes.c_str());
++    }
++
+     // slot maps in host memory
+     ggml_context_ptr ctx_host;
+@@ -635,4 +646,6 @@
+         }
+
++        const char * diagnostic = std::getenv("DS4_N1X_TRACE_ROUTES");
++        trace_routes = diagnostic && !std::strcmp(diagnostic, "1") && model.arch == LLM_ARCH_DEEPSEEK41;
+         const char * policy = std::getenv("DS4_N1X_SEED_EXPERTS");
+         seed_enabled = policy && std::strcmp(policy, "0") != 0;
+@@ -892,4 +905,9 @@
+         }
+
++        if (trace_routes) {
++            std::string routes;
++            for (int32_t e : g.lru.uniq) routes += " " + std::to_string(e);
++            log_routes(il, sel->src[0]->ne[1], fills.size() + cpu.size(), routes);
++        }
+         const size_t bytes = upload_fills(backend, l, g);
+         stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+@@ -968,5 +986,6 @@
+         const ggml_tensor * routes, const int32_t * ids) {
+     const bool early = routes->ne[1] < 128;
+-    if (!pimpl->seed_enabled || (early && !pimpl->seed_early)) {
++    const bool eligible = pimpl->seed_enabled && (!early || pimpl->seed_early);
++    if (!eligible && !pimpl->trace_routes) {
+         return;
+     }
+@@ -978,5 +997,24 @@
+     auto & layer = pimpl->layers[il];
+     auto & group = pimpl->groups[layer.ig];
+-    if (layer.prompt_seeded || (early && layer.early_seeded) || backend != pimpl->devices[group.id].backend) {
++    if (pimpl->trace_routes && group.lru.slot_map[il] && backend == pimpl->devices[group.id].backend) {
++        // Count misses before seeding, since filling a vacant slot also reads its weights.
++        std::vector<int32_t> count(group.lru.n_expert);
++        for (int64_t row = 0; row < routes->ne[1]; ++row) {
++            for (int64_t k = 0; k < routes->ne[0]; ++k) {
++                const int32_t e = ids[(row*routes->nb[1] + k*routes->nb[0])/sizeof(*ids)];
++                GGML_ASSERT(e >= 0 && e < group.lru.n_expert);
++                ++count[e];
++            }
++        }
++        std::string encoded;
++        size_t misses = 0;
++        for (int32_t e = 0; e < group.lru.n_expert; ++e) {
++            if (!count[e]) continue;
++            misses += group.lru.slot_map[il][e] >= group.n_slots;
++            encoded += " " + std::to_string(e) + ":" + std::to_string(count[e]);
++        }
++        pimpl->log_routes(il, routes->ne[1], misses, encoded);
++    }
++    if (!eligible || layer.prompt_seeded || (early && layer.early_seeded) || backend != pimpl->devices[group.id].backend) {
+         return;
+     }

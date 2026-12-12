@@ -125,9 +125,10 @@ opencode run -m ds4-drm-rs/DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS "Say hell
 ```
 
 `start` waits for readiness at `http://127.0.0.1:8081/health`. Its default is
-four slots with a requested context of 250,000 tokens each. Use `-MaxSeqs`
+three slots with a requested context of 250,000 tokens each. Use `-MaxSeqs 4`
 to change concurrency and `-Context` to change the per-slot capacity.
 The slots share model weights and each needs its own attention state.
+Three slots saved about 2.2 GiB in the long-prompt test with one active chat.
 The repository OpenCode configuration targets compaction at 225,000 tokens.
 For the full model context, use `start -Profile ds41f -Context 1048576` and match the
 OpenCode model limit and compaction buffer to the desired threshold.
@@ -137,8 +138,31 @@ is `DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS`. Streaming chat completions
 return OpenAI tool calls; the client executes them and sends back tool results.
 The resident graph retains its expert cache and reuses matching prompt tokens
 across turns. Tokens in the same CUDA microbatch share expert uploads.
-The four-slot default processes up to 2,048 tokens per microbatch. Requesting
-1,048,576 tokens per slot uses 512 rows to fit the prefill workspace.
+The default processes up to 2,048 tokens per microbatch. Larger aggregate
+contexts reduce this limit to fit the prefill workspace.
+
+For long prompts on the 96 GiB N1X, the following opt-in configuration
+shares more expert reads across prompt rows. The wider batch uses more
+scratch and can change generated text.
+The [Eco Silent measurements](docs/evidence/experiments/n1x-1017-ssd.md#long-conversations)
+cover a 9,113-token prompt and a cached continuation. See the [optimization queue](docs/TODO.md).
+
+```powershell
+pwsh -NoProfile -Command {
+    $env:DS4_N1X_PREFILL_ROWS = '4096'
+    $env:LLAMA_ARG_MOE_CACHE_MIB = '47104'
+    .\ds4-n1x.ps1 start -Profile ds41f -MaxSeqs 3
+}
+```
+
+DSpark uses a [confidence cutoff of 0.55](docs/evidence/experiments/n1x-1017-ssd.md#dspark-confidence).
+Set `$env:LLAMA_ARG_SPEC_DRAFT_P_MIN = '0'` before launch to keep all proposals.
+Above 16,384 index keys, the N1X CUDA profile shares the candidate mask
+and skips fully hidden tiles by default. This favors [long-context decode](docs/evidence/experiments/n1x-1017-ssd.md#candidate-mask-checkpoint).
+Set `$env:DS4_N1X_INDEX_SKIP = '0'` before launch to disable just this optimization.
+`DS4_N1X_PRUNE=0` also disables shortcuts for all-selected rows and blocks
+and zero-output FFNs.
+
 The host can read two missing expert ranges from the GGUF shards concurrently
 using the same three pinned buffers (48 MiB total). Each buffer is reused after
 its GPU copy completes. Set `$env:DS4_N1X_EXPERT_READ_DEPTH = '1'` before

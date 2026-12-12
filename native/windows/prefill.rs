@@ -64,9 +64,41 @@ pub extern "C" fn n1x_prefill_share(
     }
 }
 
+// Keep the earlier rollback point near the end on 4K sweeps. Moving it
+// must not split a prompt that already fits or add another expert sweep.
+#[no_mangle]
+pub extern "C" fn n1x_checkpoint_offset(remaining: i32, batch: i32, ubatch: i32) -> i32 {
+    const WIDE: i32 = 4096;
+    const HALF: i32 = WIDE / 2;
+    const LAST: i32 = 4;
+    let default = batch.min(ubatch.saturating_add(LAST));
+    if batch != WIDE || ubatch != WIDE || remaining <= WIDE {
+        return default;
+    }
+    let tail = remaining % WIDE;
+    if (LAST + 1..=HALF).contains(&tail) {
+        HALF
+    } else {
+        default
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rollback_keeps_sweep_count() {
+        assert_eq!(n1x_checkpoint_offset(5693, 4096, 4096), 2048);
+        assert_eq!(n1x_checkpoint_offset(3985, 4096, 4096), 4096);
+        assert_eq!(n1x_checkpoint_offset(5693, 2048, 2048), 2048);
+        assert_eq!(n1x_checkpoint_offset(5693, 4096, 1024), 1028);
+        for rows in 4097..=16384 {
+            let offset = n1x_checkpoint_offset(rows, 4096, 4096);
+            let sweeps = (rows - offset + 4095) / 4096 + 1;
+            assert_eq!(sweeps, (rows + 4095) / 4096);
+        }
+    }
 
     #[test]
     fn shares_only_when_a_peer_can_finish_or_is_decoding() {

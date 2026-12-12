@@ -13,7 +13,7 @@ from zlib import crc32
 import numpy as np
 
 
-def make_model(path, physical):
+def make_model(path, physical, top_k=2, *, index_sources=()):
     from gguf import GGUFValueType as T
     from gguf import GGUFWriter
 
@@ -22,7 +22,7 @@ def make_model(path, physical):
     scalars = {
         "vocab_size": 64,
         "block_count": len(physical),
-        "context_length": 128,
+        "context_length": 32768 if index_sources else 128,
         "embedding_length": 64,
         "attention.head_count": 2,
         "attention.head_count_kv": 1,
@@ -36,9 +36,9 @@ def make_model(path, physical):
         "expert_gating_func": 4,
         "expert_shared_count": 1,
         "expert_feed_forward_length": 64,
-        "attention.indexer.head_count": 2,
-        "attention.indexer.key_length": 64,
-        "attention.indexer.top_k": 2,
+        "attention.indexer.head_count": 32 if index_sources else 2,
+        "attention.indexer.key_length": 128 if index_sources else 64,
+        "attention.indexer.top_k": top_k,
         "attention.output_group_count": 2,
         "attention.output_lora_rank": 32,
         "hyper_connection.count": 4,
@@ -58,14 +58,20 @@ def make_model(path, physical):
     for k, v in scalars.items():
         kind = {int: T.UINT32, float: T.FLOAT32, bool: T.BOOL}[type(v)]
         w.add_key_value("deepseek41." + k, v, kind)
-    # Layer 1 owns compressed rows, the index, and the Engram table lookup.
+    if index_sources:
+        w.add_int32("deepseek41.attention.indexer.candidate_source_layer", index_sources[0])
+        w.add_uint32("deepseek41.attention.indexer.candidate_block_size", 8)
+        w.add_uint32("deepseek41.attention.indexer.candidate_top_k_blocks", 2048)
+
+    # Layer 1 owns compressed rows and the Engram table lookup.
     # In the unrolled file its second copy has identical weights and hash salts.
     sources = [i for i, p in enumerate(physical) if p == 1]
+    ratio = 1 if index_sources else 2
     arrays = {
         "swiglu_clamp_exp": ([2.0 + p for p in physical], T.FLOAT32),
-        "attention.compress_ratios": ([0 if p == 0 else 2 for p in physical], T.UINT32),
+        "attention.compress_ratios": ([0 if p == 0 else ratio for p in physical], T.UINT32),
         "attention.kv_source_layers": (sources, T.UINT32),
-        "attention.indexer.source_layers": (sources, T.UINT32),
+        "attention.indexer.source_layers": (index_sources or sources, T.UINT32),
         "ple.layers": (sources, T.UINT32),
         "ple.layer_multipliers": ([17, 31] * len(sources), T.UINT64),
         "ple.head_offsets": ([0] * len(sources), T.UINT64),
@@ -122,15 +128,18 @@ def make_model(path, physical):
                 {
                     "attn_compressor_kv": (64, 64),
                     "attn_compressor_norm": (64,),
-                    "attn_compressor_gate": (64, 64),
-                    "indexer.attn_k": (64, 64),
-                    "indexer.k_norm": (64,),
-                    "indexer.attn_q_b": (32, 128),
-                    "indexer.proj": (64, 2),
+                    "indexer.attn_k": (64, scalars["attention.indexer.key_length"]),
+                    "indexer.k_norm": (scalars["attention.indexer.key_length"],),
                     "engram_kv": (16, 320),
                     "engram_gate": (64, 4),
                 }
             )
+            if ratio > 1:
+                shapes["attn_compressor_gate"] = (64, 64)
+        if il in (index_sources or sources):
+            heads = scalars["attention.indexer.head_count"]
+            shapes["indexer.attn_q_b"] = (32, heads * scalars["attention.indexer.key_length"])
+            shapes["indexer.proj"] = (64, heads)
         for name, shape in shapes.items():
             suffix = "bias" if name == "exp_probs_b" else "weight"
             tensor(f"blk.{il}.{name}.{suffix}", shape, f"{p}.{name}")
@@ -140,7 +149,7 @@ def make_model(path, physical):
     w.close()
 
 
-def evaluate(lib, path, window, gpu, repeats=None):
+def evaluate(lib, path, window, gpu, repeats=None, *, batches=None, context=128):
     if repeats is None:
         os.environ.pop("DS4_N1X_LOOP_REPEATS", None)
     else:
@@ -149,12 +158,14 @@ def evaluate(lib, path, window, gpu, repeats=None):
         os.environ.pop("DS4_N1X_LOOP_LAYERS", None)
     else:
         os.environ["DS4_N1X_LOOP_LAYERS"] = window
-    handle = lib.ds4_bridge_gguf_open(os.fsencode(path), int(gpu), 128, 2, 64)
+    handle = lib.ds4_bridge_gguf_open(os.fsencode(path), int(gpu), context, 2, 64)
     if not handle:
         raise RuntimeError(f"could not load {path}")
     try:
         logits = []
-        for ids in ([1, 4, 2, 6, 3, 9, 5, 8, 3], [6], [3], [11], [20, 15, 30]):
+        if batches is None:
+            batches = ([1, 4, 2, 6, 3, 9, 5, 8, 3], [6], [3], [11], [20, 15, 30])
+        for ids in batches:
             tokens = (ct.c_int * len(ids))(*ids)
             out = lib.ds4_bridge_gguf_eval(handle, tokens, len(ids))
             if not out:
@@ -189,7 +200,35 @@ if __name__ == "__main__":
         lib.ds4_bridge_gguf_eval.restype = ct.POINTER(ct.c_float)
         lib.ds4_bridge_gguf_close.argtypes = [ct.c_void_p]
         lib.ds4_bridge_gguf_close.restype = None
+        if args.cuda:
+            # Cross the 2,048-block boundary and reuse the mask at two consumers.
+            candidate = Path(tmp) / "candidate.gguf"
+            make_model(candidate, [0, 1, 2, 3], top_k=512, index_sources=[1, 2, 3])
+            rng = np.random.default_rng(1017)
+            batches = [rng.integers(1, 64, n).tolist() for n in (16380, 4, 1, 3, 4092, 4, 1)]
+            # Repeating the source and its first consumer must refresh the mask.
+            for window in (None, "1-2"):
+                with patch.dict(os.environ, {"DS4_N1X_PRUNE": "1"}):
+                    os.environ["DS4_N1X_INDEX_SKIP"] = "0"
+                    reference = evaluate(lib, candidate, window, True, batches=batches, context=24576)
+                    del os.environ["DS4_N1X_INDEX_SKIP"]
+                    default = evaluate(lib, candidate, window, True, batches=batches, context=24576)
+                assert np.isfinite(default).all()
+                np.testing.assert_array_equal(default, reference)
+            print("Default index scoring matched at seven frontiers with and without a repeated source")
+
         small = Path(tmp) / "four.gguf"
+        # With all compressed rows selected, the causal mask must still
+        # hide future rows during prefill and survive subsequent appends.
+        all_rows = Path(tmp) / "all-rows.gguf"
+        make_model(all_rows, [0, 1, 2, 3], top_k=512)
+        with patch.dict(os.environ, {"DS4_N1X_PRUNE": "0"}):
+            reference = evaluate(lib, all_rows, None, args.cuda)
+        with patch.dict(os.environ, {"DS4_N1X_PRUNE": "1"}):
+            pruned = evaluate(lib, all_rows, None, args.cuda)
+        assert np.isfinite(pruned).all()
+        np.testing.assert_allclose(pruned, reference, atol=1e-5, rtol=1e-5)
+
         make_model(small, [0, 1, 2, 3])
         ordinary = evaluate(lib, small, None, args.cuda)
         zero = evaluate(lib, small, "1-2", args.cuda, 0)

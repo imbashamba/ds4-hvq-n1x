@@ -1,40 +1,180 @@
-# Compare the N1X resident DSpark profile with target-only decode on the same GGUF.
-param([Parameter(Mandatory)][string]$OutputDir, [ValidateRange(1,20)][int]$Repeats = 3)
+# Compare fresh servers on a full conversation. Use -Smoke for short requests.
+param(
+    [Parameter(Mandatory)][string]$OutputDir,
+    [ValidateRange(1,20)][int]$Repeats = 2,
+    [switch]$Smoke,
+    # The OEM performance mode can change independently of powercfg.
+    [string]$PowerMode = 'unrecorded',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip')][string]$Compare = 'DSpark',
+    [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
+    [ValidateRange(1,4)][int]$MaxSeqs,
+    [ValidateSet('Guide','CodeReview','LongCodeReview')][string]$Workload = 'Guide'
+)
 $ErrorActionPreference = 'Stop'
+if ($Compare -eq 'Slots' -and $MaxSeqs) { throw 'The slot comparison sets both slot counts.' }
+if ($Smoke -and $Compare -ne 'DSpark') { throw 'Use full sessions to compare tuning options.' }
+if ($Smoke -and $PSBoundParameters.ContainsKey('Workload')) { throw 'Smoke uses its own short prompts.' }
+if ($Compare -eq 'IndexSkip') {
+    if ($PSBoundParameters.ContainsKey('Workload') -and $Workload -ne 'LongCodeReview') {
+        throw 'Only LongCodeReview crosses the 16,384-key cutoff.'
+    }
+    $Workload = 'LongCodeReview'
+    if ($env:LLAMA_DSV41_SPARSE -eq '0') { throw 'IndexSkip requires sparse attention.' }
+}
+if ($PSBoundParameters.ContainsKey('Cutoffs') -and $Compare -ne 'Confidence') { throw 'Use -Cutoffs with -Compare Confidence.' }
+if ($Cutoffs.Count -lt 2 -or ($Cutoffs | Sort-Object -Unique).Count -ne $Cutoffs.Count) {
+    throw 'Provide at least two distinct confidence cutoffs.'
+}
 $launcher = Join-Path $PSScriptRoot '../../ds4-n1x.ps1'
+function Get-ServerReadBytes([int]$ServerPid) {
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ServerPid"
+    if (!$process) { throw 'The server exited during the benchmark.' }
+    return [uint64]$process.ReadTransferCount
+}
+
+function Get-FixturePrefix([string]$File, [int]$Length) {
+    $doc = (git -C "$PSScriptRoot/../.." show "d65b5e69:$File") -join "`n"
+    if ($LASTEXITCODE -or $doc.Length -lt $Length) { throw "Missing $File at d65b5e69." }
+    return $doc.Substring(0, $Length)
+}
+
 if ((& $launcher status -Profile ds41f).ServerPid) { throw 'Release the resident server before benchmarking.' }
 $dir = New-Item -ItemType Directory -Path $OutputDir -ErrorAction Stop
+$powerScheme = (powercfg /getactivescheme) -join ' '
 $cache = $env:LLAMA_ARG_MOE_CACHE_MIB
-$prompts = @(
-    'Write a Python function that returns the first n Fibonacci numbers, then explain the two initial values and the update step.',
-    'Explain how binary search locates a key in a sorted list. Include an example, the termination condition and the time complexity.'
-)
+$rows = $env:DS4_N1X_PREFILL_ROWS
+$threshold = $env:LLAMA_ARG_SPEC_DRAFT_P_MIN
+$prune = $env:DS4_N1X_PRUNE
+$indexSkip = $env:DS4_N1X_INDEX_SKIP
+$launch = @{MaxSeqs = 3}
+if ($MaxSeqs) { $launch.MaxSeqs = $MaxSeqs }
+if (!$Smoke) {
+    # Pin both inputs so local edits cannot change the benchmark.
+    if ($Workload -ne 'Guide') {
+        $fixture = 'crates/ds4-server/src/bin/ds4-server-rs.rs'
+        if ($Workload -eq 'LongCodeReview') {
+            $prefix = (Get-FixturePrefix 'README.md' 28200) + "`n`n" + (Get-FixturePrefix $fixture 48000)
+        } else {
+            $prefix = Get-FixturePrefix $fixture 34400
+        }
+        $request = 'Review this Rust server for error handling, configuration and maintainability. Cite specific functions and give practical improvements.'
+        $followup = 'Now propose three tests with concrete example inputs and assertions. Include Rust snippets.'
+    } else {
+        $prefix = Get-FixturePrefix 'README.md' 28200
+        $request = 'Write a detailed operator guide for the N1X. Cover setup, startup, cache sizing and safe shutdown. Give concrete PowerShell examples.'
+        $followup = 'Now write a Python client for a two-turn cached chat with this server. Include streaming and timing checks.'
+    }
+    $prompts = @(($prefix + "`n`n" + $request), $followup)
+    $limits = 256,192
+} else {
+    $launch.Context = 4096
+    if (!$MaxSeqs) { $launch.MaxSeqs = 1 }
+    $prompts = @(
+        'Write a Python function that returns the first n Fibonacci numbers, then explain the two initial values and the update step.',
+        'Explain how binary search locates a key in a sorted list. Include an example, the termination condition and the time complexity.'
+    )
+    $limits = 64,64
+}
 try {
-    $env:LLAMA_ARG_MOE_CACHE_MIB = '32768'
+    if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
+    if ($Compare -eq 'IndexSkip') {
+        $env:DS4_N1X_PRUNE = '1'
+    } elseif ($Compare -ne 'DSpark') {
+        $env:LLAMA_ARG_MOE_CACHE_MIB = '47104'
+        $env:DS4_N1X_PREFILL_ROWS = '4096'
+    }
+    $arms = switch ($Compare) {
+        'DSpark' { 'off','on' }
+        'Slots' { '3','4' }
+        'Rows' { '2048','4096' }
+        'Confidence' { foreach ($value in $Cutoffs) { $value.ToString([cultureinfo]::InvariantCulture) } }
+        'Prune' { '0','1' }
+        'IndexSkip' { '0','1' }
+    }
+    $results = @{}
+    foreach ($arm in $arms) {
+        $results[$arm] = @{ seconds=@(); decode_ms=0.0; bytes=0.0; accepted=0; proposed=0 }
+    }
     foreach ($r in 1..$Repeats) {
-        $order = if ($r % 2) { 'off','on' } else { 'on','off' }
-        foreach ($mode in $order) {
-            & $launcher start -Profile ds41f -MtpMode $mode -Context 4096 -MaxSeqs 1
+        $order = $arms.Clone()
+        if ($r % 2 -eq 0) { [array]::Reverse($order) }
+        foreach ($arm in $order) {
+            $summary = $results[$arm]
+            $mode = 'on'
+            switch ($Compare) {
+                'DSpark' { $mode = $arm }
+                'Slots' { $launch.MaxSeqs = [int]$arm }
+                'Rows' { $env:DS4_N1X_PREFILL_ROWS = $arm }
+                'Confidence' { $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $arm }
+                'Prune' { $env:DS4_N1X_PRUNE = $arm }
+                'IndexSkip' { $env:DS4_N1X_INDEX_SKIP = $arm }
+            }
+            & $launcher start -Profile ds41f -MtpMode $mode @launch
             try {
-                foreach ($prompt in $prompts) {
+                $server = & $launcher status -Profile ds41f
+                $messages = @()
+                $seconds = 0
+                for ($turn = 0; $turn -lt $prompts.Count; $turn++) {
+                    $prompt = $prompts[$turn]
+                    $messages += @{role='user'; content=$prompt}
                     $body = @{
                         model='DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS'
-                        messages=@(@{role='user'; content=$prompt})
-                        temperature=0; seed=42; max_tokens=64; ignore_eos=$true; cache_prompt=$false
+                        messages=$messages
+                        temperature=0; seed=42; max_tokens=$limits[$turn]; ignore_eos=$true; cache_prompt=(!$Smoke)
                     } | ConvertTo-Json -Depth 5
+                    $before = Get-ServerReadBytes $server.ServerPid
                     $watch = [Diagnostics.Stopwatch]::StartNew()
-                    $reply = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 600
+                    $reply = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -Body $body -ContentType 'application/json; charset=utf-8' -TimeoutSec 600
                     $watch.Stop()
-                    if ($reply.timings.predicted_n -ne 64 -or !$reply.choices[0].message.content) { throw 'Incomplete generation' }
-                    $row = @{repeat=$r; mode=$mode; prompt=$prompt; seconds=$watch.Elapsed.TotalSeconds; timings=$reply.timings; answer=$reply.choices[0].message.content}
+                    $readBytes = (Get-ServerReadBytes $server.ServerPid) - $before
+                    if ($reply.timings.predicted_n -ne $limits[$turn] -or !$reply.choices[0].message.content) { throw 'Incomplete generation' }
+                    if (!$Smoke) {
+                        if ($Compare -eq 'IndexSkip' -and ($reply.timings.prompt_n + $reply.timings.cache_n) -le 16384) {
+                            throw 'Session did not cross the index block cutoff.'
+                        }
+                        if (!$turn -and $reply.timings.prompt_n -lt 8192) { throw 'Session started below 8K tokens.' }
+                        if ($turn -and $reply.timings.cache_n -lt 8192) { throw 'Session lost its 8K prefix.' }
+                        $messages += @{role='assistant'; content=$reply.choices[0].message.content}
+                    } else { $messages = @() }
+                    $row = @{
+                        repeat=$r; mode=$mode; compare=$Compare; arm=$arm; slots=$launch.MaxSeqs; turn=$turn
+                        workload=if ($Smoke) { 'Smoke' } else { $Workload }
+                        power_mode=$PowerMode; power_scheme=$powerScheme
+                        rows=$env:DS4_N1X_PREFILL_ROWS; cache_mib=$env:LLAMA_ARG_MOE_CACHE_MIB
+                        prompt=$prompt; seconds=$watch.Elapsed.TotalSeconds; read_bytes=$readBytes
+                        timings=$reply.timings; answer=$reply.choices[0].message.content
+                    }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
-                    Write-Host "$r $mode $($reply.timings.predicted_per_second) decode tokens/s"
+                    $seconds += $watch.Elapsed.TotalSeconds
+                    $summary.decode_ms += $reply.timings.predicted_ms
+                    $summary.bytes += $readBytes
+                    $summary.accepted += [int]$reply.timings.draft_n_accepted
+                    $summary.proposed += [int]$reply.timings.draft_n
+                    Write-Host "$r $arm $($reply.timings.prompt_n) new, $($reply.timings.cache_n) reused, $($reply.timings.predicted_per_second) decode tokens/s"
                 }
-                $log = (& $launcher status -Profile ds41f).ServerLog
-                Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$mode.log")
+                $log = $server.ServerLog
+                Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$arm.log")
                 $accepted = Select-String -LiteralPath $log -Pattern 'draft acceptance'
-                if (($mode -eq 'on') -ne [bool]$accepted) { throw "Unexpected draft activity for $mode" }
+                # A strict confidence cutoff can reject the entire draft.
+                if ($Compare -eq 'Confidence') {
+                    $expected = ([double]$arm).ToString('F2',[cultureinfo]::InvariantCulture)
+                    if (!(Select-String -LiteralPath $log -SimpleMatch "p_min=$expected")) { throw "Expected cutoff $expected" }
+                } elseif (($mode -eq 'on') -ne [bool]$accepted) { throw "Unexpected draft activity for $mode" }
+                $summary.seconds += $seconds
             } finally { & $launcher stop -Profile ds41f }
         }
     }
-} finally { $env:LLAMA_ARG_MOE_CACHE_MIB = $cache }
+    foreach ($arm in $arms) {
+        $summary = $results[$arm]
+        $stats = $summary.seconds | Measure-Object -Average -Minimum -Maximum
+        Write-Host ("$Compare $arm mean {0:N2} s, range {1:N2} to {2:N2} s" -f $stats.Average,$stats.Minimum,$stats.Maximum)
+        Write-Host ("Mean decode {0:N2} s, reads {1:N2} GB, drafts {2}/{3} accepted overall" -f
+            ($summary.decode_ms / $Repeats / 1000),($summary.bytes / $Repeats / 1e9),$summary.accepted,$summary.proposed)
+    }
+} finally {
+    $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $threshold
+    $env:DS4_N1X_PRUNE = $prune
+    $env:DS4_N1X_INDEX_SKIP = $indexSkip
+    $env:LLAMA_ARG_MOE_CACHE_MIB = $cache
+    $env:DS4_N1X_PREFILL_ROWS = $rows
+}

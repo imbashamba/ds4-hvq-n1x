@@ -12,6 +12,8 @@ Deduplicate reads across prompt rows and submit aligned I/O at depth. At a fresh
 
 Four isolated Hy4 tables needed 373–390 ms for 2,048-token batches. Reading each table at its layer improved appends but hurt cold prefill in both initial pairs. The final schedule restored cold throughput and improved 2K append by 13.9% vs bulk on the final binary. Four rings on four threads did not improve one table's full-queue time (104 vs 100 ms).
 
+On Windows N1X, DeepSeek 1017 UD-IQ2_XXS already merges page ranges across both Engram layers before prefetch. Repeated IDs accounted for 30.5–35.3% of lookups on two 8K+ prompts. The entire CPU gather took 0.10–0.15% of prefill time. Just one of 391 decode batches had any repeats with DSpark width three and cutoff 0.55. Keep the existing layout. [N1X measurements and output checks](../../evidence/experiments/n1x-1017-ssd.md#engram-row-reuse)
+
 ## Numerical constraints and performance bound
 
 Changing read order must preserve mapped IDs, exact sidecar bytes, logit rows and continuation. All seven matched runs agreed on the measured frontier logits and eight greedy IDs. Bound queue throughput with the production rotation of files. A warm reread in 45 ms understated the cost of streaming four tables on the DRAM-less Phison E27T.

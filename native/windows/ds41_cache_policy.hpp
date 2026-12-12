@@ -8,6 +8,7 @@ struct n1x_prefill_controller { int32_t target_ms; uint32_t short_turns; double 
 struct n1x_loop_window { int32_t first, count; };
 extern "C" {
 n1x_prefill_controller n1x_prefill_init();
+int32_t n1x_checkpoint_offset(int32_t remaining, int32_t batch, int32_t ubatch);
 void n1x_prefill_observe(n1x_prefill_controller *, uint64_t rows, uint64_t us);
 int32_t n1x_prefill_share(n1x_prefill_controller *, int32_t cap, int32_t active, int32_t shortest, int32_t n_decoding);
 n1x_loop_window n1x_loop_range(int32_t layers);

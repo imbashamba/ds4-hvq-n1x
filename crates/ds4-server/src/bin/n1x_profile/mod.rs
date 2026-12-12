@@ -151,11 +151,6 @@ pub(super) fn serve_ds41(
     } else {
         250000
     };
-    let slots = match req.max_seqs {
-        MaxSeqs::Auto => 4,
-        MaxSeqs::Off => 1,
-        MaxSeqs::Fixed(n) => n,
-    };
     let device = match backend {
         Backend::Cuda => "cuda",
         Backend::Cpu => "cpu",
@@ -205,13 +200,18 @@ pub(super) fn serve_ds41(
     cmd.arg("--ds41f")
         .arg(std::process::id().to_string())
         .arg(model)
-        .args([
-            device,
-            &context.to_string(),
-            &cfg.listen_port.to_string(),
-            &slots.to_string(),
-        ])
-        .status()
+        .args([device, &context.to_string(), &cfg.listen_port.to_string()]);
+    // Both launchers inherit the same default from the native server.
+    match req.max_seqs {
+        MaxSeqs::Auto => {}
+        MaxSeqs::Off => {
+            cmd.arg("1");
+        }
+        MaxSeqs::Fixed(n) => {
+            cmd.arg(n.to_string());
+        }
+    }
+    cmd.status()
         .map_err(|e| e.to_string())?
         .code()
         .ok_or("native ds41f server terminated".into())

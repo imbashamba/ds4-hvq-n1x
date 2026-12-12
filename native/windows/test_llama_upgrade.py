@@ -13,6 +13,9 @@ LOOP_CACHE_PATCH = WINDOWS / "ds41-loop-expert-cache.patch"
 LOOP_DEPTH_PATCH = WINDOWS / "ds41-loop-depth.patch"
 PREFILL_PATCH = WINDOWS / "ds41-prefill-controller.patch"
 QWEN_KV_PATCH = WINDOWS / "qwen38fn-fp8-kv.patch"
+PRUNE_PATCH = WINDOWS / "ds41-prune.patch"
+ROUTES_PATCH = WINDOWS / "ds41-route-trace.patch"
+INDEX_PATCH = WINDOWS / "ds41-index-skip.patch"
 HEADERS = ("ds41_cache_policy.hpp", "ds41_expert_read.hpp", "ds41_expert_upload.hpp")
 
 
@@ -50,13 +53,24 @@ def check_upgrade(source, test, crlf):
 
     update()
     latest = snapshot(test)
+    git(test, "apply", "--reverse", INDEX_PATCH)
+    update()
+    assert snapshot(test) == latest
+    git(test, "apply", "--reverse", INDEX_PATCH)
+    git(test, "apply", "--reverse", ROUTES_PATCH)
     git(test, "apply", "--reverse", "--check", LOOP_DEPTH_PATCH)
     git(test, "apply", "--reverse", "--check", LOOP_CACHE_PATCH)
     git(test, "apply", "--reverse", "--check", POLICY_PATCH)
     for header in HEADERS:
         assert (test / "src" / header).read_bytes() == (WINDOWS / header).read_bytes()
 
-    # Upgrade a checkout already running the original layer repeat.
+    # Upgrade the last DSpark build, then the original layer repeat.
+    git(test, "apply", "--reverse", PRUNE_PATCH)
+    update()
+    assert snapshot(test) == latest
+    git(test, "apply", "--reverse", INDEX_PATCH)
+    git(test, "apply", "--reverse", ROUTES_PATCH)
+    git(test, "apply", "--reverse", PRUNE_PATCH)
     git(test, "apply", "--reverse", QWEN_KV_PATCH)
     git(test, "apply", "--reverse", PREFILL_PATCH)
     git(test, "apply", "--reverse", LOOP_DEPTH_PATCH)
@@ -65,6 +79,9 @@ def check_upgrade(source, test, crlf):
     assert snapshot(test) == latest
 
     # Recreate the five-patch checkout produced before header receipts.
+    git(test, "apply", "--reverse", INDEX_PATCH)
+    git(test, "apply", "--reverse", ROUTES_PATCH)
+    git(test, "apply", "--reverse", PRUNE_PATCH)
     git(test, "apply", "--reverse", QWEN_KV_PATCH)
     git(test, "apply", "--reverse", PREFILL_PATCH)
     git(test, "apply", "--reverse", LOOP_DEPTH_PATCH)

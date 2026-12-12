@@ -1,0 +1,106 @@
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -533,5 +533,7 @@
+
+         ggml_tensor * top_k = topk_of[hparams.dsv41_topk_src[il]];
+-        if (hparams.dsv41_topk_src[il] == il) {
++        // Selecting every row leaves only the original visibility mask.
++        const bool all_rows = sparse && n_comp <= hparams.indexer_top_k && dsv41_env_on("DS4_N1X_PRUNE");
++        if (!all_rows && hparams.dsv41_topk_src[il] == il) {
+             ggml_tensor * ik = ggml_view_4d(ctx0, comp_all, n_idx_embd, 1, n_comp, n_stream,
+                     comp_all->nb[1], comp_all->nb[2], comp_all->nb[3], ggml_row_size(comp_all->type, n_embd_head));
+@@ -633,5 +635,5 @@
+             topk_of[il] = top_k;
+         }
+-        GGML_ASSERT(top_k && "DeepSeek-V4.1: top-k source layer produced no top-k");
++        GGML_ASSERT((all_rows || top_k) && "DeepSeek-V4.1: top-k source layer produced no top-k");
+
+         // a quantized K cache stores the window Hadamard-rotated (as build_raw_attention)
+@@ -649,5 +651,5 @@
+
+         const int32_t topk_src = hparams.dsv41_topk_src[il];
+-        const int64_t k_sel    = top_k->ne[0];
++        const int64_t k_sel    = all_rows ? n_comp : top_k->ne[0];
+         const int64_t n_raw    = raw_k->ne[2];
+
+@@ -659,4 +661,9 @@
+             // ggml_top_k returns the rows in no fixed order and FA sums the keys in that order: sort them so the result is deterministic
+             ggml_tensor *& sel = gather_sel_of[topk_src];
++            if (!sel && all_rows) {
++                // The gather consumes sorted row IDs even for masked positions.
++                ggml_tensor * ids = ggml_arange(ctx0, 0, float(n_comp), 1);
++                sel = ggml_cast(ctx0, ggml_repeat_4d(ctx0, ids, n_comp, nt, 1, 1), GGML_TYPE_I32);
++            }
+             if (!sel) {
+                 GGML_ASSERT(n_comp <= (INT64_C(1) << 24)); // row ids are exact in F32
+@@ -738,5 +745,5 @@
+             ggml_tensor * k_all = ggml_concat(ctx0, raw_k, comp_k, 2);
+
+-            ggml_tensor * sel_mask = build_top_k_mask(ci.kq_mask, top_k, "comp_top_k_mask", il);
++            ggml_tensor * sel_mask = all_rows ? ci.kq_mask : build_top_k_mask(ci.kq_mask, top_k, "comp_top_k_mask", il);
+             ggml_tensor * kq_mask  = ggml_concat(ctx0, raw_mask, sel_mask, 0);
+             cb(kq_mask, "comp_kq_mask", il);
+@@ -817,6 +824,8 @@
+         inp41->cand_csa = hparams.dsv4_compress_ratios[hparams.dsv41_cand_src] == 2;
+         const auto & ci = inp41->cand_csa ? inp_dsv4->get_csa() : inp_dsv4->get_hca();
+-        if (ci.kq_mask) {
+-            const int64_t bs = hparams.dsv41_cand_block_size;
++        // The candidate mask is all zeroes until there are more blocks than the cap.
++        const int64_t bs = hparams.dsv41_cand_block_size;
++        const int64_t limit = bs * hparams.dsv41_cand_topk_blocks;
++        if (ci.kq_mask && (ci.kq_mask->ne[0] > limit || !sparse || !dsv41_env_on("DS4_N1X_PRUNE"))) {
+             cand_pin = ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, (ci.kq_mask->ne[0] + bs - 1)/bs, ci.kq_mask->ne[1], 1, ci.kq_mask->ne[3]);
+             ggml_set_input(cand_pin);
+@@ -864,4 +873,11 @@
+         inpL = build_hc_post(cur, residual, attn_mix.post, attn_mix.comb, il);
+         cb(inpL, "hc_attn_post", il);
++
++        // All KV writes and DSpark input taps precede the final FFN. A prompt
++        // chunk with no requested logits can skip that layer's expert reads.
++        if (il + 1 == n_layer && inp_out_ids && inp_out_ids->ne[0] == 0 && dsv41_env_on("DS4_N1X_PRUNE")) {
++            pre_prev = attn_mix.pre;
++            break;
++        }
+
+         residual = inpL;
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1095,4 +1095,5 @@
+     common_params params_base;
+     n1x_prefill_controller prefill_controller = n1x_prefill_init();
++    bool n1x_ds41 = false;
+
+     int32_t prompt_share(int32_t cap, int32_t n_decoding) {
+@@ -1368,4 +1369,7 @@
+
+         vocab = llama_model_get_vocab(model_tgt);
++        char arch[64] = {};
++        n1x_ds41 = llama_model_meta_val_str(model_tgt, "general.architecture", arch, sizeof(arch)) > 0 &&
++                   std::string(arch) == "deepseek41";
+
+         try {
+@@ -4449,4 +4453,10 @@
+                     const int32_t n_decision_first = slot.task->type == SERVER_TASK_TYPE_DECISION ? slot.task->decision.pos_first() : -1;
+
++                    // Only a full, unsliced DS41 batch has the measured sweep budget.
++                    const int remaining = slot.task->n_tokens() - slot.prompt.n_tokens();
++                    const bool full_sweep = n1x_ds41 && batch.size() == 0 && slice == n_batch && !has_mtmd;
++                    const int checkpoint_offsets[] = {
++                        n1x_checkpoint_offset(full_sweep ? remaining : 0, n_batch, n_ubatch), 4
++                    };
+                     // add prompt tokens for processing in the current batch
+                     const int32_t end = slice < n_batch ? batch.size() + std::min(slice, n_batch - batch.size()) : n_batch;
+@@ -4502,12 +4512,6 @@
+                         }
+
+-                        // process the last few tokens of the prompt separately in order to allow for a checkpoint to be created.
+-                        // create checkpoints that many tokens before the end of the prompt:
+-                        //  - 4 + n_ubatch
+-                        //  - 4
+-                        // ref: https://github.com/ggml-org/llama.cpp/pull/20288
++                        // Reserve a rollback point and a final four-token tail.
+                         if (do_checkpoint) {
+-                            static const int checkpoint_offsets[] = {4 + n_ubatch, 4};
+-
+                             bool should_break = false;
+                             for (int offset : checkpoint_offsets) {

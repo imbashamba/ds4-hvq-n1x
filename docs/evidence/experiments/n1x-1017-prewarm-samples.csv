@@ -1,0 +1,5 @@
+label,name,prompt_n,cache_n,predicted_n,draft_n_accepted,draft_n,seconds,prompt_ms,predicted_ms,predicted_per_second,GB,sha,peak_gpu_mib,median_sm_mhz,max_deg_c
+full3warmdocs,doc,9113,0,256,154,200,214.365,175749.402,38566.394,6.612,466.42,aa054b1d65af,82413.0,1881.5,59.77
+full3warmdocs,append,26,9368,192,110,161,33.5166,4474.48,28981.715,6.5904,55.4503,a7638eb06311,82413.0,1881.5,59.77
+full3warmcode,doc,8461,0,256,141,185,214.0642,168813.851,45206.045,5.6408,462.6234,df870fe90448,82499.0,1787.0,60.68
+full3warmcode,append,20,8716,192,96,134,33.9083,4388.451,29454.124,6.4847,54.7374,8c604e2b4e52,82499.0,1787.0,60.68

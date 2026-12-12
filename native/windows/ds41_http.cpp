@@ -98,7 +98,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: ds4-gguf-server MODEL cuda|cpu CONTEXT_PER_SLOT PORT [MAX_SEQS]\n");
         return 2;
     }
-    int context = 0, slots = 4;
+    // The fourth 250K slot costs about 2 GiB even when idle.
+    int context = 0, slots = 3;
     if (!positive_int(argv[3], context) || (argc == 6 && !positive_int(argv[5], slots)) ||
         static_cast<size_t>(slots) > llama_max_parallel_sequences() || context > INT_MAX / slots) {
         fprintf(stderr, "invalid context per slot or number of slots\n");
@@ -155,6 +156,12 @@ int main(int argc, char **argv) {
         "--cors-origins", "localhost", "--timeout", "3600",
     };
     if (cuda) {
+        // Both ds41f launchers use this path. An explicit zero keeps every proposal.
+        const char * spec = std::getenv("LLAMA_ARG_SPEC_TYPE");
+        if (spec && std::strcmp(spec, "draft-dspark") == 0 &&
+                !GetEnvironmentVariableA("LLAMA_ARG_SPEC_DRAFT_P_MIN", nullptr, 0)) {
+            options.insert(options.end(), {"--spec-draft-p-min", "0.55"});
+        }
         fprintf(stderr, "ds41: requested prefill cap %d, logical batch %d, microbatch %d rows\n",
                 batch_rows, ubatch_limit, ubatch);
     }

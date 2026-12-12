@@ -1,0 +1,122 @@
+--- a/src/models/models.h
++++ b/src/models/models.h
+@@ -1555,6 +1555,7 @@
+         std::vector<ggml_tensor *> topk_of; // top-k of each index source layer
+         std::vector<ggml_tensor *> comp_row_of; // [n_layer] new compressed rows of each kv source (for mirrors)
+         ggml_tensor * cand_sel    = nullptr; // candidate blocks of the candidate source layer
++        ggml_tensor * cand_visible = nullptr; // shared causal and candidate mask for fused scoring
+         int64_t       cand_n_comp = 0;       // compressed rows the candidate source scored
+
+         // sparse path (LLAMA_DSV41_SPARSE=0 disables): fused indexer, FA bounded to window + top-k, decode gather
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -575,9 +575,32 @@
+                 const auto rows = [&](ggml_tensor * t) {
+                     return ggml_view_4d(ctx0, t, t->ne[0], nc, 1, n_stream, t->nb[1], t->nb[2], t->nb[3], t0*t->nb[1]);
+                 };
++                const auto block_mask = [&]() {
++                    // Keep selected blocks at zero and exclude the rest with negative infinity.
++                    ggml_tensor * bsel = ggml_cont(ctx0, rows(cand_sel));
++                    const int64_t k_b = bsel->ne[0];
++                    ggml_tensor * bm    = ggml_fill(ctx0, ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, 1, n_blk, nc*n_stream, 1), -INFINITY);
++                    ggml_tensor * zeros = ggml_fill(ctx0, ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, 1, k_b, nc*n_stream, 1), 0.0f);
++                    bm = ggml_set_rows(ctx0, bm, zeros, ggml_reshape_3d(ctx0, bsel, k_b, nc*n_stream, 1));
++                    bm = ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, bm, bs, n_blk, nc*n_stream, 1), bs*n_blk, nc*n_stream);
++                    bm = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_view_2d(ctx0, bm, n_comp, nc*n_stream, bm->nb[1], 0)), n_comp, nc, 1, n_stream);
++                    cb(bm, "cand_mask", il);
++                    return bm;
++                };
++                // Fused scoring sees every query at once. Consumers share the same
++                // visibility and block picks, including the final partial block.
++                const bool early_mask = use_blk && fused_idx && ik->type == GGML_TYPE_F16 &&
++                        n_idx_embd == 128 && n_idx_head == 32 && bs == 8 &&
++                        hparams.dsv41_cand_topk_blocks == 2048 && n_comp > bs*hparams.dsv41_cand_topk_blocks &&
++                        dsv41_env_on("DS4_N1X_PRUNE") && dsv41_env_on("DS4_N1X_INDEX_SKIP");
++                if (early_mask && !cand_visible) {
++                    // Both masks contain only zero and negative infinity.
++                    cand_visible = ggml_add(ctx0, ci.kq_mask, ggml_cast(ctx0, block_mask(), GGML_TYPE_F16));
++                    cb(cand_visible, "cand_visible", il);
++                }
+                 ggml_tensor * score = nullptr;
+                 if (fused_idx) {
+-                    score = ggml_lightning_indexer(ctx0, iq, ik, iw, ci.kq_mask);
++                    score = ggml_lightning_indexer(ctx0, iq, ik, iw, early_mask ? cand_visible : ci.kq_mask);
+                 } else {
+                     ggml_tensor * iqc = ggml_view_4d(ctx0, iq, iq->ne[0], iq->ne[1], nc, n_stream, iq->nb[1], iq->nb[2], iq->nb[3], t0*iq->nb[2]);
+
+@@ -600,17 +623,8 @@
+                     bmax = ggml_add(ctx0, ggml_reshape_4d(ctx0, bmax, n_blk, nc, 1, n_stream), rows(cand_pin));
+                     cb(bmax, "cand_block_score", il);
+                     parts_sel.push_back(ggml_top_k(ctx0, bmax, std::min<int64_t>(hparams.dsv41_cand_topk_blocks, n_blk)));
+-                } else if (use_blk) {
+-                    // own scores, restricted to the source's candidate blocks: 0 inside them, -inf elsewhere
+-                    ggml_tensor * bsel = ggml_cont(ctx0, rows(cand_sel));
+-                    const int64_t k_b = bsel->ne[0];
+-                    ggml_tensor * bm    = ggml_fill(ctx0, ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, 1, n_blk, nc*n_stream, 1), -INFINITY);
+-                    ggml_tensor * zeros = ggml_fill(ctx0, ggml_new_tensor_4d(ctx0, GGML_TYPE_F32, 1, k_b, nc*n_stream, 1), 0.0f);
+-                    bm = ggml_set_rows(ctx0, bm, zeros, ggml_reshape_3d(ctx0, bsel, k_b, nc*n_stream, 1));
+-                    bm = ggml_reshape_2d(ctx0, ggml_repeat_4d(ctx0, bm, bs, n_blk, nc*n_stream, 1), bs*n_blk, nc*n_stream);
+-                    bm = ggml_reshape_4d(ctx0, ggml_cont(ctx0, ggml_view_2d(ctx0, bm, n_comp, nc*n_stream, bm->nb[1], 0)), n_comp, nc, 1, n_stream);
+-                    cb(bm, "cand_mask", il);
+-                    score = ggml_add(ctx0, score, bm);
++                } else if (use_blk && !early_mask) {
++                    score = ggml_add(ctx0, score, block_mask());
+                 }
+
+                 parts_top_k.push_back(ggml_top_k(ctx0, score, std::min<int64_t>(n_comp, hparams.indexer_top_k)));
+@@ -629,6 +643,7 @@
+             if (pick_blk) {
+                 cand_sel    = join(parts_sel);
+                 cand_n_comp = n_comp;
++                cand_visible = nullptr; // A repeated source can pick different blocks.
+             }
+             top_k = ggml_cont(ctx0, join(parts_top_k));
+             cb(top_k, "idx_top_k", il);
+--- a/ggml/src/ggml-cuda/lightning-indexer.cu
++++ b/ggml/src/ggml-cuda/lightning-indexer.cu
+@@ -16,7 +16,7 @@
+ #endif
+
+
+-template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K>
++template <int WARPS_PER_BLOCK, int K_VECS_PER_BLOCK, int64_t N_EMBD, int64_t N_HEAD, ggml_type TYPE_K, bool SKIP_HIDDEN = false>
+ static __global__ void lightning_indexer_kernel_mma(
+         const float * Q, const char * K, const float * W, const half * M, float * dst,
+         int64_t n_stream, int64_t n_batch, int64_t n_kv,
+@@ -54,6 +54,20 @@
+     const int tid      = i_warp * WAVE_SIZE + i_lane;
+
+     const int start_kv = blockIdx.x * K_VECS_PER_BLOCK;
++    if constexpr (SKIP_HIDDEN) {
++        // One warp checks all keys before any key or query loads. A mixed
++        // tile still uses the normal MMA path and the per-key mask below.
++        const int row = start_kv + tid;
++        const half * mask = (const half *) ((const char *) M + i_batch*nbm1 + (i_stream%nem3)*nbm3);
++        const bool in_range = tid < K_VECS_PER_BLOCK && row < n_kv;
++        if (!__syncthreads_or(in_range && __half2float(mask[row]) != -INFINITY)) {
++            if (in_range) {
++                float * out = (float *) ((char *) dst + i_batch*nb1 + i_stream*nb3);
++                out[row] = -INFINITY;
++            }
++            return;
++        }
++    }
+
+     const char  * q_base = (const char  *)                 Q + i_batch*nbq2 + i_stream*nbq3;
+     const float * w_base = (const float *) ((const char *) W + i_batch*nbw1 + i_stream*nbw3);
+@@ -595,6 +609,15 @@
+             int num_kv_blocks = (n_kv + (K_VECS_PER_BLOCK) - 1) / (K_VECS_PER_BLOCK);
+             dim3 grid(num_kv_blocks, n_batch, n_stream);
+
++            // The candidate and causal masks are combined only for the long index.
++            constexpr int candidate_keys = 2048 * 8;
++            if (k->type == GGML_TYPE_F16 && m->op == GGML_OP_ADD && n_kv > candidate_keys) {
++                lightning_indexer_kernel_mma<WARPS_PER_BLOCK, K_VECS_PER_BLOCK, 128, 32, GGML_TYPE_F16, true>
++                    <<<grid, block, 0, ctx.stream()>>>(
++                        q_d, k_d, w_d, m_d, dst_d, n_stream, n_batch, n_kv, nb1, nb2, nb3,
++                        nbq1, nbq2, nbq3, nbk1, nbk2, nbk3, nbw1, nbw2, nbw3, nbm1, nbm2, nbm3, nem3);
++                return;
++            }
+             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, GGML_TYPE_F16)
+             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, GGML_TYPE_Q4_0)
+             LIGHTNING_INDEXER_CASE(lightning_indexer_kernel_mma, 128, 32, k, GGML_TYPE_Q4_1)
