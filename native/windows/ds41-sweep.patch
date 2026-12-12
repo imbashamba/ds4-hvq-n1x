@@ -1,0 +1,268 @@
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -425,6 +425,12 @@
+     };
+
+     copy_experts_info copy_experts;
++
++    // Only valid during a paired, zero-output DeepSeek prefill.
++    std::map<const ggml_tensor *, const ggml_tensor *> sweep_routes;
++    bool sweep_enabled() const;
++    bool order_sweep(ggml_cgraph * gf, int mid);
++    llm_graph_result * process_sweep(llama_memory_context_i * mctx, ggml_status & status);
+
+     // graph reallocations during inference where the backend assignments did not change, split by whether the
+     // graph size is the same as the previously scheduled one (unexpected) or different
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1817,6 +1817,134 @@
+     return res;
+ }
+
++bool llama_context::sweep_enabled() const {
++    const char * mode = std::getenv("DS4_N1X_LAYER_SWEEP");
++    return mode && !std::strcmp(mode, "1") && model.arch == LLM_ARCH_DEEPSEEK41 &&
++           cparams.n_ubatch == 2048 && cparams.n_batch == 4096 &&
++           model.hparams.dsv41_repeat_count == 0 && !cparams.training && !cparams.moe_random_routing;
++}
++
++// Keep each tile in its original order. Run both routers before the first
++// host expert copy, then finish both routed FFNs before the next layer.
++bool llama_context::order_sweep(ggml_cgraph * gf, int mid) {
++    auto ** nodes = ggml_graph_nodes(gf);
++    const int end = ggml_graph_n_nodes(gf);
++    std::vector<ggml_tensor *> order;
++    order.reserve(end);
++
++    auto emit = [&](int & cursor, int limit) {
++        order.insert(order.end(), nodes + cursor, nodes + limit);
++        cursor = limit;
++    };
++    auto next = [&](int i, int limit) {
++        while (i < limit && nodes[i]->op != GGML_OP_MUL_MAT_ID) {
++            ++i;
++        }
++        return i;
++    };
++
++    int a = 0, b = mid;
++    for (;;) {
++        emit(a, next(a, mid));
++        emit(b, next(b, end));
++        if (a == mid || b == end) {
++            break;
++        }
++
++        // The gate, up and down projections share one set of IDs per tile.
++        auto * ids = nodes[a]->src[2];
++        auto * peer = nodes[b]->src[2];
++        int last = a;
++        for (int i = a; i < mid && nodes[i]->src[2] == ids; i = next(i + 1, mid)) {
++            const int j = b + (i - a);
++            if (j >= end || nodes[j]->op != GGML_OP_MUL_MAT_ID ||
++                    nodes[i]->src[0] != nodes[j]->src[0] || nodes[j]->src[2] != peer) {
++                return false;
++            }
++            last = i;
++        }
++        if (!sweep_routes.emplace(ids, peer).second) {
++            return false;
++        }
++        const int length = last - a + 1;
++        emit(a, last + 1);
++        emit(b, b + length);
++    }
++    if (a != mid || b != end || sweep_routes.empty()) {
++        return false;
++    }
++
++    std::copy(order.begin(), order.end(), nodes);
++    return true;
++}
++
++llm_graph_result * llama_context::process_sweep(llama_memory_context_i * mctx, ggml_status & status) {
++    status = GGML_STATUS_FAILED;
++    if (!mctx->apply()) {
++        return nullptr;
++    }
++
++    // Both tiles append to one fresh graph. Its input bindings and ordering
++    // are specific to this pair and must never be reused by ordinary decode.
++    auto * res = get_gf_res_prev();
++    gf_res_prev_active = nullptr;
++    res->reset();
++    ggml_backend_sched_reset(sched.get());
++    ggml_backend_sched_set_eval_callback(sched.get(), nullptr, nullptr);
++    const auto type = ctx_type_to_graph_type(cparams.ctx_type);
++    const auto & first = mctx->get_ubatch();
++    auto * gf = model.build_graph(graph_params(res, first, mctx, type));
++    if (!gf) {
++        return nullptr;
++    }
++    const int mid = ggml_graph_n_nodes(gf);
++
++    // Advancing the KV plan changes masks and Engram history. Materialize
++    // tile one's inputs now, including the required empty output-ID buffer.
++    std::vector<std::pair<ggml_tensor *, ggml_backend_buffer_ptr>> staged;
++    auto * buft = ggml_backend_cpu_buffer_type();
++    for (auto * t = ggml_get_first_tensor(res->get_ctx()); t; t = ggml_get_next_tensor(res->get_ctx(), t)) {
++        if (!(t->flags & GGML_TENSOR_FLAG_INPUT) || t->buffer || t->view_src) {
++            continue;
++        }
++        const size_t bytes = std::max(ggml_backend_buft_get_alignment(buft), ggml_backend_buft_get_alloc_size(buft, t));
++        ggml_backend_buffer_ptr buf(ggml_backend_buft_alloc_buffer(buft, bytes));
++        if (!buf || ggml_backend_tensor_alloc(buf.get(), t, ggml_backend_buffer_get_base(buf.get())) != GGML_STATUS_SUCCESS) {
++            status = GGML_STATUS_ALLOC_FAILED;
++            return nullptr;
++        }
++        staged.emplace_back(t, std::move(buf));
++    }
++    res->set_inputs(&first);
++    for (const auto & item : staged) {
++        item.first->buffer = nullptr;
++        item.first->data = nullptr;
++    }
++    res->inputs.clear();
++
++    if (!mctx->next() || !mctx->apply()) {
++        return nullptr;
++    }
++    const auto & second = mctx->get_ubatch();
++    if (model.build_graph(graph_params(res, second, mctx, type)) != gf || !order_sweep(gf, mid)) {
++        LLAMA_LOG_ERROR("%s: incompatible DeepSeek tile graphs\n", __func__);
++        return nullptr;
++    }
++    if (!ggml_backend_sched_alloc_graph(sched.get(), gf)) {
++        status = GGML_STATUS_ALLOC_FAILED;
++        return nullptr;
++    }
++    for (const auto & item : staged) {
++        if (item.first->buffer && ggml_nbytes(item.first)) {
++            ggml_backend_tensor_set(item.first, ggml_backend_buffer_get_base(item.second.get()), 0, ggml_nbytes(item.first));
++        }
++    }
++    res->set_inputs(&second);
++    fprintf(stderr, "ds41: sharing expert reads across %u + %u rows\n", first.n_tokens, second.n_tokens);
++    status = graph_compute(gf, true);
++    return status == GGML_STATUS_SUCCESS ? res : nullptr;
++}
++
+ llm_graph_result * llama_context::process_ubatch(const llama_ubatch & ubatch, llm_graph_type gtype, llama_memory_context_i * mctx, ggml_status & ret) {
+     if (mctx && !mctx->apply()) {
+         LLAMA_LOG_ERROR("%s: failed to apply memory context\n", __func__);
+@@ -2364,7 +2492,23 @@
+
+         ggml_status status;
+
+-        const auto * res = process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
++        // The wide path bypasses slot lookup. Require two wide text tiles
++        // from one sequence, with no host outputs or intermediate callbacks.
++        constexpr uint32_t min_tail = 128;
++        const bool paired = n_tokens_prev == 0 && n_outputs_all == 0 && n_tokens_all >= cparams.n_ubatch + min_tail &&
++            ubatch.n_tokens == cparams.n_ubatch && sweep_enabled() && moe_cache && model.n_devices() == 1 &&
++            !has_samplers && !cparams.cb_eval && !cparams.embeddings && !cparams.embeddings_nextn &&
++            cparams.embeddings_layer_inp_dev && layer_inp_dev && ubatch.n_seqs_unq == 1 &&
++            std::all_of(batch_inp.tokens.begin(), batch_inp.tokens.end(), [&](const auto & t) {
++                return !t.has_embd && !t.has_state && t.embd_row < 0 && t.state_row < 0 &&
++                       !t.decision_group && !t.decision_order && t.seq_ids.size() == 1 &&
++                       *t.seq_ids.begin() == ubatch.seq_id_unq[0];
++            });
++        const auto * res = paired ? process_sweep(mctx.get(), status) :
++            process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
++        if (paired) {
++            sweep_routes.clear();
++        }
+
+         if (!res) {
+             // the last ubatch failed or was aborted -> remove all positions of that ubatch from the memory module
+@@ -2527,7 +2671,7 @@
+         }
+
+         n_outputs_prev += n_outputs;
+-        n_tokens_prev  += ubatch.n_tokens;
++        n_tokens_prev  += paired ? n_tokens_all : ubatch.n_tokens;
+     } while (mctx->next());
+
+     if (layer_inp_dev && ev_layer_inp_written) {
+@@ -2912,6 +3056,10 @@
+     // every sampler builds n_outputs_max_per_seq chains, see llm_graph_context::build_sampling
+     for (const auto & [seq_id, sampler] : sampling.samplers) {
+         res += llama_sampler_backend_n_nodes(sampler) * cparams.n_outputs_max_per_seq;
++    }
++
++    if (sweep_enabled()) {
++        res *= 2;
+     }
+
+     if (cparams.training) {
+@@ -3175,20 +3323,35 @@
+     const size_t  expert_size = src->nb[2];
+
+     if (ids != st.ids || (int64_t) st.used.size() != n_expert) {
+-        st.ids_data.resize(ggml_nbytes(ids)/sizeof(int32_t));
++        // GGML copies each host weight once. Both routers have run, so
++        // fetch their selections together and upload the union once.
++        const auto it = lctx->sweep_routes.find(ids);
++        const auto * peer = it == lctx->sweep_routes.end() ? nullptr : it->second;
++        const size_t offset = ggml_nbytes(ids)/sizeof(int32_t);
++        st.ids_data.resize(offset + (peer ? ggml_nbytes(peer)/sizeof(int32_t) : 0));
++        if (peer) {
++            ggml_backend_tensor_get_async(backend, peer, st.ids_data.data() + offset, 0, ggml_nbytes(peer));
++        }
+         ggml_backend_tensor_get_async(backend, ids, st.ids_data.data(), 0, ggml_nbytes(ids));
+         ggml_backend_synchronize(backend);
+
+         if (lctx->moe_cache && ids->ne[1] >= 33) {
+             lctx->moe_cache->seed_from_routes(backend, src, ids, st.ids_data.data());
+         }
++        // Seed above from the first tile alone to preserve the original cache.
+         st.used.assign(n_expert, false);
+-        for (int64_t i1 = 0; i1 < ids->ne[1]; i1++) {
+-            for (int64_t i0 = 0; i0 < ids->ne[0]; i0++) {
+-                const int32_t id = st.ids_data[i1*ids->nb[1]/sizeof(int32_t) + i0*ids->nb[0]/sizeof(int32_t)];
+-                GGML_ASSERT(id >= 0 && id < n_expert);
+-                st.used[id] = true;
+-            }
++        auto mark = [&](const ggml_tensor * routes, const int32_t * data) {
++            for (int64_t j = 0; j < routes->ne[1]; ++j) {
++                for (int64_t k = 0; k < routes->ne[0]; ++k) {
++                    const int32_t id = data[(j*routes->nb[1] + k*routes->nb[0])/sizeof(int32_t)];
++                    GGML_ASSERT(id >= 0 && id < n_expert);
++                    st.used[id] = true;
++                }
++            }
++        };
++        mark(ids, st.ids_data.data());
++        if (peer) {
++            mark(peer, st.ids_data.data() + offset);
+         }
+
+         st.ids = ids;
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -3985,6 +3985,13 @@
+         int32_t n_batch  = llama_n_batch(ctx_tgt);
+         int32_t n_ubatch = llama_n_ubatch(ctx_tgt);
+
++        // Preserve the original scheduling quantum when another slot is active.
++        const char * sweep = n1x_ds41 ? std::getenv("DS4_N1X_LAYER_SWEEP") : nullptr;
++        const bool pair_tiles = sweep && !std::strcmp(sweep, "1") && n_batch == 2*n_ubatch;
++        if (pair_tiles && std::count_if(slots.begin(), slots.end(), [](auto & s) { return s.is_processing(); }) > 1) {
++            n_batch = n_ubatch;
++        }
++
+         auto & alora_scale       = batch.alora_scale;
+         auto & alora_disabled_id = batch.alora_disabled_id;
+
+@@ -4455,8 +4462,10 @@
+                     // Only a full, unsliced DS41 batch has the measured sweep budget.
+                     const int remaining = slot.task->n_tokens() - slot.prompt.n_tokens();
+                     const bool full_sweep = n1x_ds41 && batch.size() == 0 && slice == n_batch && !has_mtmd;
++                    // Pairing two tiles must leave the same rollback point as a single tile.
++                    const int checkpoint_batch = pair_tiles ? n_ubatch : n_batch;
+                     const int checkpoint_offsets[] = {
+-                        n1x_checkpoint_offset(full_sweep ? remaining : 0, n_batch, n_ubatch), 4
++                        n1x_checkpoint_offset(full_sweep ? remaining : 0, checkpoint_batch, n_ubatch), 4
+                     };
+                     // add prompt tokens for processing in the current batch
+                     const int32_t end = slice < n_batch ? batch.size() + std::min(slice, n_batch - batch.size()) : n_batch;

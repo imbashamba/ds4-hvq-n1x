@@ -141,6 +141,13 @@ across turns. Tokens in the same CUDA microbatch share expert uploads.
 The default processes up to 2,048 tokens per microbatch. Larger aggregate
 contexts reduce this limit to fit the prefill workspace.
 
+With DSpark and the default three 250,000-token slots, a single active
+prompt can [share expert reads across two microbatches](docs/evidence/experiments/n1x-1017-ssd.md#sharing-expert-reads).
+The startup log shows a 4,096-row logical batch. Both models still compute
+at most 2,048 rows at a time. Set `$env:DS4_N1X_LAYER_SWEEP = '0'` to disable
+sharing or `'1'` to request it at other slot counts with the same 2,048-row cap.
+Route tracing and live prompt slicing disable pairing. No GGUF conversion is needed.
+
 For long prompts on the 96 GiB N1X, the following opt-in configuration
 shares more expert reads across prompt rows. The wider batch uses more
 scratch and can change generated text.
@@ -248,7 +255,7 @@ The native backend uses three DFlash2 draft tokens by default. Context and KV
 storage are shared across slots. It uses the native server's prompt cache.
 The n1x-ai LMCache service and its existing cache volume are separate.
 
-On the N1X CUDA endpoint, `DS4_N1X_PREFILL_ROWS` sets the startup row
+On the N1X CUDA endpoint, `DS4_N1X_PREFILL_ROWS` sets the microbatch row
 ceiling (default 2048). Wider batches can reduce expert reads and require
 more GPU scratch. `DS4_N1X_PREFILL_TARGET_MS` opts into live prompt slicing
 when another text request can finish or is decoding. Choose the ceiling

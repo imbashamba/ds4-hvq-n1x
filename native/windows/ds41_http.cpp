@@ -144,12 +144,24 @@ int main(int argc, char **argv) {
     const int ubatch_limit = cuda ? std::min<int>(batch_rows, total_ctx > (1 << 19) ? 8192 : 16384) : 512;
     const int ubatch = std::min<int64_t>(ubatch_limit,
             std::max<int64_t>(slots, (int64_t(ubatch_limit) << 20) / total_ctx));
-    // Wider CUDA batches let more prompt tokens share each expert-weight upload.
+    // Pair two target tiles without widening either model's arithmetic.
+    const char * sweep = std::getenv("DS4_N1X_LAYER_SWEEP");
+    const char * draft = std::getenv("LLAMA_ARG_SPEC_TYPE");
+    const bool eligible = cuda && ubatch_limit == 2048 && ubatch == ubatch_limit && draft && !std::strcmp(draft, "draft-dspark") &&
+        !std::getenv("DS4_N1X_TRACE_ROUTES") && !std::getenv("LLAMA_MOE_CACHE_TRACE") &&
+        !std::getenv("LLAMA_ARG_N_CPU_MOE") && !std::getenv("DS4_N1X_PREFILL_TARGET_MS");
+    if (sweep && std::strcmp(sweep, "0") && std::strcmp(sweep, "1")) {
+        fprintf(stderr, "DS4_N1X_LAYER_SWEEP accepts 0 or 1\n");
+        return 2;
+    }
+    const bool pair = eligible && (sweep ? *sweep == '1' : slots == 3 && context == 250000);
+    _putenv_s("DS4_N1X_LAYER_SWEEP", pair ? "1" : "0");
+    const int logical = pair ? 2 * ubatch : (cuda ? ubatch_limit : batch_rows);
     std::vector<std::string> options = {
         argv[0], "-m", argv[1], "--host", "127.0.0.1", "--port", argv[4],
         "--alias", "DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS",
         "-c", std::to_string(total_ctx), "-np", std::to_string(slots), "--no-kv-unified",
-        "-t", "12", "-b", std::to_string(cuda ? ubatch_limit : batch_rows), "-ub", std::to_string(ubatch),
+        "-t", "12", "-b", std::to_string(logical), "-ub", std::to_string(ubatch),
         "--fit", "off", "--no-host", "--no-repack", "--load-mode", "mmap", "--lazy-mode", "on",
         "--cache-prompt", "--no-cache-idle-slots", "--ctx-checkpoints", "4", "--checkpoint-min-step", "512",
         "--jinja", "--reasoning", "off", "--no-warmup", "--offline", "--no-ui",
@@ -163,7 +175,7 @@ int main(int argc, char **argv) {
             options.insert(options.end(), {"--spec-draft-p-min", "0.55"});
         }
         fprintf(stderr, "ds41: requested prefill cap %d, logical batch %d, microbatch %d rows\n",
-                batch_rows, ubatch_limit, ubatch);
+                batch_rows, logical, ubatch);
     }
     if (!GetEnvironmentVariableA("LLAMA_ARG_CACHE_RAM", nullptr, 0)) {
         options.insert(options.end(), {"--cache-ram", "0"});

@@ -5,7 +5,7 @@ param(
     [switch]$Smoke,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip','LayerSweep')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     [ValidateRange(1,4)][int]$MaxSeqs,
     [ValidateSet('Guide','CodeReview','LongCodeReview')][string]$Workload = 'Guide'
@@ -33,9 +33,27 @@ function Get-ServerReadBytes([int]$ServerPid) {
 }
 
 function Get-FixturePrefix([string]$File, [int]$Length) {
-    $doc = (git -C "$PSScriptRoot/../.." show "d65b5e69:$File") -join "`n"
-    if ($LASTEXITCODE -or $doc.Length -lt $Length) { throw "Missing $File at d65b5e69." }
-    return $doc.Substring(0, $Length)
+    # Read the UTF-8 blob directly. The Windows console code page changed
+    # the guide by 43 tokens even with the same Git revision.
+    $reader = [Diagnostics.Process]::new()
+    try {
+        $reader.StartInfo = [Diagnostics.ProcessStartInfo]@{
+            FileName = 'git'
+            WorkingDirectory = "$PSScriptRoot/../.."
+            Arguments = "show d65b5e69:$File"
+            UseShellExecute = $false
+            CreateNoWindow = $true
+            RedirectStandardOutput = $true
+            StandardOutputEncoding = [Text.Encoding]::UTF8
+        }
+        [void]$reader.Start()
+        $doc = $reader.StandardOutput.ReadToEnd()
+        $reader.WaitForExit()
+        if ($reader.ExitCode -or $doc.Length -lt $Length) { throw "Missing $File at d65b5e69." }
+        return $doc.Substring(0, $Length)
+    } finally {
+        $reader.Dispose()
+    }
 }
 
 if ((& $launcher status -Profile ds41f).ServerPid) { throw 'Release the resident server before benchmarking.' }
@@ -46,6 +64,7 @@ $rows = $env:DS4_N1X_PREFILL_ROWS
 $threshold = $env:LLAMA_ARG_SPEC_DRAFT_P_MIN
 $prune = $env:DS4_N1X_PRUNE
 $indexSkip = $env:DS4_N1X_INDEX_SKIP
+$sweep = $env:DS4_N1X_LAYER_SWEEP
 $launch = @{MaxSeqs = 3}
 if ($MaxSeqs) { $launch.MaxSeqs = $MaxSeqs }
 if (!$Smoke) {
@@ -77,7 +96,10 @@ if (!$Smoke) {
 }
 try {
     if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
-    if ($Compare -eq 'IndexSkip') {
+    if ($Compare -in 'DSpark','Rows','Slots') { $env:DS4_N1X_LAYER_SWEEP = '0' }
+    if ($Compare -eq 'LayerSweep') {
+        $env:DS4_N1X_PREFILL_ROWS = '2048'
+    } elseif ($Compare -eq 'IndexSkip') {
         $env:DS4_N1X_PRUNE = '1'
     } elseif ($Compare -ne 'DSpark') {
         $env:LLAMA_ARG_MOE_CACHE_MIB = '47104'
@@ -90,12 +112,14 @@ try {
         'Confidence' { foreach ($value in $Cutoffs) { $value.ToString([cultureinfo]::InvariantCulture) } }
         'Prune' { '0','1' }
         'IndexSkip' { '0','1' }
+        'LayerSweep' { '0','1' }
     }
     $results = @{}
     foreach ($arm in $arms) {
         $results[$arm] = @{ seconds=@(); decode_ms=0.0; bytes=0.0; accepted=0; proposed=0 }
     }
     foreach ($r in 1..$Repeats) {
+        $reference = @{}
         $order = $arms.Clone()
         if ($r % 2 -eq 0) { [array]::Reverse($order) }
         foreach ($arm in $order) {
@@ -108,6 +132,7 @@ try {
                 'Confidence' { $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $arm }
                 'Prune' { $env:DS4_N1X_PRUNE = $arm }
                 'IndexSkip' { $env:DS4_N1X_INDEX_SKIP = $arm }
+                'LayerSweep' { $env:DS4_N1X_LAYER_SWEEP = $arm }
             }
             & $launcher start -Profile ds41f -MtpMode $mode @launch
             try {
@@ -145,6 +170,18 @@ try {
                         timings=$reply.timings; answer=$reply.choices[0].message.content
                     }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
+                    if ($Compare -eq 'LayerSweep') {
+                        $t = $reply.timings
+                        $expectedPrompt = @{ Guide=9113; CodeReview=8461 }[$Workload]
+                        if (!$turn -and $expectedPrompt -and $t.prompt_n -ne $expectedPrompt) {
+                            throw "Expected $expectedPrompt prompt tokens, got $($t.prompt_n)."
+                        }
+                        $signature = @($t.prompt_n, $t.cache_n, $t.draft_n, $t.draft_n_accepted, $row.answer) -join '|'
+                        if ($reference.ContainsKey($turn) -and $reference[$turn] -cne $signature) {
+                            throw "Layer sweep changed turn $turn text, prompt reuse or draft counts."
+                        }
+                        $reference[$turn] = $signature
+                    }
                     $seconds += $watch.Elapsed.TotalSeconds
                     $summary.decode_ms += $reply.timings.predicted_ms
                     $summary.bytes += $readBytes
@@ -154,6 +191,10 @@ try {
                 }
                 $log = $server.ServerLog
                 Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$arm.log")
+                if ($Compare -eq 'LayerSweep') {
+                    $paired = Select-String -LiteralPath $log -SimpleMatch 'sharing expert reads across'
+                    if (($arm -eq '1') -ne [bool]$paired) { throw "Unexpected layer sweep activity for arm $arm" }
+                }
                 $accepted = Select-String -LiteralPath $log -Pattern 'draft acceptance'
                 # A strict confidence cutoff can reject the entire draft.
                 if ($Compare -eq 'Confidence') {
@@ -175,6 +216,7 @@ try {
     $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $threshold
     $env:DS4_N1X_PRUNE = $prune
     $env:DS4_N1X_INDEX_SKIP = $indexSkip
+    $env:DS4_N1X_LAYER_SWEEP = $sweep
     $env:LLAMA_ARG_MOE_CACHE_MIB = $cache
     $env:DS4_N1X_PREFILL_ROWS = $rows
 }
