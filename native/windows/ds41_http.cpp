@@ -156,6 +156,17 @@ int main(int argc, char **argv) {
     }
     const bool pair = eligible && (sweep ? *sweep == '1' : slots == 3 && context == 250000);
     _putenv_s("DS4_N1X_LAYER_SWEEP", pair ? "1" : "0");
+    // Only this sidecar's 128-row history and anchor were qualified.
+    const char * model = std::getenv("LLAMA_ARG_SPEC_DRAFT_MODEL");
+    const char * rows = std::getenv("DS4_N1X_DECODER_ROWS");
+    if (rows && std::strcmp(rows, "0") && std::strcmp(rows, "1")) {
+        fprintf(stderr, "DS4_N1X_DECODER_ROWS accepts 0 or 1\n");
+        return 2;
+    }
+    const std::string path = model ? model : "";
+    if (!pair || path.substr(path.find_last_of("/\\") + 1) != "dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf") {
+        _putenv_s("DS4_N1X_DECODER_ROWS", "0");
+    }
     const int logical = pair ? 2 * ubatch : (cuda ? ubatch_limit : batch_rows);
     std::vector<std::string> options = {
         argv[0], "-m", argv[1], "--host", "127.0.0.1", "--port", argv[4],

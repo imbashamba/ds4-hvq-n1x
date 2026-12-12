@@ -148,6 +148,11 @@ at most 2,048 rows at a time. Set `$env:DS4_N1X_LAYER_SWEEP = '0'` to disable
 sharing or `'1'` to request it at other slot counts with the same 2,048-row cap.
 Route tracing and live prompt slicing disable pairing. No GGUF conversion is needed.
 
+With the 1017 Q8_0 DSpark sidecar and layer sweeps enabled, DeepSeek also
+[skips decoder feed-forward rows](docs/evidence/experiments/n1x-1017-ssd.md#decoder-row-pruning)
+that cannot affect the next checkpoint or answer. Set `$env:DS4_N1X_DECODER_ROWS = '0'`
+to disable just this optimization.
+
 For long prompts on the 96 GiB N1X, the following opt-in configuration
 shares more expert reads across prompt rows. The wider batch uses more
 scratch and can change generated text.
@@ -167,8 +172,8 @@ Set `$env:LLAMA_ARG_SPEC_DRAFT_P_MIN = '0'` before launch to keep all proposals.
 Above 16,384 index keys, the N1X CUDA profile shares the candidate mask
 and skips fully hidden tiles by default. This favors [long-context decode](docs/evidence/experiments/n1x-1017-ssd.md#candidate-mask-checkpoint).
 Set `$env:DS4_N1X_INDEX_SKIP = '0'` before launch to disable just this optimization.
-`DS4_N1X_PRUNE=0` also disables shortcuts for all-selected rows and blocks
-and zero-output FFNs.
+`DS4_N1X_PRUNE=0` also disables shortcuts for all-selected rows and blocks,
+decoder row pruning and the final FFN skip for chunks requesting no logits.
 
 The host can read two missing expert ranges from the GGUF shards concurrently
 using the same three pinned buffers (48 MiB total). Each buffer is reused after

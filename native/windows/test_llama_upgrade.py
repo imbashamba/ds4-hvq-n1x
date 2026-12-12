@@ -17,6 +17,7 @@ PRUNE_PATCH = WINDOWS / "ds41-prune.patch"
 ROUTES_PATCH = WINDOWS / "ds41-route-trace.patch"
 INDEX_PATCH = WINDOWS / "ds41-index-skip.patch"
 SWEEP_PATCH = WINDOWS / "ds41-sweep.patch"
+DECODER_PATCH = WINDOWS / "ds41-decoder-rows.patch"
 HEADERS = ("ds41_cache_policy.hpp", "ds41_expert_read.hpp", "ds41_expert_upload.hpp")
 
 
@@ -54,13 +55,19 @@ def check_upgrade(source, test, crlf):
 
     update()
     latest = snapshot(test)
+    git(test, "apply", "--reverse", DECODER_PATCH)
+    update()
+    assert snapshot(test) == latest
+    git(test, "apply", "--reverse", DECODER_PATCH)
     git(test, "apply", "--reverse", SWEEP_PATCH)
     update()
     assert snapshot(test) == latest
+    git(test, "apply", "--reverse", DECODER_PATCH)
     git(test, "apply", "--reverse", SWEEP_PATCH)
     git(test, "apply", "--reverse", INDEX_PATCH)
     update()
     assert snapshot(test) == latest
+    git(test, "apply", "--reverse", DECODER_PATCH)
     git(test, "apply", "--reverse", SWEEP_PATCH)
     git(test, "apply", "--reverse", INDEX_PATCH)
     git(test, "apply", "--reverse", ROUTES_PATCH)
@@ -74,6 +81,7 @@ def check_upgrade(source, test, crlf):
     git(test, "apply", "--reverse", PRUNE_PATCH)
     update()
     assert snapshot(test) == latest
+    git(test, "apply", "--reverse", DECODER_PATCH)
     git(test, "apply", "--reverse", SWEEP_PATCH)
     git(test, "apply", "--reverse", INDEX_PATCH)
     git(test, "apply", "--reverse", ROUTES_PATCH)
@@ -86,6 +94,7 @@ def check_upgrade(source, test, crlf):
     assert snapshot(test) == latest
 
     # Recreate the five-patch checkout produced before header receipts.
+    git(test, "apply", "--reverse", DECODER_PATCH)
     git(test, "apply", "--reverse", SWEEP_PATCH)
     git(test, "apply", "--reverse", INDEX_PATCH)
     git(test, "apply", "--reverse", ROUTES_PATCH)

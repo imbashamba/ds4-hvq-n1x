@@ -1,0 +1,186 @@
+--- a/src/llama-graph.h
++++ b/src/llama-graph.h
+@@ -901,11 +901,15 @@
+
+     llm_graph_result * res;
+
++    // Prompt rows still to come before a checkpoint can observe the batch.
++    int32_t n1x_follow = -1;
++
+     // return true if the "other" params would result in a graph with the same topology as with the current params
+     //   having the same topology allows us to reuse the graph in some cases
+     bool allow_reuse(const llm_graph_params & other) const {
+         // first check the ubatch
+         bool can_reuse_ubatch =
++            n1x_follow == other.n1x_follow &&
+             ubatch.equal_seqs() == other.ubatch.equal_seqs() &&
+             ubatch.n_tokens     == other.ubatch.n_tokens &&
+             ubatch.n_seq_tokens == other.ubatch.n_seq_tokens &&
+@@ -1032,6 +1036,9 @@
+     const std::vector<llm_graph_fused_node> & get_fused_nodes() const { return fused_nodes; }
+
+     void set_params(const llm_graph_params & params);
++
++    // First omitted expert layer, or zero when both tiles run every FFN.
++    size_t n1x_cut = 0;
+
+     // important graph nodes
+     ggml_tensor * t_inp_tokens  = nullptr;
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1826,7 +1826,7 @@
+
+ // Keep each tile in its original order. Run both routers before the first
+ // host expert copy, then finish both routed FFNs before the next layer.
+-bool llama_context::order_sweep(ggml_cgraph * gf, int mid) {
++bool llama_context::order_sweep(ggml_cgraph * gf, int mid, size_t skipped_from) {
+     auto ** nodes = ggml_graph_nodes(gf);
+     const int end = ggml_graph_n_nodes(gf);
+     std::vector<ggml_tensor *> order;
+@@ -1870,6 +1870,11 @@
+         emit(a, last + 1);
+         emit(b, b + length);
+     }
++    // A pruned first tile can end early. Remaining layers have one
++    // router and use the ordinary expert upload path.
++    if (a == mid && b < end && sweep_routes.size() == skipped_from) {
++        emit(b, end);
++    }
+     if (a != mid || b != end || sweep_routes.empty()) {
+         return false;
+     }
+@@ -1893,11 +1898,15 @@
+     ggml_backend_sched_set_eval_callback(sched.get(), nullptr, nullptr);
+     const auto type = ctx_type_to_graph_type(cparams.ctx_type);
+     const auto & first = mctx->get_ubatch();
+-    auto * gf = model.build_graph(graph_params(res, first, mctx, type));
++    auto lhs = graph_params(res, first, mctx, type);
++    lhs.n1x_follow = balloc->get_n_tokens() - first.n_tokens;
++    auto * gf = model.build_graph(lhs);
+     if (!gf) {
+         return nullptr;
+     }
+     const int mid = ggml_graph_n_nodes(gf);
++    const size_t skipped_from = res->n1x_cut;
++    res->n1x_cut = 0;
+
+     // Advancing the KV plan changes masks and Engram history. Materialize
+     // tile one's inputs now, including the required empty output-ID buffer.
+@@ -1926,7 +1935,9 @@
+         return nullptr;
+     }
+     const auto & second = mctx->get_ubatch();
+-    if (model.build_graph(graph_params(res, second, mctx, type)) != gf || !order_sweep(gf, mid)) {
++    auto rhs = graph_params(res, second, mctx, type);
++    rhs.n1x_follow = 0;
++    if (model.build_graph(rhs) != gf || !order_sweep(gf, mid, skipped_from)) {
+         LLAMA_LOG_ERROR("%s: incompatible DeepSeek tile graphs\n", __func__);
+         return nullptr;
+     }
+@@ -1957,7 +1968,13 @@
+
+     // the new graph parameters
+     // in order to correctly reuse a graph, it's full topology has to be uniquely determined by these parameters
+-    const auto gparams = graph_params(res, ubatch, mctx, gtype);
++    auto gparams = graph_params(res, ubatch, mctx, gtype);
++    if (n_outputs == 0 && sweep_enabled() && moe_cache && model.n_devices() == 1 &&
++            !cparams.cb_eval && cparams.embeddings_layer_inp_dev && layer_inp_dev &&
++            ubatch.n_seqs_unq == 1 && ubatch.token && !ubatch.is_mixed() &&
++            balloc->get_n_tokens() == ubatch.n_tokens) {
++        gparams.n1x_follow = 0;
++    }
+
+     if (!graph_reuse_disable && gf_res_prev_active == res && res->can_reuse(gparams)) {
+         //LLAMA_LOG_DEBUG("%s: reusing previous graph\n", __func__);
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -429,7 +429,7 @@
+     // Only valid during a paired, zero-output DeepSeek prefill.
+     std::map<const ggml_tensor *, const ggml_tensor *> sweep_routes;
+     bool sweep_enabled() const;
+-    bool order_sweep(ggml_cgraph * gf, int mid);
++    bool order_sweep(ggml_cgraph * gf, int mid, size_t skipped_from);
+     llm_graph_result * process_sweep(llama_memory_context_i * mctx, ggml_status & status);
+
+     // graph reallocations during inference where the backend assignments did not change, split by whether the
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -854,6 +854,19 @@
+     ggml_tensor * inpL = ggml_repeat_4d(ctx0, ggml_reshape_3d(ctx0, inp, n_embd, 1, n_tokens), n_embd, hc, n_tokens, 1);
+     cb(inpL, "hc_init", -1);
+
++    // Only the 1017 decoder after the last compressed KV writer. The
++    // DSpark anchor needs one more row than the target window.
++    constexpr int first_decoder = 20;
++    constexpr int window = 128;
++    constexpr int min_rows = 1024;
++    const bool trim = params.n1x_follow >= 0 && inp_out_ids && !inp_out_ids->ne[0] &&
++        n_layer == 40 && hparams.n_swa == window && hparams.dsv41_kv_src[n_layer - 1] == first_decoder &&
++        dsv41_env_on("DS4_N1X_PRUNE") && dsv41_env_on("DS4_N1X_DECODER_ROWS") &&
++        cparams.embeddings_layer_inp.size() >= size_t(n_layer) &&
++        cparams.embeddings_layer_inp[37] && cparams.embeddings_layer_inp[38] && cparams.embeddings_layer_inp[39];
++    int dropped = 0;
++    res->n1x_cut = 0;
++
+     // single-pass mHC: the pre-mix used to collapse the stream lags one sublayer
+     ggml_tensor * pre_prev = nullptr;
+
+@@ -895,6 +908,28 @@
+             break;
+         }
+
++        int skip = 0;
++        if (trim && il >= first_decoder) {
++            // The FFN feeds the next layer's keys. Each later attention
++            // before the final key write adds window - 1 dependencies.
++            const int needed = window + 1 + int(cparams.n_rs_seq) + (n_layer - 2 - il)*(window - 1);
++            const int keep = std::max(0, needed - params.n1x_follow);
++            if (!keep) {
++                // Only possible in the first tile. Its later raw and draft
++                // rows expire before a checkpoint, including rollback.
++                if (!res->n1x_cut) {
++                    res->n1x_cut = il;
++                }
++                dropped += n_tokens;
++                pre_prev = attn_mix.pre;
++                continue;
++            }
++            // Narrower projections changed the live KV on N1X.
++            const int rows = std::max(min_rows, ((keep + window - 1)/window)*window);
++            skip = std::max(0, int(n_tokens) - rows);
++            dropped += skip;
++        }
++
+         residual = inpL;
+         const hc_mixes ffn_mix = build_hc_mixes(inpL, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, il);
+         pre_prev = ffn_mix.pre;
+@@ -906,6 +941,9 @@
+         ggml_build_forward_expand(gf, ffn_mix.post);
+         ggml_build_forward_expand(gf, ffn_mix.comb);
+
++        if (skip) {
++            cur = ggml_view_2d(ctx0, cur, n_embd, n_tokens - skip, cur->nb[1], skip*cur->nb[1]);
++        }
+         cur = build_norm(cur, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);
+         cb(cur, "ffn_norm", il);
+
+@@ -940,11 +978,19 @@
+         cb(ffn_shexp, "ffn_shexp", il);
+
+         cur = ggml_add(ctx0, moe_out, ffn_shexp);
++        if (skip) {
++            // Restore the row indices used by the raw ring and device taps.
++            cur = ggml_pad_ext(ctx0, cur, 0, 0, skip, 0, 0, 0, 0, 0);
++        }
+         cb(cur, "ffn_out", il);
+
+         inpL = build_hc_post(cur, residual, ffn_mix.post, ffn_mix.comb, il);
+         inpL = build_cvec(inpL, il);
+         cb(inpL, "l_out", il);
++    }
++
++    if (dropped) {
++        fprintf(stderr, "ds41: skipped %d decoder FFN rows in %d tokens\n", dropped, int(n_tokens));
+     }
+
+     // no hc_head: collapse with the last FFN's pre-mix
