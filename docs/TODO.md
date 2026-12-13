@@ -92,10 +92,10 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
 13. [ ] **Trace the sampled Guide variation.** At fixed 54 GiB, capture the
     layer 31 MoE output and layer 32 attention inputs and output around
     lookup 8,550. Both answer variants also occurred across live resizing.
-14. [ ] **Measure missing prediction coverage.** Separate cold misses when
-    both leading choices were cached from misses after a wrong prediction.
-    Test a third rank only in the first case. Compare waits and unused bytes
-    before trying a second read. A second unrestricted guess previously
+14. [x] **Measure missing prediction coverage.** [Third choices](evidence/experiments/n1x-1017-ssd.md#third-ranked-expert-prediction)
+    were useful 44–54% of the time. Adaptive reads added 2.30–2.37 GB
+    without a repeatable decode gain. Keep one prediction from two ranks.
+    A second unrestricted guess previously
     [hit only 39%](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads).
 
 ### Prior decisions

@@ -57,6 +57,13 @@ On Windows N1X, the split DeepSeek 1017 UD-IQ2_XXS already reads routed weights 
 
 For the same N1X quant, an asynchronous gate/up pair plus early down read showed a startup cost even without decompression or hot-path CRCs. With DSpark, the first 71+16 request rose from 15.17 to 23.72 seconds on average. On the next 37+16 request, mean decode rose from 5.44 to 6.59 tok/s. Time cold starts and warm sequences separately; repeat in reverse prompt order before attributing the difference to request length. [Measurements](../../evidence/experiments/n1x-1017-ssd.md)
 
+On the same N1X profile, [a third rank after two cached choices](../../evidence/experiments/n1x-1017-ssd.md#third-ranked-expert-prediction)
+supplied useful bytes for 44–54% of guesses. Later layers did better across
+three sessions, but usefulness varied with context. Scoring recent hits per
+layer still added 2.30–2.37 GB per session without consistent decode gains.
+Keep the two-rank search. Check whole-session time alongside blocked reads.
+Operations spent 1.26 s less waiting but decoded slightly slower.
+
 ## Numerical constraints and performance bound
 
 Use the logical forward width when dispatching arithmetic for staged experts. An eight-slot Gemma pool split wide prefill into one-row transfers. Selecting the decode kernel at each transfer moved 80-position NLL from 3.934 to 4.330. Keeping prefill arithmetic across the transfers brought it to 3.981 and restored the 96-token frontier. [Dispatch](../../../ds4_gemma4_graph.inc) · [Regression](../../../tests/test_gemma4_mix.py) · [GB10 controls and workload](../../evidence/campaigns/2026-12/gemma4-hvq-review.md)
