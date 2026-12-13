@@ -6,6 +6,14 @@ Identify the artifact's taps, projected context, anchor convention, draft layers
 
 ## Prefill and decode
 
+On N1X DeepSeek 1017, compare the configured draft depth separately from
+truncating a three-token block before verification. Truncation still pays
+for the full draft and rollback capacity. A cost model saved 0.8% on
+Operations and lost 4.2% on exact copy. Fixed depth two also lost on copy
+and changed open-ended answers. Keep three at 0.55. Use
+[`-Compare Depth`](../../evidence/experiments/n1x-1017-ssd.md#dspark-depth-and-confidence)
+to test selected depth and confidence pairs in both orders.
+
 For the DeepSeek 1017 N1X confidence head, count accepted tokens per fixed output length alongside acceptance rate. A 0.70 cutoff raised acceptance from 58.2% to 87.8% but reduced accepted tokens from 283 to 215 per 448 generated. Verify the active threshold in the server log. [N1X confidence tests](../../evidence/experiments/n1x-1017-ssd.md#dspark-confidence)
 
 Fill context from target hidden states. Run the anchor and mask positions through the draft tower, score proposals in their trained row order, and verify together in the target. For MiniMax, row i predicts position p+i+1. The in-place row offset used by a different DFlash layout cost a third of accepted tokens here. [MiniMax drafting](../../models/minimax-vq.md#dspark-drafting)

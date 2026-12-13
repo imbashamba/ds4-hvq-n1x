@@ -43,12 +43,12 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    A second stream and event added no consistent benefit. Timing variation
    in wide prefill dominated whole-session differences. Keep read-ahead,
    FP32 routing, the existing buffers and resize barriers.
-4. [ ] **Adapt DSpark depth to cost.** Guide accepted 72/90, 48/63,
-   34/47 at positions 1–3. Its Python continuation accepted 57/73, 37/55,
-   16/33, counting suffixes lost to earlier rejections. Compare depths
-   1–3 at 0.55. Predict milliseconds per committed token from confidence,
-   recent acceptance, misses, transfer latency and verification time. Check
-   state after every rejection and sampled output quality. [CCAMoE](https://arxiv.org/abs/2611.28550)
+4. [x] **Evaluate DSpark depth against cost.** Keep three at 0.55.
+   [Cost-based verification](evidence/experiments/n1x-1017-ssd.md#dspark-depth-and-confidence)
+   saved 0.35 s on Operations but lost 0.50 s on exact copy. Depth two
+   helped open-ended decode with different answers. No cutoff optimum
+   established. Rejection positions matched. All sampled variants missed
+   the same sort order. [CCAMoE](https://arxiv.org/abs/2611.28550)
 5. [ ] **Measure expired attention after FFN pruning.** Two early tiles
    drop 38,912 FFN rows each. Profile up to 77,824 attention layer-rows
    across layers 21–39 per 8,192 tokens. Skip only demonstrably dead work.

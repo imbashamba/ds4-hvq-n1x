@@ -5,8 +5,11 @@ param(
     [switch]$Smoke,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
+    # Compare selected pairs without a full depth-by-cutoff sweep.
+    [ValidatePattern('^[1-3]@(0\.[0-9]{2}|1\.00)$')]
+    [string[]]$DraftPolicies = @('2@0.55','3@0.55'),
     [ValidateRange(1,4)][int]$MaxSeqs,
     [ValidateSet('Guide','CodeReview','LongCodeReview','Operations')][string]$Workload = 'Guide'
 )
@@ -22,6 +25,13 @@ if ($Compare -eq 'IndexSkip') {
     if ($env:LLAMA_DSV41_SPARSE -eq '0') { throw 'IndexSkip requires sparse attention.' }
 }
 if ($PSBoundParameters.ContainsKey('Cutoffs') -and $Compare -ne 'Confidence') { throw 'Use -Cutoffs with -Compare Confidence.' }
+if ($PSBoundParameters.ContainsKey('DraftPolicies') -and $Compare -ne 'Depth') {
+    throw 'Use -DraftPolicies with -Compare Depth.'
+}
+if ($Compare -eq 'Depth' -and ($DraftPolicies.Count -lt 2 -or
+        ($DraftPolicies | Sort-Object -Unique).Count -ne $DraftPolicies.Count)) {
+    throw 'Provide at least two distinct depth@cutoff pairs, e.g. 2@0.55 and 3@0.55.'
+}
 if ($Cutoffs.Count -lt 2 -or ($Cutoffs | Sort-Object -Unique).Count -ne $Cutoffs.Count) {
     throw 'Provide at least two distinct confidence cutoffs.'
 }
@@ -112,17 +122,17 @@ if (!$Smoke) {
 }
 try {
     # Keep the cache policy constant when only one arm enables layer sweeps.
-    $env:DS4_N1X_EARLY_GATE = '0'
+    $env:DS4_N1X_EARLY_GATE = if ($Compare -eq 'Depth') { '1' } else { '0' }
     $env:DS4_N1X_CHECKPOINT_SWEEP = '0'
-    if ($Compare -eq 'EarlyGate') {
+    if ($Compare -in 'EarlyGate','Depth') {
         $env:DS4_N1X_CHECKPOINT_SWEEP = '1'
         $env:DS4_N1X_PREDICT_EXPERTS = '1'
     }
+    if ($Compare -in 'CheckpointSweep','EarlyGate','Depth') { $env:DS4_N1X_BANK_BALANCE = '1' }
     if ($Compare -in 'CheckpointSweep','EarlyGate') {
-        $env:DS4_N1X_BANK_BALANCE = '1'
         $env:DS4_N1X_CHECKPOINT_HASH = '1'
     }
-    if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate') {
+    if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
         $env:LLAMA_ARG_MOE_CACHE_MIB = $null
         $env:DS4_N1X_ADAPTIVE_CACHE = '1'
     } else {
@@ -131,11 +141,11 @@ try {
     if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
     if ($Compare -in 'DSpark','Rows','Slots') { $env:DS4_N1X_LAYER_SWEEP = '0' }
     if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts') { $env:DS4_N1X_SWEEP_TILES = '2' }
-    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate') {
+    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
         if ($launch.MaxSeqs -ne 3) { throw "$Compare requires three slots." }
         $env:DS4_N1X_LAYER_SWEEP = '1'
         $env:DS4_N1X_PREFILL_ROWS = '2048'
-        if ($Compare -in 'ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate') { $env:DS4_N1X_SWEEP_TILES = '4' }
+        if ($Compare -in 'ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','Depth') { $env:DS4_N1X_SWEEP_TILES = '4' }
     } elseif ($Compare -eq 'DecoderRows') {
         $env:DS4_N1X_PRUNE = '1'
         $env:DS4_N1X_LAYER_SWEEP = '1'
@@ -155,6 +165,7 @@ try {
         'DSpark' { 'off','on' }
         'Slots' { '3','4' }
         'Rows' { '2048','4096' }
+        'Depth' { $DraftPolicies }
         'Confidence' { foreach ($value in $Cutoffs) { $value.ToString([cultureinfo]::InvariantCulture) } }
         'Prune' { '0','1' }
         'IndexSkip' { '0','1' }
@@ -183,6 +194,11 @@ try {
                 'DSpark' { $mode = $arm }
                 'Slots' { $launch.MaxSeqs = [int]$arm }
                 'Rows' { $env:DS4_N1X_PREFILL_ROWS = $arm }
+                'Depth' {
+                    $depth, $cutoff = $arm.Split('@')
+                    $launch.MtpDraft = [int]$depth
+                    $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $cutoff
+                }
                 'Confidence' { $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $arm }
                 'Prune' { $env:DS4_N1X_PRUNE = $arm }
                 'IndexSkip' { $env:DS4_N1X_INDEX_SKIP = $arm }
@@ -231,12 +247,22 @@ try {
                         timings=$reply.timings; answer=$reply.choices[0].message.content
                     }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
-                    if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate') {
+                    $checkParity = $Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate'
+                    if ($checkParity -or $Compare -eq 'Depth') {
                         $t = $reply.timings
                         $expectedPrompt = @{ Guide=9113; CodeReview=8461; LongCodeReview=20635; Operations=9570 }[$Workload]
                         if (!$turn -and $expectedPrompt -and $t.prompt_n -ne $expectedPrompt) {
                             throw "Expected $expectedPrompt prompt tokens, got $($t.prompt_n)."
                         }
+                    }
+                    if ($Compare -eq 'Depth') {
+                        # Different verification widths can change generated text.
+                        if ($reference.ContainsKey($turn) -and $reference[$turn] -cne $row.answer) {
+                            Write-Warning "Depth changed turn $turn text. Check samples.jsonl before comparing speed."
+                        } else {
+                            $reference[$turn] = $row.answer
+                        }
+                    } elseif ($checkParity) {
                         $signature = @($t.prompt_n, $t.cache_n, $t.draft_n, $t.draft_n_accepted, $row.answer) -join '|'
                         if ($reference.ContainsKey($turn) -and $reference[$turn] -cne $signature) {
                             throw "$Compare changed turn $turn text, prompt reuse or draft counts."
@@ -267,7 +293,7 @@ try {
                     }
                     $reference.states = $digest
                 }
-                if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate') {
+                if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
                     $active = Select-String -LiteralPath $log -SimpleMatch 'balanced banks active'
                     if (($Compare -ne 'ExpertBanks' -or $arm -eq '1') -ne [bool]$active) { throw "Unexpected bank allocation in arm $arm." }
                     if (!(Select-String -LiteralPath $log -SimpleMatch 'adaptive expert cache 55296 MiB') -or
@@ -275,7 +301,7 @@ try {
                         throw "$Compare requires stable adaptive capacity at 54 GiB."
                     }
                 }
-                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate') {
+                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
                     $expectedTiles = if ($Compare -eq 'SweepTiles') { [int]$arm } else { 4 }
                     if ($env:DS4_N1X_CHECKPOINT_SWEEP -eq '1' -and $Workload -ne 'LongCodeReview') {
                         $expectedTiles = 5
@@ -303,7 +329,13 @@ try {
                 }
                 $accepted = Select-String -LiteralPath $log -Pattern 'draft acceptance'
                 # A strict confidence cutoff can reject the entire draft.
-                if ($Compare -eq 'Confidence') {
+                if ($Compare -eq 'Depth') {
+                    $expected = "n_max=$depth, n_min=0, p_min=$cutoff"
+                    if (!(Select-String -LiteralPath $log -SimpleMatch $expected)) { throw "Expected $expected" }
+                    if (!(Select-String -LiteralPath $log -SimpleMatch 'launched gate/up before down read completion')) {
+                        throw 'Early gate launch was inactive.'
+                    }
+                } elseif ($Compare -eq 'Confidence') {
                     $expected = ([double]$arm).ToString('F2',[cultureinfo]::InvariantCulture)
                     if (!(Select-String -LiteralPath $log -SimpleMatch "p_min=$expected")) { throw "Expected cutoff $expected" }
                 } elseif (($mode -eq 'on') -ne [bool]$accepted) { throw "Unexpected draft activity for $mode" }
