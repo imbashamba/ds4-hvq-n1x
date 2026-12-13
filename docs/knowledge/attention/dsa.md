@@ -10,6 +10,8 @@ Wide appends reuse index keys across many queries. Stride the temporary score ma
 
 ## Validated and rejected techniques
 
+On N1X DeepSeek 1017, the 32-head F16 path already shares each query across 32 keys using tensor cores. Eight-key vector warps lost at 21K keys. Skipping individual masked loads in mixed tiles helped a synthetic four-row 250K scorer, but the combined tile and load change lost both quiet full-model pairs at 20,635 tokens. Keep the current dispatcher. [Scores, profile and repeated timings](../../evidence/experiments/n1x-1017-ssd.md#index-query-reuse)
+
 On the N1X DeepSeek 1017 sparse path, skip scoring when top-k selects every compressed row. Supply ascending IDs to the gather and keep the causal mask. Skip the block shortlist when it admits every block. `DS4_N1X_PRUNE=0` restores the original graph.
 
 Above 16,384 keys, the [32-head F16 indexer](../../../native/windows/ds41-index-skip.patch) combines causal visibility and the 2,048 selected eight-key blocks once per source visit. A fully hidden 32-key tile writes negative infinity before loading queries or keys. Mixed tiles still mask individual scores. Compare sorted IDs and continuation logits. The [65,536-token fixture](../../evidence/experiments/n1x-1017-ssd.md#candidate-mask-checkpoint) cut mean decode time by 2.56% and added 0.85% to prefill. `DS4_N1X_INDEX_SKIP=0` disables this default. Test appends and repeated sources with `python native/windows/test_layer_loop.py --cuda`.
