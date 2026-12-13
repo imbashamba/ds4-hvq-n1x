@@ -61,6 +61,20 @@ The published [Qwen3.8 Flash Next Base FP8-PLE measurements](../models/qwen38-pl
 
 ## ERNIE 5.5 Flash Preview hVQ
 
+On one GB10, `6dd4b8e3` processed the last 128K of a 256K story at
+**987.16 tok/s** with **18.90 tok/s** plain decode. With two DSpark
+proposals the rates were **981.24** and **24.89 tok/s**. The matched
+`9f605a5e` runs measured 955.30 and 18.79 plain, 947.85 and 24.68
+with DSpark. Each process started cold at 2K and doubled the saved
+prefix through 256K, with 64 greedy tokens per step and a 1M allocation.
+[Five changes, raw comparisons and conditions](../evidence/campaigns/2026-12/ernie55-long-context.md#matched-long-context-sweep)
+· [Plain CSV](../../speed-bench/gb10_spark_ernie55_hvq_6dd4b8e3_plain_256k.csv)
+· [DSpark CSV](../../speed-bench/gb10_spark_ernie55_hvq_6dd4b8e3_dspark2_256k.csv)
+
+![ERNIE hVQ through 256K on GB10](../../speed-bench/gb10_spark_ernie55_hvq_6dd4b8e3_256k.png)
+
+### Earlier 2K–64K measurements
+
 On one GB10, the target averaged **1,173.73 prefill and 19.92 plain decode tok/s** at six frontiers from 2K through 64K. The first 2,048 tokens were cold. Each later step reused the preceding story prefix and generated 32 greedy tokens. The time-weighted prefill rate was 1,176.39 tok/s. At 64K the 32K append ran at 1,165.43 tok/s and decode at 19.62 tok/s. [Raw CSV](../../speed-bench/gb10_spark_ernie55_hvq_02d451e4.csv) · [Run conditions](../../speed-bench/gb10_spark_ernie55_hvq_02d451e4.meta.txt)
 
 ![ERNIE 5.5 hVQ incremental prefill and plain decode on GB10](../../speed-bench/gb10_spark_ernie55_hvq_02d451e4_ts.svg)
@@ -360,17 +374,19 @@ long-context quality.
 
 The 12-bit hVQ release uses a Q4_K body and a BF16 vision projector. [Model card](https://huggingface.co/Baekpica/Ling-3.2-flash-VQ-GGUF)
 
-Two embedded MTP drafts reached **1,055.0 prefill / 24.41 decode** tok/s over
-2K–64K on one DGX Spark. MTP off reached **1,061.2 / 18.98** at
-`f2ad9eb3`. These are medians of three fresh run means per mode with
+Two embedded MTP drafts reached **1,081.7 prefill / 24.66 decode** tok/s over
+2K–64K on one DGX Spark. MTP off reached **1,089.4 / 19.06** at
+`11fcbd0d`. These are medians of three fresh run means per mode with
 2,048-token incremental prefills and 128 greedy tokens at each frontier.
-The December 9 measurements were 1,020.8 / 23.49 and 1,025.5 / 18.58,
-respectively. [Measurements and ranges](ling32-flash-vq-spark-64k-2026-12-10/README.md) · [Round-by-round evidence](../evidence/campaigns/2026-12/ling32-followup.md)
+[Measurements and ranges](ling32-flash-vq-spark-64k-2026-12-12/README.md) · [Previous sweep](ling32-flash-vq-spark-64k-2026-12-10/README.md)
 
-![Ling-3.2 Flash VQ prefill and decode on one DGX Spark](ling32-flash-vq-spark-64k-2026-12-10/throughput.png)
+![Ling-3.2 Flash VQ prefill and decode on one DGX Spark](ling32-flash-vq-spark-64k-2026-12-12/throughput.png)
 
-The [family page](../models/ling32-flash-vq.md#1m-context-yarn) has the 1M
-measurements.
+In separate paired tests, the three MLA changes raised cold 64K prefill
+by 1.93% and subsequent 2K appends by 3.88%. Vision attention cut total
+time to first token over six warm requests by 42.9%. Reading weights ahead
+reduced first-image latency by 48.6% with a cold page cache.
+[Round measurements and quality limits](../evidence/campaigns/2026-12/ling32-long-vision.md) · [Earlier 1M runs](../models/ling32-flash-vq.md#1m-context-yarn)
 
 ## Beam-1.0 VQ
 

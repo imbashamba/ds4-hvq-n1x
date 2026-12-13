@@ -16,6 +16,20 @@ Xing has 128 heads, 512 latent channels with four independent scales, and 64 rot
 
 For a stack with the same YaRN parameters, cache the 32 phase pairs per position across attention heads, index heads and layers. Give shifted predictor positions a separate table. Xing’s 512-row replay preserved every rotated element and removed 1.45 ms from the repeated query rotation. [YaRN replay and full prefill](../../evidence/campaigns/2026-12/xing41-gb10.md#reusing-yarn-phases)
 
+Above eight rows ERNIE feeds the sigmoid-gated attention output directly
+to the Q8_0 projection as MMQ D4 blocks. Keep the HCA input round and
+the unrounded DSA head mix distinct. `ernie_gate_q8` saved an F32
+store and load per element. The combined change raised 32K cold prefill
+1.35% on GB10. `test_ernie55_group` compared every scale and code.
+[Gate measurements](../../evidence/campaigns/2026-12/ernie55-long-context.md#gate-and-quantize-the-attention-output)
+
+Once every ERNIE query sees 128 recent and 2,048 selected keys, the
+unsplit tile needs no mask. `ax_fa_keys::ernie_full` uses that space
+for the next tile’s IDs and copies each row’s four scales asynchronously.
+At 32K, prefill rose 2.24%. The attention fixture checks the first
+eligible position and exact F32 outputs. A chunk crossing the transition
+still needs the mask. [GB10 profile and timing](../../evidence/campaigns/2026-12/ernie55-long-context.md#stage-selected-ids-in-full-sparse-attention)
+
 ## Numerical constraints and performance bound
 
 The layer's two 512-row projections require 15.03 GFLOP, about 0.14 ms at GB10's 108 BF16 TFLOP/s before packing and dispatch. BF16 rounding of the value input moved replay RMS by 0.00148 relative. Check paired NLL and top-1 on long prefixes when rounding Q or probabilities or changing the merge order. Preserve the rotary slice exactly through cache layout conversions.
@@ -53,3 +67,23 @@ Ling's pipelined prefill attention merges each key segment into running heads. P
 When all heads expand the same latent rows and their value weights and outputs have contiguous head columns, use one BF16 GEMM across heads. Ling’s 64 × 128 outputs at 4,096 keys took 0.55 ms versus 0.84 ms with a zero-stride batched input. All five full-model frontiers agreed in three pairs. [Fixture and GB10 results](../../evidence/campaigns/2026-12/ling32-followup.md#one-mla-value-projection-across-heads)
 
 When expanded K/V borrow larger KDA projection buffers, size key segments from their physical capacity independently of the query chunk. On Ling-3.2 the 34K append took 54 attention calls instead of 81 without a new allocation. Four long appends gained 0.98%; compare frontier KL and fixed-history NLL against query-chunk noise because the softmax merge boundaries move. [GB10 measurements and gates](../../evidence/campaigns/2026-12/ling32-followup.md#longer-mla-key-segments)
+
+For a shared rotary row, stage it from the cache alongside compact per-head
+keys in `ling31_fattn_pipe_kernel`. Ling-3.2 removed 64 copies per row and
+gained 1.74% on 2K appends past 64K. Keep the segment offset on both
+planes. `test_ling31_prefill_attn` covers tails and merges, and all 15
+frontier comparisons matched. [GB10 evidence](../../evidence/campaigns/2026-12/ling32-long-vision.md#shared-rotary-keys)
+
+When split K and V have the same width, reuse V's single GEMM for K.
+Ling-3.2 transposes the absorbed K weights once per layer into idle
+`latent_out` for ≥2K keys. Charging the transpose, append K fell from
+125 to 89 ms and append throughput gained 1.29%. The 15 frontiers matched.
+`test_ling3vl_mla_expand` covers offset reuse and bounds.
+[Measurements](../../evidence/campaigns/2026-12/ling32-long-vision.md#single-k-projection)
+
+With equal compact K and V widths, the V view sets the segment count.
+Borrow KDA's gate buffer for dequantization when the pipelined merge
+leaves it idle. On Ling-3.2 the 10,240-key prefix and causal tail passed
+`test_ling31_prefill_attn`. Appends gained 0.96%. Greedy sequences
+changed, with KL and fixed-history loss shifts inside the chunk controls.
+[Measurements](../../evidence/campaigns/2026-12/ling32-long-vision.md#wider-key-segments)

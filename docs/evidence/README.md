@@ -9,6 +9,8 @@ and [model contracts](../models/README.md) for the artifact and serving defaults
 
 ### 2026-12
 
+- 2026-12-13 · [ERNIE 5.5 Flash Preview hVQ at long context on GB10](campaigns/2026-12/ernie55-long-context.md)
+- 2026-12-12 · [Ling-3.2 Flash VQ long prefill and media on GB10](campaigns/2026-12/ling32-long-vision.md) · [Measurements](../benchmarks/ling32-flash-vq-spark-64k-2026-12-12/README.md)
 - 2026-12-11 · [DeepSeek 1017 SSD layouts and DSpark on Windows N1X](experiments/n1x-1017-ssd.md)
 
 - 2026-12-10 · [Ling-3.2 Flash VQ follow-up on GB10](campaigns/2026-12/ling32-followup.md) · [Initial campaign](campaigns/2026-12/ling32-optimization.md)

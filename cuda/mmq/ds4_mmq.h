@@ -128,10 +128,11 @@ int ds4_mmq_ling3vl_prefill_attn_hmma(
 /* The same 192/128 BF16 range attention with a cp.async K/V ring and
  * 128-query tiles; bit-identical to the TK=64 kernel above.  `merge` folds
  * the segment into the running heads/lse in place, as the Motif-3 state
- * merge would. */
+ * merge would. With pe, K holds 128 channels and pe points to the
+ * segment's shared 64-channel BF16 rotary rows. */
 int ds4_mmq_ling31_prefill_attn_pipe(
         float *heads, float *lse, const float *q,
-        const void *k, const void *v,
+        const void *k, const void *v, const void *pe,
         int n_query, int query_pos0, int n_kv, int kv_pos0,
         int n_head, int qk_dim, int v_dim, float scale, int merge, cudaStream_t stream);
 
@@ -267,6 +268,11 @@ int ds4_mmq_q8_0_dense_preq(
     int           N,
     int           K,
     cudaStream_t  stream);
+
+// Same D4 operand and tail slack, with finite BF16 rounding in write-back.
+int ds4_mmq_q8_0_bf16_preq(
+    const void * W, const void * Y_q8_mmq, size_t y_bytes, float * out,
+    int M, int N, int K, cudaStream_t stream);
 
 // p5a verify instrument: reference quantize (dense_impl parameters) into a
 // caller buffer, for byte-diffing producer emits.
