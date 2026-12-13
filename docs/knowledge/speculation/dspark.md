@@ -35,4 +35,11 @@ Replay identical anchor text at each depth to separate proposal agreement from t
 
 ## Implementation and evidence
 
+On the N1X 1017 HTTP path, greedy DSpark proposals leave the target
+sampler under request control. Check `__verbose.generation_settings`
+on a local `verbose: true` request. Temperature and top-p 1.0 still
+left top-k 40 and min-p 0.05 active. Score final answers separately
+from draft acceptance and distinguish length stops from wrong answers.
+[Two-seed sampling checks](../../evidence/experiments/n1x-1017-ssd.md#independent-sampling-checks)
+
 [MiniMax rate gate and tests](../../../crates/ds4-core/src/minimax_mtp.rs) · [Inkling-2 draft execution](../../../ds4_inkling2_draft.inc) · [Serving checks](../../../crates/ds4-core/src/serving_check.rs) · [MiniMax DSpark sweep](../../benchmarks/minimax-vq-spark-64k-2026-10-27/README.md)
