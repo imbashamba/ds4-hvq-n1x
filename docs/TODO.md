@@ -49,11 +49,11 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    helped open-ended decode with different answers. No cutoff optimum
    established. Rejection positions matched. All sampled variants missed
    the same sort order. [CCAMoE](https://arxiv.org/abs/2611.28550)
-5. [ ] **Measure expired attention after FFN pruning.** Two early tiles
-   drop 38,912 FFN rows each. Profile up to 77,824 attention layer-rows
-   across layers 21–39 per 8,192 tokens. Skip only demonstrably dead work.
-   Preserve compressed writes, raw windows, taps, anchor and rollback.
-   Check live states and divergent restores. Keep remaining projection shapes.
+5. [x] **Skip expired attention after FFN pruning.** Stop each tile after
+   its last required key write. [Five pairs](evidence/experiments/n1x-1017-ssd.md#expired-attention)
+   saved 5.5% mean Guide and 1.9% mean Operations initial prefill time.
+   One Operations pair regressed 5.2%. Live state, logits, checkpoints
+   and both divergent restores matched. Enabled with decoder pruning.
 6. [ ] **Feed compact indices to sparse FlashAttention.** Wide prefill builds
    dense masks and CUDA reconstructs indices. At 2,048 queries × 65,536 keys,
    F16 mask storage is 256 MiB versus 4 MiB for 512 int32 IDs per query

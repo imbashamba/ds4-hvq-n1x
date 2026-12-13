@@ -1,0 +1,28 @@
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -920,8 +920,24 @@
+                 if (!res->n1x_cut) {
+                     res->n1x_cut = il;
+                 }
++                pre_prev = attn_mix.pre;
++                // The cut layer still writes keys for the next tile. Beyond
++                // it, no raw key or tap survives to the next checkpoint.
++                if (dsv41_env_on("DS4_N1X_TRIM_ATTN")) {
++                    // The device scatter still needs a full tile. Give the
++                    // masked draft prefix defined values for every absent tap.
++                    auto * zeros = ggml_fill(ctx0, inp, 0.0f);
++                    for (int tap = il + 1; tap < n_layer; ++tap) {
++                        if (cparams.embeddings_layer_inp[tap]) {
++                            res->t_layer_inp[tap] = zeros;
++                        }
++                    }
++                    const int expired = (n_layer - il - 1)*n_tokens;
++                    fprintf(stderr, "ds41: skipped %d decoder attention rows after layer %d\n", expired, il);
++                    dropped += expired;
++                    break;
++                }
+                 dropped += n_tokens;
+-                pre_prev = attn_mix.pre;
+                 continue;
+             }
+             // Narrower projections changed the live KV on N1X.

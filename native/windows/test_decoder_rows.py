@@ -31,6 +31,16 @@ def checkpoint_cases():
     yield "before", ids[:7977] + ids[12500:12617], 4092, "\ufffd.\n \n 使用"
 
 
+def attention_cases():
+    # Stop two tiles after layer 20 and a third after 24. Branch around
+    # the checkpoint at 12233 to exercise both the saved state and replay.
+    ids = random.Random(41).choices(range(500, 50000), k=19000)
+    yield "seed", ids[:4096], 0, "forth 她 的"
+    yield "extend", ids[:14281], 4092, "ześniej\n "
+    yield "after", ids[:12360] + ids[16000:16117], 12233, " 我 们 "
+    yield "before", ids[:12161] + ids[16500:16617], 4092, " 我 们 "
+
+
 def check(workload):
     url = "http://127.0.0.1:8081/v1/completions"
     for name, tokens, cached, text in workload:
@@ -53,5 +63,6 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--four-tiles", dest="cases", action="store_const", const=wide_cases)
     group.add_argument("--checkpoint", dest="cases", action="store_const", const=checkpoint_cases)
+    group.add_argument("--attention", dest="cases", action="store_const", const=attention_cases)
     parser.set_defaults(cases=cases)
     check(parser.parse_args().cases())

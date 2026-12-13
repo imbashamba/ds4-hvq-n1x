@@ -25,6 +25,7 @@ INSPECT_PATCH = WINDOWS / "ds41-inspect-prompt.patch"
 BANK_PATCH = WINDOWS / "ds41-bank-balance.patch"
 CHECKPOINT_PATCH = WINDOWS / "ds41-checkpoint.patch"
 GATE_PATCH = WINDOWS / "ds41-early-gate.patch"
+ATTENTION_PATCH = WINDOWS / "ds41-trim-attention.patch"
 HEADERS = ("ds41_cache_policy.hpp", "ds41_expert_read.hpp", "ds41_expert_upload.hpp")
 
 
@@ -63,8 +64,8 @@ def check_upgrade(source, test, crlf):
     update()
     latest = snapshot(test)
     # Check each recent upgrade independently, including the two-tile build.
-    recent = (GATE_PATCH, CHECKPOINT_PATCH, BANK_PATCH, INSPECT_PATCH, ADAPTIVE_PATCH, FOUR_PATCH, PREDICT_PATCH, DECODER_PATCH,
-              SWEEP_PATCH, INDEX_PATCH, ROUTES_PATCH)
+    recent = (ATTENTION_PATCH, GATE_PATCH, CHECKPOINT_PATCH, BANK_PATCH, INSPECT_PATCH, ADAPTIVE_PATCH,
+              FOUR_PATCH, PREDICT_PATCH, DECODER_PATCH, SWEEP_PATCH, INDEX_PATCH, ROUTES_PATCH)
 
     def rewind(patches):
         for patch in patches:

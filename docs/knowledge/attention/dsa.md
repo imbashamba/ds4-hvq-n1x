@@ -10,6 +10,16 @@ Wide appends reuse index keys across many queries. Stride the temporary score ma
 
 ## Validated and rejected techniques
 
+On N1X DeepSeek 1017 zero-output sweeps, stop a tile after the first
+attention whose entire FFN expires before the checkpoint. Keep its key
+writes. Later layers share compressed keys and their raw windows expire.
+Fill missing draft taps with zeros only for those expired positions.
+The [five-pair test](../../evidence/experiments/n1x-1017-ssd.md#expired-attention)
+found 5.5% and 1.9% lower mean initial prefill time with one regression.
+Compare draft state at observable checkpoints and after divergent restores.
+Intermediate draft windows can differ. `DS4_N1X_TRIM_ATTN=0` keeps all
+attention layers.
+
 On N1X DeepSeek 1017, the 32-head F16 path already shares each query across 32 keys using tensor cores. Eight-key vector warps lost at 21K keys. Skipping individual masked loads in mixed tiles helped a synthetic four-row 250K scorer, but the combined tile and load change lost both quiet full-model pairs at 20,635 tokens. Keep the current dispatcher. [Scores, profile and repeated timings](../../evidence/experiments/n1x-1017-ssd.md#index-query-reuse)
 
 On the N1X DeepSeek 1017 sparse path, skip scoring when top-k selects every compressed row. Supply ascending IDs to the gather and keep the causal mask. Skip the block shortlist when it admits every block. `DS4_N1X_PRUNE=0` restores the original graph.

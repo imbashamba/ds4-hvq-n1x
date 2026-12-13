@@ -155,8 +155,11 @@ Route tracing and live prompt slicing disable pairing. No GGUF conversion is nee
 
 With the 1017 Q8_0 DSpark sidecar and layer sweeps enabled, DeepSeek also
 [skips decoder feed-forward rows](docs/evidence/experiments/n1x-1017-ssd.md#decoder-row-pruning)
-that cannot affect the next checkpoint or answer. Set `$env:DS4_N1X_DECODER_ROWS = '0'`
-to disable just this optimization.
+that cannot affect the next checkpoint or answer. When an entire tile expires,
+it [skips later attention layers](docs/evidence/experiments/n1x-1017-ssd.md#expired-attention)
+after writing the last required keys. Set `$env:DS4_N1X_TRIM_ATTN = '0'` before
+startup to keep all attention layers or `$env:DS4_N1X_DECODER_ROWS = '0'` to
+disable both optimizations.
 
 On the default three-slot `ds41f` profile, the direct SSD reader can also
 [read one expert ahead](docs/evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads)

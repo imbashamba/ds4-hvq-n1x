@@ -59,7 +59,7 @@ $patches = @('ds41-demand-map.patch', 'ds41-http.patch', 'ds41-wide-prefetch.pat
              'ds41-route-trace.patch', 'ds41-index-skip.patch', 'ds41-sweep.patch',
              'ds41-decoder-rows.patch', 'ds41-predict.patch', 'ds41-four-tiles.patch',
              'ds41-adaptive-cache.patch', 'ds41-inspect-prompt.patch', 'ds41-bank-balance.patch',
-             'ds41-checkpoint.patch', 'ds41-early-gate.patch') |
+             'ds41-checkpoint.patch', 'ds41-early-gate.patch', 'ds41-trim-attention.patch') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 # A later patch can change lines added by an earlier one. Compare the checkout
 # to the known prefixes of the patch stack without touching the developer's index.

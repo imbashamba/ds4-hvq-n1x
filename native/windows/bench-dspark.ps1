@@ -5,7 +5,7 @@ param(
     [switch]$Smoke,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     # Compare selected pairs without a full depth-by-cutoff sweep.
     [ValidatePattern('^[1-3]@(0\.[0-9]{2}|1\.00)$')]
@@ -81,6 +81,7 @@ $sweep = $env:DS4_N1X_LAYER_SWEEP
 $tiles = $env:DS4_N1X_SWEEP_TILES
 $checkpoint = $env:DS4_N1X_CHECKPOINT_SWEEP
 $gate = $env:DS4_N1X_EARLY_GATE
+$attention = $env:DS4_N1X_TRIM_ATTN
 $hash = $env:DS4_N1X_CHECKPOINT_HASH
 $decoderRows = $env:DS4_N1X_DECODER_ROWS
 $predict = $env:DS4_N1X_PREDICT_EXPERTS
@@ -122,17 +123,17 @@ if (!$Smoke) {
 }
 try {
     # Keep the cache policy constant when only one arm enables layer sweeps.
-    $env:DS4_N1X_EARLY_GATE = if ($Compare -eq 'Depth') { '1' } else { '0' }
+    $env:DS4_N1X_EARLY_GATE = if ($Compare -in 'Depth','AttentionRows') { '1' } else { '0' }
     $env:DS4_N1X_CHECKPOINT_SWEEP = '0'
-    if ($Compare -in 'EarlyGate','Depth') {
+    if ($Compare -in 'EarlyGate','AttentionRows','Depth') {
         $env:DS4_N1X_CHECKPOINT_SWEEP = '1'
         $env:DS4_N1X_PREDICT_EXPERTS = '1'
     }
-    if ($Compare -in 'CheckpointSweep','EarlyGate','Depth') { $env:DS4_N1X_BANK_BALANCE = '1' }
-    if ($Compare -in 'CheckpointSweep','EarlyGate') {
+    if ($Compare -in 'CheckpointSweep','EarlyGate','AttentionRows','Depth') { $env:DS4_N1X_BANK_BALANCE = '1' }
+    if ($Compare -in 'CheckpointSweep','EarlyGate','AttentionRows') {
         $env:DS4_N1X_CHECKPOINT_HASH = '1'
     }
-    if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
+    if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
         $env:LLAMA_ARG_MOE_CACHE_MIB = $null
         $env:DS4_N1X_ADAPTIVE_CACHE = '1'
     } else {
@@ -141,11 +142,11 @@ try {
     if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
     if ($Compare -in 'DSpark','Rows','Slots') { $env:DS4_N1X_LAYER_SWEEP = '0' }
     if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts') { $env:DS4_N1X_SWEEP_TILES = '2' }
-    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
+    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
         if ($launch.MaxSeqs -ne 3) { throw "$Compare requires three slots." }
         $env:DS4_N1X_LAYER_SWEEP = '1'
         $env:DS4_N1X_PREFILL_ROWS = '2048'
-        if ($Compare -in 'ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','Depth') { $env:DS4_N1X_SWEEP_TILES = '4' }
+        if ($Compare -in 'ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') { $env:DS4_N1X_SWEEP_TILES = '4' }
     } elseif ($Compare -eq 'DecoderRows') {
         $env:DS4_N1X_PRUNE = '1'
         $env:DS4_N1X_LAYER_SWEEP = '1'
@@ -178,6 +179,7 @@ try {
         'ExpertBanks' { '0','1' }
         'CheckpointSweep' { '0','1' }
         'EarlyGate' { '0','1' }
+        'AttentionRows' { '0','1' }
     }
     $results = @{}
     foreach ($arm in $arms) {
@@ -210,6 +212,7 @@ try {
                 'ExpertBanks' { $env:DS4_N1X_BANK_BALANCE = $arm }
                 'CheckpointSweep' { $env:DS4_N1X_CHECKPOINT_SWEEP = $arm }
                 'EarlyGate' { $env:DS4_N1X_EARLY_GATE = $arm }
+                'AttentionRows' { $env:DS4_N1X_TRIM_ATTN = $arm }
             }
             & $launcher start -Profile ds41f -MtpMode $mode @launch
             try {
@@ -247,7 +250,7 @@ try {
                         timings=$reply.timings; answer=$reply.choices[0].message.content
                     }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
-                    $checkParity = $Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate'
+                    $checkParity = $Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows'
                     if ($checkParity -or $Compare -eq 'Depth') {
                         $t = $reply.timings
                         $expectedPrompt = @{ Guide=9113; CodeReview=8461; LongCodeReview=20635; Operations=9570 }[$Workload]
@@ -278,13 +281,17 @@ try {
                 }
                 $log = $server.ServerLog
                 Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$arm.log")
+                if ($Compare -eq 'AttentionRows') {
+                    $hit = Select-String -LiteralPath $log -SimpleMatch 'decoder attention rows'
+                    if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected attention pruning in arm $arm." }
+                }
                 if ($Compare -eq 'EarlyGate') {
                     $hit = Select-String -LiteralPath $log -SimpleMatch 'launched gate/up before down read completion'
                     if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected gate schedule for arm $arm." }
                 }
-                if ($Compare -in 'CheckpointSweep','EarlyGate') {
+                if ($Compare -in 'CheckpointSweep','EarlyGate','AttentionRows') {
                     $joined = Select-String -LiteralPath $log -Pattern '^ds41: staged \d+ checkpoint slices'
-                    if (($Compare -eq 'EarlyGate' -or $arm -eq '1') -ne [bool]$joined) { throw "Unexpected checkpoint sweep in arm $arm." }
+                    if (($Compare -ne 'CheckpointSweep' -or $arm -eq '1') -ne [bool]$joined) { throw "Unexpected checkpoint sweep in arm $arm." }
                     $states = @(Select-String -LiteralPath $log -Pattern '^ds41: checkpoint ' | ForEach-Object { $_.Line })
                     if (!$states.Count) { throw 'Missing checkpoint hashes.' }
                     $digest = $states -join '|'
@@ -293,7 +300,7 @@ try {
                     }
                     $reference.states = $digest
                 }
-                if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
+                if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
                     $active = Select-String -LiteralPath $log -SimpleMatch 'balanced banks active'
                     if (($Compare -ne 'ExpertBanks' -or $arm -eq '1') -ne [bool]$active) { throw "Unexpected bank allocation in arm $arm." }
                     if (!(Select-String -LiteralPath $log -SimpleMatch 'adaptive expert cache 55296 MiB') -or
@@ -301,7 +308,7 @@ try {
                         throw "$Compare requires stable adaptive capacity at 54 GiB."
                     }
                 }
-                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','Depth') {
+                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
                     $expectedTiles = if ($Compare -eq 'SweepTiles') { [int]$arm } else { 4 }
                     if ($env:DS4_N1X_CHECKPOINT_SWEEP -eq '1' -and $Workload -ne 'LongCodeReview') {
                         $expectedTiles = 5
@@ -357,6 +364,7 @@ try {
     $env:DS4_N1X_LAYER_SWEEP = $sweep
     $env:DS4_N1X_SWEEP_TILES = $tiles
     $env:DS4_N1X_EARLY_GATE = $gate
+    $env:DS4_N1X_TRIM_ATTN = $attention
     $env:DS4_N1X_CHECKPOINT_SWEEP = $checkpoint
     $env:DS4_N1X_CHECKPOINT_HASH = $hash
     $env:DS4_N1X_DECODER_ROWS = $decoderRows
