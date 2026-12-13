@@ -21,6 +21,16 @@ Compare with `bench-dspark.ps1 -Compare ExpertBanks`.
 
 On a single RTX Spark N1X with the default three-slot 1017 DSpark profile, [54 GiB of expert slots](../../evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache) cut mean decode time 6.2–8.8% versus about 47.5 GiB. Preserve bank addresses for graph replay. Synchronize at batch boundaries, unmap trailing slots and retire their LRU entries before resuming. Refill new slots as misses. Use dedicated memory for pressure decisions because the Windows CUDA budget missed releases. Identical answers, reuse and draft counts survived a live shrink and recovery. [Backing](../../../native/windows/ds41-adaptive-cache.patch) · [Threshold tests](../../../native/windows/pressure.rs) · Compare with `bench-dspark.ps1 -Compare ExpertCache`.
 
+For balanced 1017 banks with 85.25 GiB dedicated free at allocation,
+[one more step](../../evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
+removed 0.86?1.54 s of decode read waits for 3,342 MiB more mapped.
+Keep the pressure floor and size each VMM span from the admitted ceiling.
+Two sampled continuations occurred at both ceilings. Each matched across
+resizing by FFN input hash. Deeper queues barely changed layer time and
+longer retention saved bytes without reducing wall time.
+[Patch](../../../native/windows/ds41-extra-banks.patch) ?
+[Live comparison](../../../native/windows/bench-dspark.ps1) with `-Compare ExtraBanks`.
+
 In [two N1X DeepSeek 1017 traces](../../evidence/experiments/n1x-1017-ssd.md#deepseek-1017-research-leads), four-row verification repeated 29–32% of expert selections. The slot cache already avoids duplicate reads within a layer. [Interleaving CUDA blocks](../../evidence/experiments/n1x-1017-ssd.md#verification-block-order) failed the second workload. Keep the existing launch order.
 
 On N1X DeepSeek 1017 with direct reads and the default DSpark profile, score the next router on the current normalized FFN input for up to four rows. Stage one uncached expert from the first two ranks after confirmed uploads. Only reuse an exact source and size match. Wait for disk and CUDA before recycling the buffer. Keep predictions outside the slot map and LRU. [Four paired sessions](../../evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads) saved 4.3–6.0% of decode time for about 16 MiB pinned memory and 1.1–1.3% more total read bytes. [Router](../../../native/windows/ds41-predict.patch) · [Staging](../../../native/windows/ds41_expert_upload.hpp) · Test with `bench-dspark.ps1 -Compare PredictExperts`.

@@ -83,6 +83,18 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
     Four-row tiles saved 7.7% on eligible kernels but lost three of four
     decode comparisons. Keep the existing IQ1_S, IQ2_XXS and IQ2_S paths.
 
+11. [x] **Reduce SSD waits during decode.** [A fourth adaptive level](evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
+    saved 0.86?1.54 s of blocked time and 3.8?4.0% decode time with
+    3,342 MiB more mapped. Keep the current queue depth and eviction policy.
+12. [ ] **Submit predicted reads earlier.** Count late hits per projection.
+    Try issuing the first predicted gate once confirmed gate/up reads are
+    queued. Protect confirmed reads and retain the exact source range check.
+    Compare wait, wasted bytes and wall time. A second unrestricted guess
+    [hit only 39%](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads).
+13. [ ] **Trace the sampled Guide variation.** At fixed 54 GiB, capture the
+    layer 31 MoE output and layer 32 attention inputs and output around
+    lookup 8,550. Both answer variants also occurred across live resizing.
+
 ### Prior decisions
 
 - [x] **Share prompt reads across four tiles.** [Both run orders](evidence/experiments/n1x-1017-ssd.md#four-tile-prefill) saved 13–17% wall time with matching answers and draft counts.

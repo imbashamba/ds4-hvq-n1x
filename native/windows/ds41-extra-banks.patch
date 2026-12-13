@@ -1,0 +1,168 @@
+diff --git a/ggml/src/ggml-cuda/ggml-cuda.cu b/ggml/src/ggml-cuda/ggml-cuda.cu
+--- a/ggml/src/ggml-cuda/ggml-cuda.cu
++++ b/ggml/src/ggml-cuda/ggml-cuda.cu
+@@ -1351,9 +1351,9 @@
+ }
+
+ #if defined(GGML_USE_VMM) && defined(_WIN32)
+-static ggml_backend_buffer_t n1x_alloc_banks(ggml_backend_buffer_type_t buft, ggml_context * ctx,
+-                                             const size_t * sizes, size_t count) {
+-    if (!ggml_backend_buft_is_cuda(buft)) return nullptr;
++static ggml_backend_buffer_t n1x_alloc_banks_v2(ggml_backend_buffer_type_t buft, ggml_context * ctx,
++                                             const size_t * sizes, size_t count, int ceiling) {
++    if (ceiling < 0 || !ggml_backend_buft_is_cuda(buft)) return nullptr;
+     int device = ((ggml_backend_cuda_buffer_type_context *) buft->context)->device;
+     if (!ggml_cuda_info().devices[device].vmm) return nullptr;
+     ggml_cuda_set_device(device);
+@@ -1370,10 +1370,10 @@
+     std::vector<size_t> offsets;
+     for (auto * t = ggml_get_first_tensor(ctx); t; t = ggml_get_next_tensor(ctx, t)) {
+         if (t->view_src) continue;
+-        if (i + 3 > count || sizes[i+2] < ggml_backend_buft_get_alloc_size(buft, t)) return nullptr;
++        if (i + ceiling >= count || sizes[i + ceiling] < ggml_backend_buft_get_alloc_size(buft, t)) return nullptr;
+         const size_t start = banks->size;
+         offsets.push_back(start);
+-        for (int level = 0; level < 3; ++level) {
++        for (int level = 0; level <= ceiling; ++level) {
+             const size_t end = start + GGML_PAD(sizes[i++], page);
+             if (end <= banks->size) return nullptr;
+             banks->spans.push_back({banks->size, end - banks->size, level, false});
+@@ -1381,7 +1381,7 @@
+         }
+     }
+     if (i != count || cuMemAddressReserve(&banks->base, banks->size, 0, 0, 0) != CUDA_SUCCESS ||
+-            !banks->resize(2)) return nullptr;
++            !banks->resize(ceiling)) return nullptr;
+     auto * data = new ggml_backend_cuda_buffer_context(device, (void *) banks->base);
+     auto * buffer = ggml_backend_buffer_init(buft, ggml_backend_cuda_buffer_interface, data, banks->size);
+     data->banks = std::move(banks);
+@@ -7197,7 +7197,7 @@
+
+ static void * ggml_backend_cuda_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
+ #if defined(GGML_USE_VMM) && defined(_WIN32)
+-    if (strcmp(name, "n1x_alloc_banks") == 0) return (void *) n1x_alloc_banks;
++    if (strcmp(name, "n1x_alloc_banks_v2") == 0) return (void *) n1x_alloc_banks_v2;
+     if (strcmp(name, "n1x_resize_banks") == 0) return (void *) n1x_resize_banks;
+ #endif
+     GGML_UNUSED(reg);
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -379,7 +379,7 @@
+         size_t host_bytes = 0;
+         int32_t n_slots = 0;
+         moe_cache_lru lru;
+-        int32_t capacity[3] = {};
++        std::vector<int32_t> capacity;
+         int32_t admission = 0;
+         int32_t shift = 0;
+     };
+@@ -457,28 +457,29 @@
+     ggml_backend_buffer_ptr buf_host;
+     size_t buf_host_size = 0;
+
+-    using alloc_fn = ggml_backend_buffer_t (*)(ggml_backend_buffer_type_t, ggml_context *, const size_t *, size_t);
++    using alloc_fn = ggml_backend_buffer_t (*)(ggml_backend_buffer_type_t, ggml_context *, const size_t *, size_t, int);
+     using resize_fn = bool (*)(ggml_backend_buffer_t, int);
+     resize_fn resize_banks = nullptr;
+     std::mutex bank_mutex;
+     std::atomic<bool> stop{false};
+     std::thread monitor;
+-    static constexpr int budget_mib[] = {48640, 51968, 55296};
++    static constexpr int budget_mib[] = {48640, 51968, 55296, 58624};
++    int ceiling = 2;
+
+     void watch() {
+-        int level = 2;
++        int level = ceiling;
+         uint32_t stable = 0;
+         while (!stop.load()) {
+             std::this_thread::sleep_for(std::chrono::seconds(1));
+             const int64_t free = n1x_gpu_free_mib();
+-            const int next = n1x_cache_step(level, free, &stable);
++            const int next = n1x_cache_next(level, ceiling, free, &stable);
+             if (next == level) continue;
+
+             // Decode can take seconds. Recheck pressure at the batch boundary.
+             std::lock_guard<std::mutex> guard(bank_mutex);
+             if (stop.load()) break;
+             const int64_t now = n1x_gpu_free_mib();
+-            if (n1x_cache_step(level, now, nullptr) != next) continue;
++            if (n1x_cache_next(level, ceiling, now, nullptr) != next) continue;
+             if (!resize_banks(devices.front().buf.get(), next)) {
+                 fprintf(stderr, "ds41: cache resize failed, keeping %d MiB\n", budget_mib[level]);
+                 continue;
+@@ -601,19 +602,19 @@
+             write_trace_header(split_sum);
+         }
+         alloc_fn alloc_banks = nullptr;
++        constexpr int reserve_mib = (20 + 8)*1024;
++        int64_t free_mib = -1;
+         const char * adaptive = std::getenv("DS4_N1X_AUTO_BANKS");
+         if (!no_alloc && adaptive && !std::strcmp(adaptive, "1") && devices.size() == 1 &&
+                 model.arch == LLM_ARCH_DEEPSEEK41 && groups.size() == 7 && layers.size() == 40 &&
+                 cpu_share == 0.0f && n_expert_used == 6 && model.hparams.n_expert == 384) {
+             const auto dev = ggml_backend_get_device(devices.front().backend);
+             const auto reg = ggml_backend_dev_backend_reg(dev);
+-            const int64_t free = n1x_gpu_free_mib();
+-            fprintf(stderr, "ds41: free GPU before expert allocation %lld MiB\n", (long long) free);
++            free_mib = n1x_gpu_free_mib();
++            fprintf(stderr, "ds41: free GPU before expert allocation %lld MiB\n", (long long) free_mib);
+             // Measured post-cache allocations reach 20 GiB on the 96 GiB N1X.
+-            // Leave another 8 GiB for other applications when starting at 54.
+-            constexpr int start_mib = 55296 + (20 + 8)*1024;
+-            if (free >= start_mib && std::strstr(ggml_backend_dev_description(dev), "Spark N1X")) {
+-                alloc_banks = (alloc_fn) ggml_backend_reg_get_proc_address(reg, "n1x_alloc_banks");
++            if (free_mib >= budget_mib[ceiling] + reserve_mib && std::strstr(ggml_backend_dev_description(dev), "Spark N1X")) {
++                alloc_banks = (alloc_fn) ggml_backend_reg_get_proc_address(reg, "n1x_alloc_banks_v2");
+                 resize_banks = (resize_fn) ggml_backend_reg_get_proc_address(reg, "n1x_resize_banks");
+                 if (!resize_banks) alloc_banks = nullptr;
+             }
+@@ -632,6 +633,14 @@
+             }
+         }
+
++        // Only the validated bank geometry can use the extra step. Keep the
++        // same 8 GiB startup margin and the same minimum under pressure.
++        const char * extra = std::getenv("DS4_N1X_EXTRA_BANKS");
++        if (balanced && (!extra || !std::strcmp(extra, "1")) &&
++                free_mib >= budget_mib[ceiling + 1] + reserve_mib) {
++            ++ceiling;
++        }
++
+         std::vector<size_t> n_tensors(devices.size(), 0);
+         size_t n_tensors_host = 0;
+         for (group & g : groups) {
+@@ -648,7 +657,8 @@
+                 continue;
+             }
+             if (alloc_banks) {
+-                for (int level = 0; level < 3; ++level) {
++                g.capacity.resize(ceiling + 1);
++                for (int level = 0; level <= ceiling; ++level) {
+                     const size_t limit = size_t(double(size_t(budget_mib[level]) << 20)*g.host_bytes/d.host_bytes);
+                     auto & count = g.capacity[level];
+                     while (count < max_slots && alloc_size(g, count + 1) <= limit) ++count;
+@@ -661,7 +671,7 @@
+                         GGML_ASSERT(count >= std::min(g.admission, n_expert) && count <= max_slots);
+                     }
+                 }
+-                g.n_slots = g.capacity[2];
++                g.n_slots = g.capacity[ceiling];
+             } else {
+                 g.admission = g.n_slots;
+             }
+@@ -756,11 +766,11 @@
+                         for (int count : g.capacity) sizes.push_back(t->nb[2]*(count + 1) + padding);
+                     }
+                 }
+-                d.buf.reset(alloc_banks(d.buft, d.ctx.get(), sizes.data(), sizes.size()));
++                d.buf.reset(alloc_banks(d.buft, d.ctx.get(), sizes.data(), sizes.size(), ceiling));
+                 if (d.buf) {
+                     d.buf_size = ggml_backend_buffer_get_size(d.buf.get());
+                     if (balanced) fprintf(stderr, "ds41: balanced banks active\n");
+-                    fprintf(stderr, "ds41: adaptive expert cache 55296 MiB, mapped %zu MiB\n", d.buf_size >> 20);
++                    fprintf(stderr, "ds41: adaptive expert cache %d MiB, mapped %zu MiB\n", budget_mib[ceiling], d.buf_size >> 20);
+                     continue;
+                 }
+                 // VMM unavailable or full. Revert to a contiguous base bank

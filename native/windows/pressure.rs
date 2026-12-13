@@ -1,7 +1,6 @@
 // One step maps about 3328 MiB. The 4 GiB gap avoids a resize loop.
 const LOW_MIB: i64 = 4096;
 const HIGH_MIB: i64 = 8192;
-const MAX_LEVEL: i32 = 2;
 const STABLE_POLLS: u32 = 5;
 
 // (layers, bytes per expert triplet, slot change). Fitted on Guide and Rust.
@@ -25,11 +24,16 @@ extern "C" fn n1x_bank_shift(index: usize, layers: usize, bytes: usize) -> i32 {
 }
 
 #[no_mangle]
-unsafe extern "C" fn n1x_cache_step(level: i32, free_mib: i64, stable: *mut u32) -> i32 {
+unsafe extern "C" fn n1x_cache_next(
+    level: i32,
+    ceiling: i32,
+    free_mib: i64,
+    stable: *mut u32,
+) -> i32 {
     // A null counter rechecks a pending transition after waiting for decode.
     let mut pending = STABLE_POLLS - 1;
     let stable = stable.as_mut().unwrap_or(&mut pending);
-    if free_mib < HIGH_MIB || level >= MAX_LEVEL {
+    if free_mib < HIGH_MIB || level >= ceiling {
         *stable = 0;
         return if (0..=LOW_MIB).contains(&free_mib) {
             (level - 1).max(0)
@@ -130,7 +134,7 @@ mod tests {
             .map(|(layers, stride, _)| layers * stride)
             .sum();
         let mut previous = [0; BANKS.len()];
-        for budget in [48640, 51968, 55296] {
+        for budget in [48640, 51968, 55296, 58624] {
             let mut before = 0;
             let mut after = 0;
             for (i, &(layers, stride, delta)) in BANKS.iter().enumerate() {
@@ -154,7 +158,7 @@ mod tests {
     fn pressure_releases_one_step() {
         let mut stable = 3;
         for (level, free, want) in [(2, 4097, 2), (2, 4096, 1), (1, 0, 0), (0, 0, 0), (2, -1, 2)] {
-            assert_eq!(unsafe { n1x_cache_step(level, free, &mut stable) }, want);
+            assert_eq!(unsafe { n1x_cache_next(level, 2, free, &mut stable) }, want);
             assert_eq!(stable, 0);
         }
     }
@@ -164,17 +168,34 @@ mod tests {
         let mut stable = 0;
         let mut level = 1;
         for free in [8192, 9000, 8191, 8192, 8192, 8192, 8192] {
-            level = unsafe { n1x_cache_step(level, free, &mut stable) };
+            level = unsafe { n1x_cache_next(level, 2, free, &mut stable) };
             assert_eq!(level, 1);
         }
-        assert_eq!(unsafe { n1x_cache_step(level, HIGH_MIB, &mut stable) }, 2);
+        assert_eq!(
+            unsafe { n1x_cache_next(level, 2, HIGH_MIB, &mut stable) },
+            2
+        );
         assert_eq!(stable, 0);
-        assert_eq!(unsafe { n1x_cache_step(2, HIGH_MIB, &mut stable) }, 2);
+        assert_eq!(unsafe { n1x_cache_next(2, 2, HIGH_MIB, &mut stable) }, 2);
+    }
+
+    #[test]
+    fn extended_cache_keeps_floor() {
+        let mut stable = 0;
+        let mut level = 3;
+        for want in [2, 1, 0, 0] {
+            level = unsafe { n1x_cache_next(level, 3, LOW_MIB, &mut stable) };
+            assert_eq!(level, want);
+        }
+        for poll in 1..=4 * STABLE_POLLS {
+            level = unsafe { n1x_cache_next(level, 3, HIGH_MIB, &mut stable) };
+            assert_eq!(level, (poll / STABLE_POLLS).min(3) as i32);
+        }
     }
 
     #[test]
     fn recheck_cancels_stale_pressure() {
-        let check = |level, free| unsafe { n1x_cache_step(level, free, std::ptr::null_mut()) };
+        let check = |level, free| unsafe { n1x_cache_next(level, 2, free, std::ptr::null_mut()) };
         assert_eq!(check(2, LOW_MIB + 1), 2);
         assert_eq!(check(1, HIGH_MIB - 1), 1);
         assert_eq!(check(1, HIGH_MIB), 2);

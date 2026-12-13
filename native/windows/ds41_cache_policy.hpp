@@ -17,7 +17,7 @@ struct n1x_loop_window { int32_t first, count; };
 extern "C" {
 int64_t n1x_gpu_free_mib();
 int32_t n1x_bank_shift(size_t index, size_t layers, size_t bytes);
-int32_t n1x_cache_step(int32_t level, int64_t free_mib, uint32_t * stable);
+int32_t n1x_cache_next(int32_t level, int32_t ceiling, int64_t free_mib, uint32_t * stable);
 n1x_prefill_controller n1x_prefill_init();
 int32_t n1x_checkpoint_offset(int32_t remaining, int32_t batch, int32_t ubatch);
 int32_t n1x_join_rows(int32_t pos, int32_t remaining, int32_t cap);

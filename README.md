@@ -179,8 +179,11 @@ while the host waits for down weights. The first use logs
 `launched gate/up before down read completion`. Set
 `$env:DS4_N1X_EARLY_GATE = '0'` before startup to disable this scheduling change.
 
-The default three-slot `ds41f` profile starts with a [54 GiB expert cache](docs/evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache)
-when at least 82 GiB of dedicated GPU memory is free at cache allocation.
+The default three-slot `ds41f` profile can use a [57.25 GiB expert cache](docs/evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
+on the balanced 1017 UD-IQ2_XXS layout with at least 85.25 GiB of dedicated
+GPU memory free at cache allocation. With at least 82 GiB free, the
+[54 GiB ceiling](docs/evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache)
+remains available. Set `$env:DS4_N1X_EXTRA_BANKS = '0'` to keep that ceiling.
 The monitor checks once a second. At 4 GiB free or less it releases one
 3.25 GiB step, down to 47.5 GiB. Five consecutive checks with at least
 8 GiB free allow one step back up. Changes wait for a batch boundary.

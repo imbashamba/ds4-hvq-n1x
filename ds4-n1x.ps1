@@ -127,7 +127,8 @@ Start accepts -MaxSeqs and -Context. DeepSeek defaults to three slots of 250,000
 DeepSeek CUDA start detects the 1017 DSpark Q8_0 GGUF beside the target quant directory.
 The DSpark confidence cutoff defaults to 0.55. Set LLAMA_ARG_SPEC_DRAFT_P_MIN=0 to disable the cutoff.
 With the default DSpark profile, one active prompt can share reads across up to four 2048-row tiles. Set DS4_N1X_LAYER_SWEEP=0 to disable.
-DeepSeek can resize the expert cache between 47.5 and 54 GiB. Set DS4_N1X_ADAPTIVE_CACHE=0 for prior automatic sizing.
+DeepSeek can resize the expert cache between 47.5 and 57.25 GiB when memory permits.
+Set DS4_N1X_EXTRA_BANKS=0 to cap it at 54 GiB or DS4_N1X_ADAPTIVE_CACHE=0 for prior automatic sizing.
 Set DS4_N1X_BANK_BALANCE=0 to keep resizing with the original proportional split across expert groups.
 Set DS4_N1X_INSPECT_PROMPT=1 before DeepSeek startup to enable localhost POST /apply-template. Off by default.
 Set DS4_N1X_DECODER_ROWS=0 to keep shared reads and disable decoder row pruning.

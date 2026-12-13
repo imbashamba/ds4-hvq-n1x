@@ -7,7 +7,7 @@ param(
     [switch]$LockGpuClock,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','CompactAttention')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','ExtraBanks','CheckpointSweep','EarlyGate','AttentionRows','CompactAttention')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     # Compare selected pairs without a full depth-by-cutoff sweep.
     [ValidatePattern('^[1-3]@(0\.[0-9]{2}|1\.00)$')]
@@ -80,6 +80,7 @@ $powerScheme = (powercfg /getactivescheme) -join ' '
 $cache = $env:LLAMA_ARG_MOE_CACHE_MIB
 $adaptive = $env:DS4_N1X_ADAPTIVE_CACHE
 $balance = $env:DS4_N1X_BANK_BALANCE
+$extra = $env:DS4_N1X_EXTRA_BANKS
 $rows = $env:DS4_N1X_PREFILL_ROWS
 $threshold = $env:LLAMA_ARG_SPEC_DRAFT_P_MIN
 $prune = $env:DS4_N1X_PRUNE
@@ -139,7 +140,7 @@ if (!$Smoke) {
 }
 try {
     # Each comparison inherits the earlier prefill optimizations.
-    $earlyGate = $Compare -in 'Depth','AttentionRows','CompactAttention'
+    $earlyGate = $Compare -in 'ExtraBanks','Depth','AttentionRows','CompactAttention'
     $useCheckpoint = $earlyGate -or $Compare -eq 'EarlyGate'
     $balanced = $useCheckpoint -or $Compare -eq 'CheckpointSweep'
     $checkStates = $balanced -and $Compare -ne 'Depth'
@@ -157,6 +158,14 @@ try {
     if ($balanced) { $env:DS4_N1X_BANK_BALANCE = '1' }
     if ($checkStates) {
         $env:DS4_N1X_CHECKPOINT_HASH = '1'
+    }
+    # Keep prior benchmarks at their original capacity.
+    $env:DS4_N1X_EXTRA_BANKS = '0'
+    if ($Compare -eq 'ExtraBanks') {
+        $depth = 3
+        $cutoff = '0.55'
+        $launch.MtpDraft = $depth
+        $env:LLAMA_ARG_SPEC_DRAFT_P_MIN = $cutoff
     }
     if ($adaptiveBanks) {
         $env:LLAMA_ARG_MOE_CACHE_MIB = $null
@@ -202,6 +211,7 @@ try {
         # Pin both capacities so desktop memory use cannot resize the control.
         'ExpertCache' { '48640','55296' }
         'ExpertBanks' { '0','1' }
+        'ExtraBanks' { '0','1' }
         'CheckpointSweep' { '0','1' }
         'EarlyGate' { '0','1' }
         'AttentionRows' { '0','1' }
@@ -236,6 +246,7 @@ try {
                 'SweepTiles' { $env:DS4_N1X_SWEEP_TILES = $arm }
                 'ExpertCache' { $env:LLAMA_ARG_MOE_CACHE_MIB = $arm }
                 'ExpertBanks' { $env:DS4_N1X_BANK_BALANCE = $arm }
+                'ExtraBanks' { $env:DS4_N1X_EXTRA_BANKS = $arm }
                 'CheckpointSweep' { $env:DS4_N1X_CHECKPOINT_SWEEP = $arm }
                 'EarlyGate' { $env:DS4_N1X_EARLY_GATE = $arm }
                 'AttentionRows' { $env:DS4_N1X_TRIM_ATTN = $arm }
@@ -259,7 +270,14 @@ try {
                         model='DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS'
                         messages=$messages
                         temperature=0; seed=42; max_tokens=$limits[$turn]; ignore_eos=$true; cache_prompt=(!$Smoke)
-                    } | ConvertTo-Json -Depth 5
+                    }
+                    if ($Compare -eq 'ExtraBanks') {
+                        $body.temperature = 1.0
+                        $body.top_p = 1.0
+                        $body.top_k = 0
+                        $body.min_p = 0.0
+                    }
+                    $body = $body | ConvertTo-Json -Depth 5
                     $before = Get-ServerReadBytes $server.ServerPid
                     $watch = [Diagnostics.Stopwatch]::StartNew()
                     $reply = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -Body $body -ContentType 'application/json; charset=utf-8' -TimeoutSec 600
@@ -278,7 +296,7 @@ try {
                         repeat=$r; mode=$mode; compare=$Compare; arm=$arm; slots=$launch.MaxSeqs; turn=$turn
                         workload=if ($Smoke) { 'Smoke' } else { $Workload }
                         lock_mhz=if ($locked) {1800} else {$null}
-                        sm_mhz_after_reply=if ($locked) { [int](nvidia-smi -i 0 --query-gpu=clocks.sm --format=csv,noheader,nounits) }
+                        sm_mhz_after_reply=$(if ($locked) { [int](nvidia-smi -i 0 --query-gpu=clocks.sm --format=csv,noheader,nounits) })
                         power_mode=$PowerMode; power_scheme=$powerScheme
                         rows=$env:DS4_N1X_PREFILL_ROWS; cache_mib=$env:LLAMA_ARG_MOE_CACHE_MIB
                         prompt=$prompt; seconds=$watch.Elapsed.TotalSeconds; read_bytes=$readBytes
@@ -343,9 +361,10 @@ try {
                 if ($adaptiveBanks) {
                     $active = Select-String -LiteralPath $log -SimpleMatch 'balanced banks active'
                     if (($Compare -ne 'ExpertBanks' -or $arm -eq '1') -ne [bool]$active) { throw "Unexpected bank allocation in arm $arm." }
-                    if (!(Select-String -LiteralPath $log -SimpleMatch 'adaptive expert cache 55296 MiB') -or
+                    $expectedMiB = if ($env:DS4_N1X_EXTRA_BANKS -eq '1') { 58624 } else { 55296 }
+                    if (!(Select-String -LiteralPath $log -SimpleMatch "adaptive expert cache $expectedMiB MiB") -or
                         (Select-String -LiteralPath $log -Pattern '^ds41: expert cache ')) {
-                        throw "$Compare requires stable adaptive capacity at 54 GiB."
+                        throw "$Compare requires stable adaptive capacity at $expectedMiB MiB."
                     }
                 }
                 if ($checkTiles) {
@@ -376,7 +395,7 @@ try {
                 }
                 $accepted = Select-String -LiteralPath $log -Pattern 'draft acceptance'
                 # A strict confidence cutoff can reject the entire draft.
-                if ($Compare -eq 'Depth') {
+                if ($Compare -in 'Depth','ExtraBanks') {
                     $expected = "n_max=$depth, n_min=0, p_min=$cutoff"
                     if (!(Select-String -LiteralPath $log -SimpleMatch $expected)) { throw "Expected $expected" }
                     if (!(Select-String -LiteralPath $log -SimpleMatch 'launched gate/up before down read completion')) {
@@ -420,5 +439,6 @@ try {
     $env:LLAMA_ARG_MOE_CACHE_MIB = $cache
     $env:DS4_N1X_ADAPTIVE_CACHE = $adaptive
     $env:DS4_N1X_BANK_BALANCE = $balance
+    $env:DS4_N1X_EXTRA_BANKS = $extra
     $env:DS4_N1X_PREFILL_ROWS = $rows
 }
