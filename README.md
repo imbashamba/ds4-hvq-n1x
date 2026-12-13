@@ -173,6 +173,10 @@ during decode. It uses about 16 MiB more pinned host memory. The log reports
 `reused predicted expert read` on the first hit. Set
 `$env:DS4_N1X_PREDICT_EXPERTS = '0'` before startup to disable read-ahead.
 
+The reader can [start the next prediction](docs/evidence/experiments/n1x-1017-ssd.md#overlap-the-last-confirmed-read)
+while the last confirmed read finishes. Set
+`$env:DS4_N1X_OVERLAP_READS = '0'` to wait for that upload before predicting.
+
 With read-ahead and adaptive caching active, the server can
 [start gate and up projections](docs/evidence/experiments/n1x-1017-ssd.md#early-gate-launch)
 while the host waits for down weights. The first use logs

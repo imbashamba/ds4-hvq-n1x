@@ -46,18 +46,23 @@ class ds41_expert_upload {
     ggml_cgraph *graph = nullptr;
     int prefix = 0;
     bool reported_gate = false;
+    bool reported_overlap = false;
 
-    void submit_oldest(ggml_backend_t backend) {
-        auto &s = ring[oldest];
+    void launch_gate(ggml_backend_t backend) {
         // At the first confirmed down read, every gate/up copy is already
         // on this stream. Run them while the host waits for the SSD.
-        if (s.dst == down) {
+        if (down && ring[oldest].dst == down) {
             down = nullptr;
             if (ggml_n1x_launch(backend, graph, prefix) && !reported_gate) {
                 std::fprintf(stderr, "ds41: launched gate/up before down read completion\n");
                 reported_gate = true;
             }
         }
+    }
+
+    void submit_oldest(ggml_backend_t backend) {
+        launch_gate(backend);
+        auto &s = ring[oldest];
         const void *data = s.staged && s.read.finish() ? s.staged : s.src;
         ggml_backend_tensor_set_async(backend, s.dst, data, s.offset, s.bytes);
         ggml_backend_event_record(s.copied.get(), backend);
@@ -127,9 +132,6 @@ public:
     }
 
     void retire() {
-        // A prediction may have supplied every down weight directly.
-        down = nullptr;
-        graph = nullptr;
         for (size_t i = 0; i < count; ++i) {
             auto &s = early[i];
             if (s.copying) ggml_backend_event_synchronize(s.copied.get());
@@ -138,6 +140,33 @@ public:
             s.staged = nullptr;
         }
         count = used = 0;
+    }
+
+    // The last confirmed read has its own ring slot. Start the next
+    // prediction while it finishes, after all confirmed ranges are issued.
+    template<class Predict>
+    void finish_layer(ggml_backend_t backend, Predict predict) {
+        static const bool overlap = [] {
+            const char * v = std::getenv("DS4_N1X_OVERLAP_READS");
+            return !v || !std::strcmp(v, "1");
+        }();
+        if (overlap && queued == 1 && predicting()) {
+            launch_gate(backend);
+        } else {
+            flush(backend);
+        }
+
+        // Reuse the prediction buffer only after both its reads and its
+        // CUDA copies have completed. The pending ring slot is independent.
+        retire();
+        predict();
+        if (queued && count && !reported_overlap) {
+            std::fprintf(stderr, "ds41: predicted reads before final confirmed upload\n");
+            reported_overlap = true;
+        }
+        flush(backend);
+        down = nullptr;
+        graph = nullptr;
     }
 
     // Enqueue all remaining GPU copies before a consumer can use this batch.

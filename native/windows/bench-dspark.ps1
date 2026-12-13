@@ -7,7 +7,7 @@ param(
     [switch]$LockGpuClock,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','ExtraBanks','CheckpointSweep','EarlyGate','AttentionRows','CompactAttention')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','ExtraBanks','ReadOverlap','CheckpointSweep','EarlyGate','AttentionRows','CompactAttention')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     # Compare selected pairs without a full depth-by-cutoff sweep.
     [ValidatePattern('^[1-3]@(0\.[0-9]{2}|1\.00)$')]
@@ -81,6 +81,7 @@ $cache = $env:LLAMA_ARG_MOE_CACHE_MIB
 $adaptive = $env:DS4_N1X_ADAPTIVE_CACHE
 $balance = $env:DS4_N1X_BANK_BALANCE
 $extra = $env:DS4_N1X_EXTRA_BANKS
+$overlap = $env:DS4_N1X_OVERLAP_READS
 $rows = $env:DS4_N1X_PREFILL_ROWS
 $threshold = $env:LLAMA_ARG_SPEC_DRAFT_P_MIN
 $prune = $env:DS4_N1X_PRUNE
@@ -140,7 +141,8 @@ if (!$Smoke) {
 }
 try {
     # Each comparison inherits the earlier prefill optimizations.
-    $earlyGate = $Compare -in 'ExtraBanks','Depth','AttentionRows','CompactAttention'
+    $sampled = $Compare -in 'ExtraBanks','ReadOverlap'
+    $earlyGate = $sampled -or $Compare -in 'Depth','AttentionRows','CompactAttention'
     $useCheckpoint = $earlyGate -or $Compare -eq 'EarlyGate'
     $balanced = $useCheckpoint -or $Compare -eq 'CheckpointSweep'
     $checkStates = $balanced -and $Compare -ne 'Depth'
@@ -160,8 +162,9 @@ try {
         $env:DS4_N1X_CHECKPOINT_HASH = '1'
     }
     # Keep prior benchmarks at their original capacity.
-    $env:DS4_N1X_EXTRA_BANKS = '0'
-    if ($Compare -eq 'ExtraBanks') {
+    $env:DS4_N1X_EXTRA_BANKS = if ($Compare -eq 'ReadOverlap' -and $extra -eq '1') { '1' } else { '0' }
+    $env:DS4_N1X_OVERLAP_READS = '0'
+    if ($sampled) {
         $depth = 3
         $cutoff = '0.55'
         $launch.MtpDraft = $depth
@@ -212,6 +215,7 @@ try {
         'ExpertCache' { '48640','55296' }
         'ExpertBanks' { '0','1' }
         'ExtraBanks' { '0','1' }
+        'ReadOverlap' { '0','1' }
         'CheckpointSweep' { '0','1' }
         'EarlyGate' { '0','1' }
         'AttentionRows' { '0','1' }
@@ -247,6 +251,7 @@ try {
                 'ExpertCache' { $env:LLAMA_ARG_MOE_CACHE_MIB = $arm }
                 'ExpertBanks' { $env:DS4_N1X_BANK_BALANCE = $arm }
                 'ExtraBanks' { $env:DS4_N1X_EXTRA_BANKS = $arm }
+                'ReadOverlap' { $env:DS4_N1X_OVERLAP_READS = $arm }
                 'CheckpointSweep' { $env:DS4_N1X_CHECKPOINT_SWEEP = $arm }
                 'EarlyGate' { $env:DS4_N1X_EARLY_GATE = $arm }
                 'AttentionRows' { $env:DS4_N1X_TRIM_ATTN = $arm }
@@ -271,7 +276,7 @@ try {
                         messages=$messages
                         temperature=0; seed=42; max_tokens=$limits[$turn]; ignore_eos=$true; cache_prompt=(!$Smoke)
                     }
-                    if ($Compare -eq 'ExtraBanks') {
+                    if ($sampled) {
                         $body.temperature = 1.0
                         $body.top_p = 1.0
                         $body.top_k = 0
@@ -341,6 +346,10 @@ try {
                     $hit = Select-String -LiteralPath $log -SimpleMatch 'decoder attention rows'
                     if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected attention pruning in arm $arm." }
                 }
+                if ($Compare -eq 'ReadOverlap') {
+                    $hit = Select-String -LiteralPath $log -SimpleMatch 'predicted reads before final confirmed upload'
+                    if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected prediction timing in arm $arm." }
+                }
                 if ($Compare -eq 'EarlyGate') {
                     $hit = Select-String -LiteralPath $log -SimpleMatch 'launched gate/up before down read completion'
                     if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected gate schedule for arm $arm." }
@@ -395,7 +404,7 @@ try {
                 }
                 $accepted = Select-String -LiteralPath $log -Pattern 'draft acceptance'
                 # A strict confidence cutoff can reject the entire draft.
-                if ($Compare -in 'Depth','ExtraBanks') {
+                if ($sampled -or $Compare -eq 'Depth') {
                     $expected = "n_max=$depth, n_min=0, p_min=$cutoff"
                     if (!(Select-String -LiteralPath $log -SimpleMatch $expected)) { throw "Expected $expected" }
                     if (!(Select-String -LiteralPath $log -SimpleMatch 'launched gate/up before down read completion')) {
@@ -440,5 +449,6 @@ try {
     $env:DS4_N1X_ADAPTIVE_CACHE = $adaptive
     $env:DS4_N1X_BANK_BALANCE = $balance
     $env:DS4_N1X_EXTRA_BANKS = $extra
+    $env:DS4_N1X_OVERLAP_READS = $overlap
     $env:DS4_N1X_PREFILL_ROWS = $rows
 }

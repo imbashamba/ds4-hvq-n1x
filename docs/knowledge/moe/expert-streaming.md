@@ -23,17 +23,17 @@ On a single RTX Spark N1X with the default three-slot 1017 DSpark profile, [54 G
 
 For balanced 1017 banks with 85.25 GiB dedicated free at allocation,
 [one more step](../../evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
-removed 0.86?1.54 s of decode read waits for 3,342 MiB more mapped.
+removed 0.86–1.54 s of decode read waits for 3,342 MiB more mapped.
 Keep the pressure floor and size each VMM span from the admitted ceiling.
 Two sampled continuations occurred at both ceilings. Each matched across
 resizing by FFN input hash. Deeper queues barely changed layer time and
 longer retention saved bytes without reducing wall time.
-[Patch](../../../native/windows/ds41-extra-banks.patch) ?
+[Patch](../../../native/windows/ds41-extra-banks.patch) ·
 [Live comparison](../../../native/windows/bench-dspark.ps1) with `-Compare ExtraBanks`.
 
 In [two N1X DeepSeek 1017 traces](../../evidence/experiments/n1x-1017-ssd.md#deepseek-1017-research-leads), four-row verification repeated 29–32% of expert selections. The slot cache already avoids duplicate reads within a layer. [Interleaving CUDA blocks](../../evidence/experiments/n1x-1017-ssd.md#verification-block-order) failed the second workload. Keep the existing launch order.
 
-On N1X DeepSeek 1017 with direct reads and the default DSpark profile, score the next router on the current normalized FFN input for up to four rows. Stage one uncached expert from the first two ranks after confirmed uploads. Only reuse an exact source and size match. Wait for disk and CUDA before recycling the buffer. Keep predictions outside the slot map and LRU. [Four paired sessions](../../evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads) saved 4.3–6.0% of decode time for about 16 MiB pinned memory and 1.1–1.3% more total read bytes. [Router](../../../native/windows/ds41-predict.patch) · [Staging](../../../native/windows/ds41_expert_upload.hpp) · Test with `bench-dspark.ps1 -Compare PredictExperts`.
+On N1X DeepSeek 1017 with direct reads and the default DSpark profile, score the next router on the current normalized FFN input for up to four rows. Stage one uncached expert from the first two ranks after issuing all confirmed reads. [Overlap the final read](../../evidence/experiments/n1x-1017-ssd.md#overlap-the-last-confirmed-read) only when it owns a separate slot. Launch any ready gate/up prefix first and flush that slot before returning. Rust decode fell 1.2% at 57.25 GiB with unchanged bytes and answers in both orders. Test with `bench-dspark.ps1 -Compare ReadOverlap`. Only reuse an exact source and size match. Wait for disk and CUDA before recycling the buffer. Keep predictions outside the slot map and LRU. [Four paired sessions](../../evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads) saved 4.3–6.0% of decode time for about 16 MiB pinned memory and 1.1–1.3% more total read bytes. [Router](../../../native/windows/ds41-predict.patch) · [Staging](../../../native/windows/ds41_expert_upload.hpp) · Test with `bench-dspark.ps1 -Compare PredictExperts`.
 
 On N1X DeepSeek 1017, layer 20 is the last compressed KV writer. A zero-output tile can omit FFN rows outside the dependency window of the next checkpoint. Count all 128 final keys, the DSpark anchor, rollback and 127 prior keys per subsequent attention. Keep at least 1,024 rows for partial FFNs. Narrower projections changed live features and draft counts. [Implementation](../../../native/windows/ds41-decoder-rows.patch) · [Performance Boost comparisons and cache checks](../../evidence/experiments/n1x-1017-ssd.md#decoder-row-pruning) · [Restore test](../../../native/windows/test_decoder_rows.py)
 

@@ -1,0 +1,33 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1169,8 +1169,11 @@
+             upload->arm_gate(g.banks.back(), graph, prefix);
+         }
+         const size_t bytes = upload_fills(backend, l, g);
+-        if (devices[g.id].upload) devices[g.id].upload->retire();
+-        if (predicted) predict(il + 1, guesses, rows);
++        if (upload) {
++            upload->finish_layer(backend, [&] {
++                if (predicted) predict(il + 1, guesses, rows);
++            });
++        }
+
+         stats & st = ids.size() <= (size_t) 8*n_expert_used ? stats_small : stats_large;
+         st.hits   += n_hit;
+@@ -1216,9 +1219,6 @@
+                 i += n;
+             }
+         }
+-        if (devices[g.id].upload) {
+-            devices[g.id].upload->flush(backend);
+-        }
+         return bytes;
+     }
+
+@@ -1327,4 +1327,5 @@
+     GGML_ASSERT(lru.plan(il, candidates.data(), n, 0, 0, 0, [](size_t) { return size_t(0); },
+                 pimpl->fills, pimpl->cpu, hits));
+     pimpl->upload_fills(backend, layer, group);
++    if (auto & upload = pimpl->devices[group.id].upload) upload->flush(backend);
+ }

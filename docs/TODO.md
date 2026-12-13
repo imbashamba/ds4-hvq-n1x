@@ -84,16 +84,19 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
     decode comparisons. Keep the existing IQ1_S, IQ2_XXS and IQ2_S paths.
 
 11. [x] **Reduce SSD waits during decode.** [A fourth adaptive level](evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
-    saved 0.86?1.54 s of blocked time and 3.8?4.0% decode time with
+    saved 0.86–1.54 s of blocked time and 3.8–4.0% decode time with
     3,342 MiB more mapped. Keep the current queue depth and eviction policy.
-12. [ ] **Submit predicted reads earlier.** Count late hits per projection.
-    Try issuing the first predicted gate once confirmed gate/up reads are
-    queued. Protect confirmed reads and retain the exact source range check.
-    Compare wait, wasted bytes and wall time. A second unrestricted guess
-    [hit only 39%](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads).
+12. [x] **Submit predicted reads earlier.** [Overlap the last confirmed read](evidence/experiments/n1x-1017-ssd.md#overlap-the-last-confirmed-read).
+    Rust decode improved in both orders at both cache sizes. The clean
+    57.25 GiB build saved 1.2% on decode with unchanged read volume.
 13. [ ] **Trace the sampled Guide variation.** At fixed 54 GiB, capture the
     layer 31 MoE output and layer 32 attention inputs and output around
     lookup 8,550. Both answer variants also occurred across live resizing.
+14. [ ] **Measure missing prediction coverage.** Separate cold misses when
+    both leading choices were cached from misses after a wrong prediction.
+    Test a third rank only in the first case. Compare waits and unused bytes
+    before trying a second read. A second unrestricted guess previously
+    [hit only 39%](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads).
 
 ### Prior decisions
 
