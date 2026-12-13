@@ -11,9 +11,9 @@ UD-IQ2_XXS Dynamic v3.1 GGUF shards** throughout. Reuse the mmap-backed weights,
 Engram configuration, Rust CLI and native GGUF HTTP endpoint. Keep stock as
 the serving default. A measured loss is a valid result.
 
-Start a topic branch from current `n1x`. Record the starting SHA and existing
-changes. This handoff was reviewed at `cd773754f1a99d846f17f799f06bb10235a94b7c`.
 Read [AGENTS.md](../AGENTS.md) and its task-specific references first.
+Start a topic branch from the current `n1x`. Record the starting SHA and existing
+changes. This handoff was reviewed at `cd773754f1a99d846f17f799f06bb10235a94b7c`.
 Keep weights and raw runs outside Git.
 
 ## N1X implementation path
@@ -23,13 +23,13 @@ Keep weights and raw runs outside Git.
 | [Launcher](../ds4-n1x.ps1), [Rust GGUF host](../crates/ds4-core/src/n1x_gguf.rs), [CLI bridge](../native/windows/ds41_gguf.cpp), [HTTP entry](../native/windows/ds41_http.cpp) | Follow `-Profile ds41f -Backend cuda` through both entry points. Keep host policy in Rust. The YoungAi VQ loader is a separate path. |
 | [Source pin and patches](../native/windows/update-llama-source.ps1), [GGUF build](../native/windows/build-gguf.ps1), [Windows build](../native/windows/build.ps1) | Reproduce llama.cpp `244640b7f26e2a7301b27a24edc4f7feaf97d52f` with CUDA `121a`. Carry changes to `src/models/deepseek41.cpp` in the tracked patch sequence. |
 | [Layer mapping](../native/windows/ds41-layer-loop.patch), [depth](../native/windows/ds41-loop-depth.patch), [expert cache](../native/windows/ds41-loop-expert-cache.patch), [range parser](../native/windows/layer_loop.rs) | Preserve logical visits, physical weight sharing and visit-specific history. |
-| [Layer-copy fixture](../native/windows/test_layer_loop.py), [patch tests](../native/windows/test_llama_upgrade.py), [HTTP scorer](../native/windows/eval-layer-loop.py), [prior review](../loop-review.md) | Reuse the controls and cold replay checks. Earlier 15–18 results used untrained replay. |
+| [Layer-copy fixture](../native/windows/test_layer_loop.py), [patch tests](../native/windows/test_llama_upgrade.py), [HTTP scorer](../native/windows/eval-layer-loop.py), [HTTP smoke](../native/windows/smoke-http.py), [prior review](../loop-review.md) | Reuse the controls, cold replay and tool streaming checks. Earlier 15–18 results used untrained replay. |
 
 ## Establish the controls
 
 Check `nvcc --version`, `nvidia-smi`, ownership and memory before building or
 loading. Use one model owner and one GPU job at a time. Preserve other servers,
-the Windows 2 GiB memory floor and existing clock policy. Run on AC. Record
+the 2 GiB resident Windows memory floor and existing clock policy. Run on AC. Record
 the OEM power mode, driver, busy clocks, toolchain, DLL hashes, shard identities,
 Engram settings, context and actual expert cache allocation.
 
@@ -59,7 +59,8 @@ Keep that earlier pin for historical reproduction only.
 - Forward the operator's adapter selection through PowerShell to both hosts.
   Reject conflicting depth or range settings. Log checkpoint digest, mode,
   physical range, passes, applied layers and effective LoopCD per request.
-  Keep diagnostic controls separate from ordinary one-pass behavior.
+  Ordinary one-pass execution with the adapter loaded must follow stock.
+  Enable C and D only as explicit diagnostics.
 
 ## Six matched configurations
 
@@ -88,13 +89,14 @@ for implementation. Neither source measures this N1X artifact.
 1. **Preserve the anchor.** Run blocks 0–23 once. Save the four 5,120-wide
    residual streams and block 23 pre-mix. In D–F run 24–35 unchanged first.
    Re-enter with the anchor pre-mix and the rank-128 [entry transform](https://github.com/jasontitus/dsv41-loop-eval/blob/7fab1072b7318644b75b921ade3d52e3addba561/vllm_loop/dsv41_loop/math_ops.py#L25-L99).
-   For D only, [zero `gs` and `a[:5120, :]`](https://github.com/jasontitus/dsv41-loop-eval/blob/7fab1072b7318644b75b921ade3d52e3addba561/vllm_loop/dsv41_loop/math_ops.py#L258-L272)
-   in memory. Keep `gm` and the anchor half of `a` (`delta_rms_match=false`).
+   For [D only](https://github.com/jasontitus/dsv41-loop-eval/blob/7fab1072b7318644b75b921ade3d52e3addba561/vllm_loop/dsv41_loop/math_ops.py#L258-L272),
+   zero `gs` and `a[:5120, :]` in memory. Keep `gm` and the anchor half of
+   `a` (`delta_rms_match=false`).
    Perturb the first-pass output in the fixture. D's entry must stay fixed
    while E's responds. Verify both visits actually run.
 2. **Apply the trained weights.** Follow the [pass and coda schedule](https://github.com/jasontitus/dsv41-loop-eval/blob/7fab1072b7318644b75b921ade3d52e3addba561/vllm_loop/dsv41_loop/plugin.py#L580-L681).
-   The core is 24–35 inclusive. Run 36–39 once, applying coda LoRA to **36–37
-   only**. Leave 38–39 frozen. Check rank 16, scale 2, query/KV normalization
+   The core is 24–35 inclusive. Run 36–39 once. Apply coda LoRA to **36–37 only**.
+   Leave 38–39 frozen. Check rank 16, scale 2, query/KV normalization
    and rotation boundaries, all eight grouped output slices, output projection
    and shared-expert gate/up/down. Route each visit independently over shared
    physical experts. In F, before block 36, RMS-match `last + 0.3 × (last − previous)`
@@ -122,11 +124,17 @@ for implementation. Neither source measures this N1X artifact.
 
 ## Decide whether the loop earns its cost
 
-Start with `.\ds4-n1x.ps1 start -Profile ds41f -Backend cuda -MaxSeqs 1 -MtpMode off`
-and an explicit `-Context` sized for the frozen workload. Repeat stock and
-candidate runs in fresh processes, reversing launch order. Freeze item IDs,
-scorers, template, tokenizer, seeds, sampler, thinking and output budgets,
-cache policy and power mode. Separate cold requests from cached continuations.
+Before running A–F, freeze item IDs, scorers, template, tokenizer, seeds,
+sampler, thinking and output budgets, cache policy and power mode. Choose
+`$context` to fit the prompts and output budget. Start with this stock baseline.
+
+```powershell
+.\ds4-n1x.ps1 start -Profile ds41f -Backend cuda -MaxSeqs 1 -Context $context -MtpMode off
+```
+
+Run all six with those settings. Repeat in reverse order with fresh processes
+and save each log before relaunch. Verify the PID, model, effective mode and
+drafting status. Separate cold requests from cached continuations.
 
 | Workload | Score separately |
 |---|---|
@@ -141,17 +149,18 @@ cache policy and power mode. Separate cold requests from cached continuations.
 - **Reliability.** Record paired wins and losses, repeat ranges, tool calls,
   repeated calls, stalls before calls, unclosed thinking, leaked reasoning,
   invalid JSON and empty answers. Fewer tokens or steps alone cannot establish a win.
-- **N1X cost.** Report correct completions per hour using total task time
-  including failures, startup separately, TTFT, end-to-end latency, token counts,
+- **N1X cost.** Divide correct completions by total task hours, including
+  failures. Report startup separately. Record time to first token, latency, token counts,
   fixed-token prefill and decode rates, peak memory and KV growth. Split
   [expert reads](evidence/experiments/n1x-1017-ssd.md) by phase. Record SSD
   bytes per generated token, cache hit rates and actual bank sizes. Label
   process I/O separately from measured expert reads.
-- **DSpark follow-up.** After plain-target checks, compare stock and the
-  candidate with the same [1017 Q8_0 drafter](knowledge/speculation/dspark.md),
-  three proposals at 0.55, three 250K slots and one active chat. Verify taps
-  at physical blocks 37–39, accepted prefixes, rejected drafts, rollback and
-  continuations against each arm's plain target. Record accepted tokens,
+- **DSpark follow-up.** After plain-target checks, compare A and E with
+  `-MaxSeqs 3 -Context 250000 -MtpMode on -MtpDraft 3`, one active chat and
+  the same [1017 Q8_0 drafter](knowledge/speculation/dspark.md). Verify the
+  0.55 cutoff in the log. Check taps at physical blocks 37–39, accepted
+  prefixes, rejected drafts, rollback and continuations against each arm's
+  plain target at the same slot count and context. Record accepted tokens,
   active cache settings and wall time. Qualify only the paths exercised.
 
 Keep the feature opt-in. State whether any gain survives stock variability,
