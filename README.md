@@ -164,6 +164,12 @@ during decode. It uses about 16 MiB more pinned host memory. The log reports
 `reused predicted expert read` on the first hit. Set
 `$env:DS4_N1X_PREDICT_EXPERTS = '0'` before startup to disable read-ahead.
 
+With read-ahead and adaptive caching active, the server can
+[start gate and up projections](docs/evidence/experiments/n1x-1017-ssd.md#early-gate-launch)
+while the host waits for down weights. The first use logs
+`launched gate/up before down read completion`. Set
+`$env:DS4_N1X_EARLY_GATE = '0'` before startup to disable this scheduling change.
+
 The default three-slot `ds41f` profile starts with a [54 GiB expert cache](docs/evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache)
 when at least 82 GiB of dedicated GPU memory is free at cache allocation.
 The monitor checks once a second. At 4 GiB free or less it releases one

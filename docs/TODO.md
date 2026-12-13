@@ -36,12 +36,13 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    paired peak increase was 513 MiB. On the 20,635-token
    review, 2,048 + 154 + 2,044 rows start at 16,385, one past the four-tile
    cutoff. [Layered prefill](https://arxiv.org/abs/2510.08055)
-3. [ ] **Overlap confirmed down transfers with gate/up compute.** Time exposed
-   waits again at 54 GiB. [Earlier fills](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads)
-   took 61–62% of decode before cache growth. Queue gate/up as soon as ready,
-   transfer down on a separate stream, wait at consumption and before buffer
-   reuse or resizing. Preserve predicted reads and graph dependencies.
-   This differs from the shared-expert trial. [CUDA events](https://docs.nvidia.com/cuda/archive/13.5.0/cuda-runtime-api/cuda_runtime_api/group__CUDART__STREAM.html)
+3. [x] **Overlap confirmed down reads with gate/up compute.** At 54 GiB
+   the Guide control spent 5.2 s waiting on down reads during decode.
+   [Launching early](evidence/experiments/n1x-1017-ssd.md#early-gate-launch)
+   on the existing stream saved 1.1–1.6% mean decode time in ordinary runs.
+   A second stream and event added no consistent benefit. Timing variation
+   in wide prefill dominated whole-session differences. Keep read-ahead,
+   FP32 routing, the existing buffers and resize barriers.
 4. [ ] **Adapt DSpark depth to cost.** Guide accepted 72/90, 48/63,
    34/47 at positions 1–3. Its Python continuation accepted 57/73, 37/55,
    16/33, counting suffixes lost to earlier rejections. Compare depths

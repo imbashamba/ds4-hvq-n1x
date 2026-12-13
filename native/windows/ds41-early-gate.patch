@@ -1,0 +1,124 @@
+--- a/ggml/src/ggml-backend.cpp
++++ b/ggml/src/ggml-backend.cpp
+@@ -2280,6 +2280,26 @@
+     }
+ }
+
++// The final host weight callback may submit a prefix on the split's
++// stream. Keep progress local to this invocation, never in the cached graph.
++struct n1x_dispatch {
++    ggml_cgraph * graph;
++    int submitted = 0;
++    ggml_status status = GGML_STATUS_SUCCESS;
++};
++static thread_local n1x_dispatch * n1x_active = nullptr;
++
++extern "C" {
++GGML_API bool ggml_n1x_launch(ggml_backend_t backend, ggml_cgraph * graph, int count) {
++    auto * d = n1x_active;
++    if (!d || d->graph != graph || d->submitted || count <= 0 || count >= graph->n_nodes) return false;
++    auto head = ggml_graph_view(graph, 0, count);
++    d->submitted = count;
++    d->status = ggml_backend_graph_compute_async(backend, &head);
++    return d->status == GGML_STATUS_SUCCESS;
++}
++}
++
+ static enum ggml_status ggml_backend_sched_compute_splits(ggml_backend_sched_t sched) {
+     GGML_ASSERT(sched);
+     struct ggml_backend_sched_split * splits = sched->splits;
+@@ -2317,15 +2337,29 @@
+         // after the copies above, which may read host memory reused by the copies of the next split
+         // before the weights, whose copy callback may queue large uploads
+         ggml_backend_sched_prefetch_inputs(sched, split_id);
++        n1x_dispatch dispatch{&split->graph};
+         for (int input_id = 0; input_id < split->n_inputs; input_id++) {
+             struct ggml_tensor * input = split->inputs[input_id];
+             if (ggml_backend_sched_is_host_weight(input) && sched->hv_tensor_requires_copy[hash_id(input)]) {
++                // Earlier weights can still depend on copies later in this loop.
++                struct scope {
++                    n1x_dispatch * previous = n1x_active;
++                    ~scope() { n1x_active = previous; }
++                } guard;
++                n1x_active = !sched->callback_eval && input_id + 1 == split->n_inputs ? &dispatch : nullptr;
+                 ggml_backend_sched_copy_input(sched, split, input);
++                if (dispatch.status != GGML_STATUS_SUCCESS) return dispatch.status;
+             }
+         }
+
+         if (!sched->callback_eval) {
+-            enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, &split->graph);
++            auto * graph = &split->graph;
++            ggml_cgraph rest;
++            if (dispatch.submitted) {
++                rest = ggml_graph_view(graph, dispatch.submitted, graph->n_nodes);
++                graph = &rest;
++            }
++            enum ggml_status ec = ggml_backend_graph_compute_async(split_backend, graph);
+             if (ec != GGML_STATUS_SUCCESS) {
+                 return ec;
+             }
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -1037,6 +1037,27 @@
+         }
+     }
+
++    // Match the device-only lookup, gate, up, activation and down in order.
++    // The down bank can appear as a view before its first actual consumer.
++    static int gate_prefix(ggml_cgraph * graph, const ggml_tensor * lookup, const group & g) {
++        const int n = ggml_graph_n_nodes(graph);
++        if (!n || ggml_graph_node(graph, 0) != lookup || g.banks.size() != 3) return 0;
++
++        size_t bank = 0;
++        bool activated = false;
++        for (int i = 1; i < n; ++i) {
++            const auto * node = ggml_graph_node(graph, i);
++            if (node->op == GGML_OP_VIEW || node->op == GGML_OP_RESHAPE) continue;
++            if (node->op == GGML_OP_GLU && bank == 2 && !activated) {
++                activated = true;
++                continue;
++            }
++            if (node->op != GGML_OP_MUL_MAT_ID || node->src[0]->view_src != g.banks[bank]) return 0;
++            if (++bank == g.banks.size()) return activated ? i : 0;
++        }
++        return 0;
++    }
++
+     bool copy(ggml_backend_t backend, const ggml_tensor * src, ggml_tensor * dst, ggml_cgraph * graph) {
+         const auto it = layer_of.find(src);
+         if (it == layer_of.end()) {
+@@ -1122,6 +1143,21 @@
+             for (int32_t e : g.lru.uniq) routes += " " + std::to_string(e);
+             log_routes(il, sel->src[0]->ne[1], fills.size() + cpu.size(), routes);
+         }
++        static const bool early_gate = [] {
++            const char * value = std::getenv("DS4_N1X_EARLY_GATE");
++            return value && !std::strcmp(value, "1");
++        }();
++        auto & upload = devices[g.id].upload;
++        const int prefix = early_gate && !has_cpu && rows <= forecast_rows && !fills.empty() &&
++            source_model.arch == LLM_ARCH_DEEPSEEK41 && devices.size() == 1 && upload && upload->predicting() ?
++            gate_prefix(graph, lookup, g) : 0;
++
++        if (prefix) {
++            // The first graph operation consumes the slot map. It stays
++            // stable until the next lookup synchronizes this backend.
++            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++            upload->arm_gate(g.banks.back(), graph, prefix);
++        }
+         const size_t bytes = upload_fills(backend, l, g);
+         if (devices[g.id].upload) devices[g.id].upload->retire();
+         if (predicted) predict(il + 1, guesses, rows);
+@@ -1132,8 +1168,9 @@
+         st.cpu    += cpu.size();
+         st.bytes  += bytes;
+
+-        // the next copy synchronizes the backend before it changes the slot map again
+-        ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        if (!prefix) {
++            ggml_backend_tensor_set_async(backend, dst, l.slot_map->data, 0, ggml_nbytes(l.slot_map));
++        }
+
+         return true;
+     }

@@ -212,6 +212,13 @@ int main(int argc, char **argv) {
     // Reserve the extra tile only for the qualified adaptive profile.
     const bool checkpoint = auto_banks && tiles == 4 && (!join || *join == '1');
     _putenv_s("DS4_N1X_CHECKPOINT_SWEEP", checkpoint ? "1" : "0");
+    const char * gate = std::getenv("DS4_N1X_EARLY_GATE");
+    if (gate && std::strcmp(gate, "0") && std::strcmp(gate, "1")) {
+        fprintf(stderr, "DS4_N1X_EARLY_GATE accepts 0 or 1\n");
+        return 2;
+    }
+    const bool early_gate = auto_banks && ahead && (!gate || *gate == '1');
+    _putenv_s("DS4_N1X_EARLY_GATE", early_gate ? "1" : "0");
     const int logical = pair ? (tiles + checkpoint) * ubatch : (cuda ? ubatch_limit : batch_rows);
     std::vector<std::string> options = {
         argv[0], "-m", argv[1], "--host", "127.0.0.1", "--port", argv[4],

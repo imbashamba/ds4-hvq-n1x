@@ -9,6 +9,10 @@
 #include <cstdlib>
 #include <cstring>
 
+extern "C" {
+GGML_API bool ggml_n1x_launch(ggml_backend_t, ggml_cgraph *, int);
+}
+
 // Three pinned slots allow two disk reads alongside an outstanding CUDA copy.
 class ds41_expert_upload {
     static constexpr size_t chunk = 16ULL << 20;
@@ -38,8 +42,22 @@ class ds41_expert_upload {
     uint8_t *base = nullptr;
     int oldest = 0, next = 0, queued = 0, depth = 2;
 
+    ggml_tensor *down = nullptr;
+    ggml_cgraph *graph = nullptr;
+    int prefix = 0;
+    bool reported_gate = false;
+
     void submit_oldest(ggml_backend_t backend) {
         auto &s = ring[oldest];
+        // At the first confirmed down read, every gate/up copy is already
+        // on this stream. Run them while the host waits for the SSD.
+        if (s.dst == down) {
+            down = nullptr;
+            if (ggml_n1x_launch(backend, graph, prefix) && !reported_gate) {
+                std::fprintf(stderr, "ds41: launched gate/up before down read completion\n");
+                reported_gate = true;
+            }
+        }
         const void *data = s.staged && s.read.finish() ? s.staged : s.src;
         ggml_backend_tensor_set_async(backend, s.dst, data, s.offset, s.bytes);
         ggml_backend_event_record(s.copied.get(), backend);
@@ -88,6 +106,12 @@ public:
 
     bool predicting() const { return base && enabled; }
 
+    void arm_gate(ggml_tensor *bank, ggml_cgraph *split, int nodes) {
+        down = bank;
+        graph = split;
+        prefix = nodes;
+    }
+
     void predict(const llama_model &model, const uint8_t *src, size_t bytes) {
         if (!predicting() || count == projections || bytes > chunk) return;
         const size_t space = ((bytes + alignment - 1)/alignment + 2)*alignment;
@@ -103,6 +127,9 @@ public:
     }
 
     void retire() {
+        // A prediction may have supplied every down weight directly.
+        down = nullptr;
+        graph = nullptr;
         for (size_t i = 0; i < count; ++i) {
             auto &s = early[i];
             if (s.copying) ggml_backend_event_synchronize(s.copied.get());
