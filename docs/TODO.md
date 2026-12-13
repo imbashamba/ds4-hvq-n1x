@@ -2,6 +2,10 @@
 
 ## N1X DeepSeek V4.1 Flash 1017 performance
 
+- [x] **Share prompt reads across four tiles.** [Both run orders](evidence/experiments/n1x-1017-ssd.md#four-tile-prefill) saved 13–17% wall time with matching answers and draft counts.
+- [ ] **Profile repeated expert selections during DSpark verification.** Measure actual CUDA dispatch, weight reuse and GPU time before grouping rows. [Route traces](evidence/experiments/n1x-1017-ssd.md#deepseek-1017-research-leads)
+- [ ] **Evaluate the smaller 1017 draft as a replacement.** Verify tensor layout and routing before comparing acceptance, memory and total decode time.
+
 Use the six-shard Unsloth UD-IQ2_XXS GGUF with the Q8_0 DSpark sidecar. The reference for these experiments is [antirez/ds4 at 68112aaa](https://github.com/antirez/ds4/tree/68112aaa8e8edefd8657d7f7a648c8f98666ed12). Record each decision in the [N1X measurements](evidence/experiments/n1x-1017-ssd.md).
 
 - [x] **Prune low-confidence DSpark proposals.** The N1X DeepSeek server defaults to 0.55 after the [cutoff sweep](evidence/experiments/n1x-1017-ssd.md#dspark-confidence). Continue comparing with zero on independent sessions and sampled tool calls. [Reference](https://github.com/antirez/ds4/commit/a51e6ec)
@@ -13,5 +17,3 @@ Use the six-shard Unsloth UD-IQ2_XXS GGUF with the Q8_0 DSpark sidecar. The refe
 - [x] **Prune unused decoder rows during prefill.** [Enabled with the 1017 DSpark profile](evidence/experiments/n1x-1017-ssd.md#decoder-row-pruning). Keep at least 1,024 rows in partial FFNs. Verified the raw window, compressed state, live DSpark features and [checkpoint restores](../native/windows/test_decoder_rows.py). [Reference correction](https://github.com/antirez/ds4/commit/ae40c5c)
 - [x] **Predict next-layer expert reads.** Stage one cold expert from the top two ranks on the default DSpark profile. [Four paired trials](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads) cut mean decode time 4.3–6.0% with 1.1–1.3% more process reads. [Reference](https://github.com/antirez/ds4/commit/a646358)
 - [x] **Evaluate index query reuse.** Retain 32-key tensor-core tiles. The eight-key vector mappings lost at 21K keys. A wider tensor-core alternative [lost both quiet pairs](evidence/experiments/n1x-1017-ssd.md#index-query-reuse). [Reference](https://github.com/antirez/ds4/commit/d61aa0c)
-
-Possible follow-ups from the [1017 route traces](evidence/experiments/n1x-1017-ssd.md#deepseek-1017-research-leads) are a four-tile prompt sweep and sharing quantized weight loads across DSpark verification rows. Measure workspace, checkpoint behavior and real GPU time first.

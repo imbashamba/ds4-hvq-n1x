@@ -1,5 +1,6 @@
 """Check aligned prefill and two checkpoint restores on a fresh N1X ds41f server."""
 
+import argparse
 import json
 import random
 from urllib.request import Request, urlopen
@@ -13,9 +14,17 @@ def cases():
     yield "branch", ids[:8500] + ids[9100:9217], 8192, "wiseresulting"
 
 
-def check():
+def wide_cases():
+    # Extend from the four-token checkpoint through a full 8192-row sweep.
+    ids = random.Random(41).choices(range(500, 50000), k=18000)
+    yield "aligned", ids[:4096], 0, "forth 她 的"
+    yield "append", ids[:14336], 4092, ")\n\n## 相关软件"
+    yield "branch", ids[:12500] + ids[15100:15217], 12288, " 她 我 "
+
+
+def check(workload):
     url = "http://127.0.0.1:8081/v1/completions"
-    for name, tokens, cached, text in cases():
+    for name, tokens, cached, text in workload:
         body = dict(model="DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS", prompt=tokens,
                     max_tokens=5, temperature=0, seed=42, ignore_eos=True,
                     id_slot=0, cache_prompt=True)
@@ -31,4 +40,6 @@ def check():
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--four-tiles", action="store_true")
+    check(wide_cases() if parser.parse_args().four_tiles else cases())

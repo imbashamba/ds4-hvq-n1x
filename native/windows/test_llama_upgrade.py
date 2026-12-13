@@ -19,6 +19,7 @@ INDEX_PATCH = WINDOWS / "ds41-index-skip.patch"
 SWEEP_PATCH = WINDOWS / "ds41-sweep.patch"
 DECODER_PATCH = WINDOWS / "ds41-decoder-rows.patch"
 PREDICT_PATCH = WINDOWS / "ds41-predict.patch"
+FOUR_PATCH = WINDOWS / "ds41-four-tiles.patch"
 HEADERS = ("ds41_cache_policy.hpp", "ds41_expert_read.hpp", "ds41_expert_upload.hpp")
 
 
@@ -56,29 +57,19 @@ def check_upgrade(source, test, crlf):
 
     update()
     latest = snapshot(test)
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    update()
-    assert snapshot(test) == latest
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    git(test, "apply", "--reverse", DECODER_PATCH)
-    update()
-    assert snapshot(test) == latest
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    git(test, "apply", "--reverse", DECODER_PATCH)
-    git(test, "apply", "--reverse", SWEEP_PATCH)
-    update()
-    assert snapshot(test) == latest
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    git(test, "apply", "--reverse", DECODER_PATCH)
-    git(test, "apply", "--reverse", SWEEP_PATCH)
-    git(test, "apply", "--reverse", INDEX_PATCH)
-    update()
-    assert snapshot(test) == latest
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    git(test, "apply", "--reverse", DECODER_PATCH)
-    git(test, "apply", "--reverse", SWEEP_PATCH)
-    git(test, "apply", "--reverse", INDEX_PATCH)
-    git(test, "apply", "--reverse", ROUTES_PATCH)
+    # Check each recent upgrade independently, including the two-tile build.
+    recent = (FOUR_PATCH, PREDICT_PATCH, DECODER_PATCH, SWEEP_PATCH, INDEX_PATCH, ROUTES_PATCH)
+
+    def rewind(patches):
+        for patch in patches:
+            git(test, "apply", "--reverse", patch)
+
+    for count in range(1, len(recent)):
+        rewind(recent[:count])
+        update()
+        assert snapshot(test) == latest
+
+    rewind(recent)
     git(test, "apply", "--reverse", "--check", LOOP_DEPTH_PATCH)
     git(test, "apply", "--reverse", "--check", LOOP_CACHE_PATCH)
     git(test, "apply", "--reverse", "--check", POLICY_PATCH)
@@ -89,32 +80,13 @@ def check_upgrade(source, test, crlf):
     git(test, "apply", "--reverse", PRUNE_PATCH)
     update()
     assert snapshot(test) == latest
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    git(test, "apply", "--reverse", DECODER_PATCH)
-    git(test, "apply", "--reverse", SWEEP_PATCH)
-    git(test, "apply", "--reverse", INDEX_PATCH)
-    git(test, "apply", "--reverse", ROUTES_PATCH)
-    git(test, "apply", "--reverse", PRUNE_PATCH)
-    git(test, "apply", "--reverse", QWEN_KV_PATCH)
-    git(test, "apply", "--reverse", PREFILL_PATCH)
-    git(test, "apply", "--reverse", LOOP_DEPTH_PATCH)
-    git(test, "apply", "--reverse", LOOP_CACHE_PATCH)
+    rewind((*recent, PRUNE_PATCH, QWEN_KV_PATCH, PREFILL_PATCH, LOOP_DEPTH_PATCH, LOOP_CACHE_PATCH))
     update()
     assert snapshot(test) == latest
 
     # Recreate the five-patch checkout produced before header receipts.
-    git(test, "apply", "--reverse", PREDICT_PATCH)
-    git(test, "apply", "--reverse", DECODER_PATCH)
-    git(test, "apply", "--reverse", SWEEP_PATCH)
-    git(test, "apply", "--reverse", INDEX_PATCH)
-    git(test, "apply", "--reverse", ROUTES_PATCH)
-    git(test, "apply", "--reverse", PRUNE_PATCH)
-    git(test, "apply", "--reverse", QWEN_KV_PATCH)
-    git(test, "apply", "--reverse", PREFILL_PATCH)
-    git(test, "apply", "--reverse", LOOP_DEPTH_PATCH)
-    git(test, "apply", "--reverse", LOOP_CACHE_PATCH)
-    git(test, "apply", "--reverse", LOOP_PATCH)
-    git(test, "apply", "--reverse", POLICY_PATCH)
+    rewind((*recent, PRUNE_PATCH, QWEN_KV_PATCH, PREFILL_PATCH, LOOP_DEPTH_PATCH, LOOP_CACHE_PATCH,
+            LOOP_PATCH, POLICY_PATCH))
     (test / "src" / HEADERS[0]).unlink()
     receipt = test / ".git/ds4-n1x-headers"
     receipt.unlink()

@@ -173,9 +173,17 @@ int main(int argc, char **argv) {
         fprintf(stderr, "DS4_N1X_PREDICT_EXPERTS accepts 0 or 1\n");
         return 2;
     }
-    const bool ahead = dspark1017 && slots == 3 && context == 250000 && (!predict || *predict == '1');
+    const bool tuned = dspark1017 && slots == 3 && context == 250000;
+    const bool ahead = tuned && (!predict || *predict == '1');
     _putenv_s("DS4_N1X_PREDICT_EXPERTS", ahead ? "1" : "0");
-    const int logical = pair ? 2 * ubatch : (cuda ? ubatch_limit : batch_rows);
+    const char * width = std::getenv("DS4_N1X_SWEEP_TILES");
+    if (width && std::strcmp(width, "2") && std::strcmp(width, "4")) {
+        fprintf(stderr, "DS4_N1X_SWEEP_TILES accepts 2 or 4\n");
+        return 2;
+    }
+    // Only widen the scheduling budget. Keep attention and FFN tiles at 2048.
+    const int tiles = tuned && (!width || *width == '4') ? 4 : 2;
+    const int logical = pair ? tiles * ubatch : (cuda ? ubatch_limit : batch_rows);
     std::vector<std::string> options = {
         argv[0], "-m", argv[1], "--host", "127.0.0.1", "--port", argv[4],
         "--alias", "DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS",
