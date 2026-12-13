@@ -170,6 +170,12 @@ The log reports `adaptive expert cache` when active. Set
 `$env:DS4_N1X_ADAPTIVE_CACHE = '0'` to restore prior automatic sizing.
 An explicit `LLAMA_ARG_MOE_CACHE_MIB` stays fixed.
 
+For the 1017 UD-IQ2_XXS layout, the adaptive cache gives more slots to
+expert groups where a miss costs more reads. This [reduced decode time
+by 2.2–2.7%](docs/evidence/experiments/n1x-1017-ssd.md#expert-bank-allocation)
+on two long conversations. Set `$env:DS4_N1X_BANK_BALANCE = '0'` before
+startup to restore proportional allocation while keeping automatic resizing.
+
 For long prompts on N1X, the following opt-in configuration
 shares more expert reads across prompt rows. The wider batch uses more
 scratch and can change generated text.

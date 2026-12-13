@@ -1,0 +1,77 @@
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -380,6 +380,8 @@
+         int32_t n_slots = 0;
+         moe_cache_lru lru;
+         int32_t capacity[3] = {};
++        int32_t admission = 0;
++        int32_t shift = 0;
+     };
+
+     struct layer {
+@@ -616,6 +618,20 @@
+                 if (!resize_banks) alloc_banks = nullptr;
+             }
+         }
++        // Never apply a subset of the shifts. Each donor pays for other banks.
++        const char * balance = std::getenv("DS4_N1X_BANK_BALANCE");
++        bool balanced = alloc_banks && (!balance || !std::strcmp(balance, "1"));
++        if (balanced) {
++            for (size_t i = 0; i < groups.size(); ++i) {
++                auto & g = groups[i];
++                g.shift = n1x_bank_shift(i, g.layers.size(), alloc_size(g, 0));
++                if (!g.shift) {
++                    balanced = false;
++                    break;
++                }
++            }
++        }
++
+         std::vector<size_t> n_tensors(devices.size(), 0);
+         size_t n_tensors_host = 0;
+         for (group & g : groups) {
+@@ -637,9 +653,17 @@
+                     auto & count = g.capacity[level];
+                     while (count < max_slots && alloc_size(g, count + 1) <= limit) ++count;
+                 }
++                // Keep the same narrow/bypass decision even when layer zero grows.
++                g.admission = g.capacity[0];
++                if (balanced) {
++                    for (auto & count : g.capacity) {
++                        count += g.shift;
++                        GGML_ASSERT(count >= std::min(g.admission, n_expert) && count <= max_slots);
++                    }
++                }
+                 g.n_slots = g.capacity[2];
+             } else {
+-                g.capacity[0] = g.n_slots;
++                g.admission = g.n_slots;
+             }
+             g.lru.init(model.layers.size(), n_expert, g.n_slots);
+             n_tensors[g.id] += g.ref.size()*(1 + g.layers.size());
+@@ -735,6 +759,7 @@
+                 d.buf.reset(alloc_banks(d.buft, d.ctx.get(), sizes.data(), sizes.size()));
+                 if (d.buf) {
+                     d.buf_size = ggml_backend_buffer_get_size(d.buf.get());
++                    if (balanced) fprintf(stderr, "ds41: balanced banks active\n");
+                     fprintf(stderr, "ds41: adaptive expert cache 55296 MiB, mapped %zu MiB\n", d.buf_size >> 20);
+                     continue;
+                 }
+@@ -743,7 +768,7 @@
+                 fprintf(stderr, "ds41: VMM unavailable, using fixed 48640 MiB expert cache\n");
+                 alloc_banks = nullptr;
+                 for (auto & g : groups) {
+-                    g.n_slots = g.capacity[0];
++                    g.n_slots = g.admission;
+                     g.lru.init(model.layers.size(), g.ref[0]->ne[2], g.n_slots);
+                     for (auto * bank : g.banks) bank->ne[2] = g.n_slots + 1;
+                 }
+@@ -896,7 +921,7 @@
+         const layer & l = layers[il];
+
+         // large batches use most experts of a layer, so they gain little from the cache and would evict the experts used in generation
+-        if (n_tokens == 0 || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].capacity[0]) {
++        if (n_tokens == 0 || n_tokens > max_batch || std::min(n_tokens*n_expert_used, l.slot_map->ne[1]) > groups[l.ig].admission) {
+             return nullptr;
+         }
+         GGML_ASSERT(!cpu_part || l.slot_map_cpu != nullptr);

@@ -10,6 +10,15 @@ A wide layer touches many experts. Fund two staging groups when possible, proces
 
 ## Validated and rejected techniques
 
+For the seven N1X 1017 UD-IQ2_XXS banks, split a fixed budget by measured
+miss savings. Match all group sizes and expert strides before applying any
+shift. Retain the old slot threshold for batch admission so a larger bank
+cannot change the execution path. [Two live workloads](../../evidence/experiments/n1x-1017-ssd.md#expert-bank-allocation)
+saved 4.68–5.11 GB of reads and 2.2–2.7% of decode time with identical
+answers and cache reuse. [Policy and tests](../../../native/windows/pressure.rs) ·
+[Integration](../../../native/windows/ds41-bank-balance.patch) ·
+Compare with `bench-dspark.ps1 -Compare ExpertBanks`.
+
 On a single RTX Spark N1X with the default three-slot 1017 DSpark profile, [54 GiB of expert slots](../../evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache) cut mean decode time 6.2–8.8% versus about 47.5 GiB. Preserve bank addresses for graph replay. Synchronize at batch boundaries, unmap trailing slots and retire their LRU entries before resuming. Refill new slots as misses. Use dedicated memory for pressure decisions because the Windows CUDA budget missed releases. Identical answers, reuse and draft counts survived a live shrink and recovery. [Backing](../../../native/windows/ds41-adaptive-cache.patch) · [Threshold tests](../../../native/windows/pressure.rs) · Compare with `bench-dspark.ps1 -Compare ExpertCache`.
 
 In [two N1X DeepSeek 1017 traces](../../evidence/experiments/n1x-1017-ssd.md#deepseek-1017-research-leads), four-row verification repeated 29–32% of expert selections. The slot cache already avoids duplicate reads within a layer. [Interleaving CUDA blocks](../../evidence/experiments/n1x-1017-ssd.md#verification-block-order) failed the second workload. Keep the existing launch order.

@@ -4,6 +4,26 @@ const HIGH_MIB: i64 = 8192;
 const MAX_LEVEL: i32 = 2;
 const STABLE_POLLS: u32 = 5;
 
+// (layers, bytes per expert triplet, slot change). Fitted on Guide and Rust.
+// Apply as a set only to the seven 1017 UD-IQ2_XXS banks.
+const BANKS: [(usize, usize, i32); 7] = [
+    (1, 8_478_720, 100),
+    (6, 8_017_920, 30),
+    (3, 7_649_280, 60),
+    (10, 9_861_120, 100),
+    (5, 10_598_400, -50),
+    (10, 12_072_960, -242),
+    (5, 11_335_680, 80),
+];
+
+#[no_mangle]
+extern "C" fn n1x_bank_shift(index: usize, layers: usize, bytes: usize) -> i32 {
+    match BANKS.get(index) {
+        Some(&(count, stride, delta)) if count == layers && stride == bytes => delta,
+        _ => 0,
+    }
+}
+
 #[no_mangle]
 unsafe extern "C" fn n1x_cache_step(level: i32, free_mib: i64, stable: *mut u32) -> i32 {
     // A null counter rechecks a pending transition after waiting for decode.
@@ -89,6 +109,46 @@ mod nvml {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reject_other_bank_shapes() {
+        for (i, &(layers, bytes, delta)) in BANKS.iter().enumerate() {
+            assert_eq!(n1x_bank_shift(i, layers, bytes), delta);
+            assert_eq!(n1x_bank_shift(i, layers + 1, bytes), 0);
+            assert_eq!(n1x_bank_shift(i, layers, bytes + 1), 0);
+        }
+        assert_eq!(n1x_bank_shift(BANKS.len(), 1, 8_478_720), 0);
+    }
+
+    #[test]
+    fn shifted_banks_fit_all_levels() {
+        // One spare after the last slot. Each projection rounds independently.
+        const MIB: usize = 1 << 20;
+        const PAGE: usize = 2 * MIB;
+        let total: usize = BANKS
+            .iter()
+            .map(|(layers, stride, _)| layers * stride)
+            .sum();
+        let mut previous = [0; BANKS.len()];
+        for budget in [48640, 51968, 55296] {
+            let mut before = 0;
+            let mut after = 0;
+            for (i, &(layers, stride, delta)) in BANKS.iter().enumerate() {
+                let slots = budget * MIB * layers / total - 1;
+                let shifted = (slots as i32 + delta) as usize;
+                assert!(shifted >= slots.min(384) && shifted <= layers * 384);
+                let gate = [50, 50, 50, 66, 66, 82, 82][i] * 46080;
+                for size in [gate, gate, stride - 2 * gate] {
+                    let pages = |n: usize| ((n + 1) * size).div_ceil(PAGE);
+                    before += pages(slots);
+                    after += pages(shifted);
+                    assert!(pages(shifted) > pages(previous[i]));
+                }
+                previous[i] = shifted;
+            }
+            assert!(after <= before && after * PAGE <= budget * MIB);
+        }
+    }
 
     #[test]
     fn pressure_releases_one_step() {

@@ -185,6 +185,12 @@ int main(int argc, char **argv) {
         fprintf(stderr, "DS4_N1X_ADAPTIVE_CACHE accepts 0 or 1\n");
         return 2;
     }
+    if (const char *balance = std::getenv("DS4_N1X_BANK_BALANCE")) {
+        if (std::strcmp(balance, "0") && std::strcmp(balance, "1")) {
+            fprintf(stderr, "DS4_N1X_BANK_BALANCE accepts 0 or 1\n");
+            return 2;
+        }
+    }
     // Explicit cache budgets stay fixed, including benchmark controls.
     const bool auto_banks = tuned && (!adaptive || *adaptive == '1') &&
         !std::getenv("LLAMA_ARG_MOE_CACHE_MIB") && !std::getenv("CUDA_VISIBLE_DEVICES");

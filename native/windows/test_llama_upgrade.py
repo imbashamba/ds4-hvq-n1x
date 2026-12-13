@@ -22,6 +22,7 @@ PREDICT_PATCH = WINDOWS / "ds41-predict.patch"
 FOUR_PATCH = WINDOWS / "ds41-four-tiles.patch"
 ADAPTIVE_PATCH = WINDOWS / "ds41-adaptive-cache.patch"
 INSPECT_PATCH = WINDOWS / "ds41-inspect-prompt.patch"
+BANK_PATCH = WINDOWS / "ds41-bank-balance.patch"
 HEADERS = ("ds41_cache_policy.hpp", "ds41_expert_read.hpp", "ds41_expert_upload.hpp")
 
 
@@ -60,7 +61,7 @@ def check_upgrade(source, test, crlf):
     update()
     latest = snapshot(test)
     # Check each recent upgrade independently, including the two-tile build.
-    recent = (INSPECT_PATCH, ADAPTIVE_PATCH, FOUR_PATCH, PREDICT_PATCH, DECODER_PATCH,
+    recent = (BANK_PATCH, INSPECT_PATCH, ADAPTIVE_PATCH, FOUR_PATCH, PREDICT_PATCH, DECODER_PATCH,
               SWEEP_PATCH, INDEX_PATCH, ROUTES_PATCH)
 
     def rewind(patches):
