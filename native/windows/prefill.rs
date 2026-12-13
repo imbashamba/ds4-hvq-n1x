@@ -83,9 +83,39 @@ pub extern "C" fn n1x_checkpoint_offset(remaining: i32, batch: i32, ubatch: i32)
     }
 }
 
+// Admit one complete prefix sweep followed by the original rollback tile.
+// Keep the same minimum tail and mask budget as a normal layer sweep.
+#[no_mangle]
+pub extern "C" fn n1x_join_rows(pos: i32, remaining: i32, cap: i32) -> i32 {
+    const TILE: i32 = 2048;
+    const MAX_END: i32 = 12 * TILE;
+    const MIN_TAIL: i32 = 128;
+    if pos < 0 || remaining < 2 * TILE || pos.saturating_add(remaining) > MAX_END {
+        return 0;
+    }
+    let prefix = remaining - TILE;
+    if prefix > cap || (1..MIN_TAIL).contains(&(prefix % TILE)) {
+        return 0;
+    }
+    prefix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn join_preserves_rollback_tile() {
+        assert_eq!(n1x_join_rows(1, 9112, 8192), 7064);
+        assert_eq!(n1x_join_rows(16385, 4250, 4096), 2202);
+        assert_eq!(n1x_join_rows(16385, 4250, 2048), 0);
+        assert_eq!(n1x_join_rows(1, 4095, 8192), 0);
+        assert_eq!(n1x_join_rows(1, 4096, 8192), 2048);
+        assert_eq!(n1x_join_rows(1, 4223, 8192), 0);
+        assert_eq!(n1x_join_rows(1, 4224, 8192), 2176);
+        assert_eq!(n1x_join_rows(1, 10241, 8192), 0);
+        assert_eq!(n1x_join_rows(20481, 4096, 4096), 0);
+    }
 
     #[test]
     fn rollback_keeps_sweep_count() {

@@ -22,6 +22,15 @@ def wide_cases():
     yield "branch", ids[:12500] + ids[15100:15217], 12288, " 她 我 "
 
 
+def checkpoint_cases():
+    # Diverge on each side of the staged checkpoint at 8049.
+    ids = random.Random(41).choices(range(500, 50000), k=15000)
+    yield "seed", ids[:4096], 0, "forth 她 的"
+    yield "extend", ids[:10097], 4092, " 她 她 "
+    yield "after", ids[:8160] + ids[12000:12117], 8049, " 她 的 "
+    yield "before", ids[:7977] + ids[12500:12617], 4092, "\ufffd.\n \n 使用"
+
+
 def check(workload):
     url = "http://127.0.0.1:8081/v1/completions"
     for name, tokens, cached, text in workload:
@@ -41,5 +50,8 @@ def check(workload):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--four-tiles", action="store_true")
-    check(wide_cases() if parser.parse_args().four_tiles else cases())
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--four-tiles", dest="cases", action="store_const", const=wide_cases)
+    group.add_argument("--checkpoint", dest="cases", action="store_const", const=checkpoint_cases)
+    parser.set_defaults(cases=cases)
+    check(parser.parse_args().cases())

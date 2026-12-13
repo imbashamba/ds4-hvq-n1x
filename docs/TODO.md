@@ -6,7 +6,7 @@
 
 Baseline `a19a758b` on Windows ARM64, CUDA 13.5, RTX Spark N1X (SM 12.1).
 Use the six original UD-IQ2_XXS shards, Q8_0 DSpark, three 250K slots,
-up to three proposals at 0.55, four 2,048-row tiles and the
+up to three proposals at 0.55, four 2,048-row tiles plus a checkpoint tile and the
 [adaptive cache](evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache).
 Keep FP32 routers and sensitive reductions. Separate one active chat from
 concurrency tests. Compare fresh servers in both orders on independent
@@ -25,16 +25,17 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    after wide reads were 4.37 and 5.29 GB. Tested all three levels in replay
    and the upper transition live. Fixed budgets and narrow batch admission
    stay unchanged. [MoE-CORE](https://arxiv.org/abs/2610.01950)
-2. [ ] **Share reads across rollback checkpoints.** In layers 0–19 alone,
+2. [x] **Share reads across rollback checkpoints.** [Both orders](evidence/experiments/n1x-1017-ssd.md#checkpoint-sweep)
+   saved 49–62 GB and cut mean session time by 7.5–11.6%. Enabled on the
+   default adaptive profile. In layers 0–19 alone,
    54 GiB replay found 28.00 of 28.73 GB (Guide) and 30.92 of 32.38 GB
    (Rust) of cold weights in the final 2,044 rows also in the prior sweep.
    After #1 the [updated overlap](evidence/experiments/n1x-1017-ssd.md#checkpoint-read-overlap)
    is 25.54 GB on Guide, 28.44 GB on Rust and 27.35 GB on Operations.
-   Save each layer before advancing the trailing tile. Preserve tile math,
-   pruning, target and draft state, rollback and the last four tokens.
-   Test edits on either side of the saved position. On the 20,635-token
+   Checkpoint hashes, answers and edits on either side matched. The largest
+   paired peak increase was 513 MiB. On the 20,635-token
    review, 2,048 + 154 + 2,044 rows start at 16,385, one past the four-tile
-   cutoff. Price workspace before extending it. [Layered prefill](https://arxiv.org/abs/2510.08055)
+   cutoff. [Layered prefill](https://arxiv.org/abs/2510.08055)
 3. [ ] **Overlap confirmed down transfers with gate/up compute.** Time exposed
    waits again at 54 GiB. [Earlier fills](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads)
    took 61–62% of decode before cache growth. Queue gate/up as soon as ready,

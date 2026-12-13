@@ -204,7 +204,15 @@ int main(int argc, char **argv) {
     }
     // Only widen the scheduling budget. Keep attention and FFN tiles at 2048.
     const int tiles = tuned && (!width || *width == '4') ? 4 : 2;
-    const int logical = pair ? tiles * ubatch : (cuda ? ubatch_limit : batch_rows);
+    const char * join = std::getenv("DS4_N1X_CHECKPOINT_SWEEP");
+    if (join && std::strcmp(join, "0") && std::strcmp(join, "1")) {
+        fprintf(stderr, "DS4_N1X_CHECKPOINT_SWEEP accepts 0 or 1\n");
+        return 2;
+    }
+    // Reserve the extra tile only for the qualified adaptive profile.
+    const bool checkpoint = auto_banks && tiles == 4 && (!join || *join == '1');
+    _putenv_s("DS4_N1X_CHECKPOINT_SWEEP", checkpoint ? "1" : "0");
+    const int logical = pair ? (tiles + checkpoint) * ubatch : (cuda ? ubatch_limit : batch_rows);
     std::vector<std::string> options = {
         argv[0], "-m", argv[1], "--host", "127.0.0.1", "--port", argv[4],
         "--alias", "DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS",

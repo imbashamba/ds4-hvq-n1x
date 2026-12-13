@@ -143,9 +143,12 @@ contexts reduce this limit to fit the prefill workspace.
 
 With DSpark and the default three 250,000-token slots, a single active
 prompt can [share expert reads across up to four microbatches](docs/evidence/experiments/n1x-1017-ssd.md#four-tile-prefill).
-The 1017 Q8_0 sidecar allows an 8,192-row logical batch. Both models still
-compute at most 2,048 rows at a time. Sweeps starting beyond 16,384 cached
-tokens use at most two tiles. Set `$env:DS4_N1X_SWEEP_TILES = '2'` before
+Regular sweeps use up to 8,192 rows, or two tiles beyond 16,384 cached
+tokens. With the adaptive cache and 1017 Q8_0 sidecar, the server reserves
+one more tile to [share reads across a checkpoint](docs/evidence/experiments/n1x-1017-ssd.md#checkpoint-sweep)
+for prompts up to 24,576 tokens. Both models still compute at most 2,048
+rows at once. Set `$env:DS4_N1X_CHECKPOINT_SWEEP = '0'` to keep separate
+checkpoint passes. Set `$env:DS4_N1X_SWEEP_TILES = '2'` before
 startup to use pairs throughout. Set `$env:DS4_N1X_LAYER_SWEEP = '0'` to disable
 sharing or `'1'` to request it at other slot counts with the same 2,048-row cap.
 Route tracing and live prompt slicing disable pairing. No GGUF conversion is needed.

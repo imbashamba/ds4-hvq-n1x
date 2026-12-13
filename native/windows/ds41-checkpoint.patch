@@ -1,0 +1,437 @@
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -6,6 +6,8 @@
+ #include "llama-impl.h"
+ #include "llama-batch.h"
+ #include "llama-io.h"
++#include "ds41_cache_policy.hpp"
++#include <unordered_set>
+ #include "llama-memory.h"
+ #include "llama-mmap.h"
+ #include "llama-model.h"
+@@ -1817,10 +1819,100 @@
+     return res;
+ }
+
++static constexpr uint32_t io_magic = 0xaf143cd8;
++
++static void write_seq_header(llama_io_write_i & io, llama_seq_id seq_id) {
++    io.write(&io_magic, sizeof(io_magic));
++    io.write(&seq_id, sizeof(seq_id));
++}
++
++thread_local n1x_checkpoint * n1x_pending = nullptr;
++
++extern "C" LLAMA_API int32_t llama_n1x_sweep(llama_context * ctx, llama_batch_ext * batch, n1x_checkpoint * snap) {
++    // KV planning and graph construction run synchronously on this thread.
++    struct scope {
++        ~scope() { n1x_pending = nullptr; }
++    } guard;
++    n1x_pending = snap;
++    const int rc = llama_process(ctx, LLAMA_PROCESS_TYPE_DECODE, batch);
++    return !rc && snap->bytes.empty() ? -2 : rc;
++}
++
++// Serialize the ordinary partial checkpoint at the split. Its metadata
++// already describes the prefix, but the device writes have not run yet.
++struct n1x_staged_state : llama_io_write_i {
++    struct slice {
++        ggml_tensor * src;
++        size_t offset, size, dest;
++        ggml_tensor * copy = nullptr;
++    };
++    std::vector<slice> slices;
++
++    size_t n_bytes() override { return n1x_pending->bytes.size(); }
++    void write(const void * src, size_t size) override {
++        const auto * p = static_cast<const uint8_t *>(src);
++        if (size) n1x_pending->bytes.insert(n1x_pending->bytes.end(), p, p + size);
++    }
++    void write_tensor(ggml_tensor * t, size_t offset, size_t size) override {
++        if (!size) return;
++        slices.push_back({t, offset, size, n_bytes()});
++        n1x_pending->bytes.resize(n_bytes() + size);
++    }
++
++    // Each tail layer can overwrite the rolling window and compressor.
++    // Copy their prefix bytes just before the first such write. Data
++    // unchanged by the tail can be copied at the end of the graph.
++    bool stage(ggml_context * ctx, ggml_cgraph * gf, const std::unordered_set<ggml_tensor *> & tail) {
++        auto ** nodes = ggml_graph_nodes(gf);
++        const int count = ggml_graph_n_nodes(gf);
++        std::unordered_map<ggml_tensor *, int> first;
++        for (int i = 0; i < count; ++i) {
++            auto * t = nodes[i];
++            if (!t->view_src || !tail.count(t)) continue;
++            switch (t->op) {
++                case GGML_OP_VIEW: case GGML_OP_PERMUTE: case GGML_OP_RESHAPE: case GGML_OP_TRANSPOSE:
++                    continue;
++                default: first.emplace(t->view_src, i);
++            }
++        }
++
++        std::unordered_map<int, std::vector<ggml_tensor *>> before;
++        for (auto & s : slices) {
++            const int start = ggml_graph_n_nodes(gf);
++            const auto type = s.src->type;
++            if (s.size % ggml_type_size(type) || !ggml_is_contiguous(s.src)) return false;
++            const auto n = s.size / ggml_type_size(type) * ggml_blck_size(type);
++            auto * view = ggml_view_1d(ctx, s.src, n, s.offset);
++            s.copy = ggml_dup(ctx, view);
++            ggml_set_output(s.copy);
++            ggml_build_forward_expand(gf, s.copy);
++            const auto it = first.find(view->view_src);
++            auto & group = before[it == first.end() ? count : it->second];
++            group.insert(group.end(), nodes + start, nodes + ggml_graph_n_nodes(gf));
++        }
++        std::vector<ggml_tensor *> order;
++        order.reserve(ggml_graph_n_nodes(gf));
++        for (int i = 0; i <= count; ++i) {
++            const auto it = before.find(i);
++            if (it != before.end()) order.insert(order.end(), it->second.begin(), it->second.end());
++            if (i < count) order.push_back(nodes[i]);
++        }
++        std::copy(order.begin(), order.end(), nodes);
++        fprintf(stderr, "ds41: staged %zu checkpoint slices in %zu groups (%zu bytes)\n", slices.size(), before.size(), n_bytes());
++        return !slices.empty();
++    }
++
++    void collect() {
++        for (const auto & s : slices) {
++            ggml_backend_tensor_get(s.copy, n1x_pending->bytes.data() + s.dest, 0, s.size);
++        }
++    }
++};
++
+ bool llama_context::sweep_enabled() const {
+     const char * mode = std::getenv("DS4_N1X_LAYER_SWEEP");
+     return mode && !std::strcmp(mode, "1") && model.arch == LLM_ARCH_DEEPSEEK41 &&
+-           cparams.n_ubatch == 2048 && (cparams.n_batch == 4096 || cparams.n_batch == 8192) &&
++           cparams.n_ubatch == 2048 && (cparams.n_batch == 4096 || cparams.n_batch == 8192 || cparams.n_batch == 10240) &&
+            model.hparams.dsv41_repeat_count == 0 && !cparams.training && !cparams.moe_random_routing;
+ }
+
+@@ -1890,6 +1982,8 @@
+     ggml_backend_sched_set_eval_callback(sched.get(), nullptr, nullptr);
+     const auto type = ctx_type_to_graph_type(cparams.ctx_type);
+     auto * gf = res->get_gf();
++    n1x_staged_state state;
++    const uint32_t suffix = n1x_pending ? balloc->get_n_tokens() - n1x_pending->split : 0;
+     std::vector<sweep_tile> tiles;
+     std::vector<std::pair<ggml_tensor *, ggml_backend_buffer_ptr>> staged;
+     auto * buft = ggml_backend_cpu_buffer_type();
+@@ -1905,10 +1999,19 @@
+
+         const int start = ggml_graph_n_nodes(gf);
+         auto params = graph_params(res, tile, mctx, type);
+-        params.n1x_follow = remaining;
++        // Preserve decoder-row pruning on both sides of the split.
++        if (remaining && remaining < suffix) return nullptr;
++        params.n1x_follow = remaining ? remaining - suffix : 0;
+         res->n1x_cut = 0;
+         if (!gf || model.build_graph(params) != gf) return nullptr;
+         tiles.push_back({start, ggml_graph_n_nodes(gf), res->n1x_cut});
++        if (suffix && remaining == suffix) {
++            const llama_seq_id seq = tile.seq_id_unq[0];
++            n1x_pending->pos_min = memory->seq_pos_min(seq);
++            n1x_pending->pos_max = memory->seq_pos_max(seq);
++            write_seq_header(state, seq);
++            state_seq_write_data(state, seq, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++        }
+         if (!remaining) break;
+
+         // The next KV plan changes masks and Engram history. Keep earlier
+@@ -1931,7 +2034,12 @@
+         item.first->buffer = nullptr;
+         item.first->data = nullptr;
+     }
+-    if (!order_sweep(gf, tiles)) {
++    std::unordered_set<ggml_tensor *> tail;
++    if (suffix) {
++        auto ** nodes = ggml_graph_nodes(gf);
++        tail.insert(nodes + tiles.back().cursor, nodes + tiles.back().end);
++    }
++    if (!order_sweep(gf, tiles) || (suffix && !state.stage(res->get_ctx(), gf, tail))) {
+         LLAMA_LOG_ERROR("%s: incompatible DeepSeek tile graphs\n", __func__);
+         return nullptr;
+     }
+@@ -1947,6 +2055,10 @@
+     res->set_inputs(&mctx->get_ubatch());
+     fprintf(stderr, "ds41: sharing expert reads across %s rows\n", widths.c_str());
+     status = graph_compute(gf, true);
++    if (suffix && status == GGML_STATUS_SUCCESS) {
++        synchronize();
++        state.collect();
++    }
+     return status == GGML_STATUS_SUCCESS ? res : nullptr;
+ }
+
+@@ -2510,7 +2622,7 @@
+         constexpr uint32_t min_tail = 128;
+         const uint32_t tail = n_tokens_all % cparams.n_ubatch;
+         const bool paired = n_tokens_prev == 0 && n_outputs_all == 0 && n_tokens_all > cparams.n_ubatch &&
+-            (!tail || tail >= min_tail) &&
++            (n1x_pending || !tail || tail >= min_tail) &&
+             ubatch.n_tokens == cparams.n_ubatch && sweep_enabled() && moe_cache && model.n_devices() == 1 &&
+             !has_samplers && !cparams.cb_eval && !cparams.embeddings && !cparams.embeddings_nextn &&
+             cparams.embeddings_layer_inp_dev && layer_inp_dev && ubatch.n_seqs_unq == 1 &&
+@@ -2519,6 +2631,9 @@
+                        !t.decision_group && !t.decision_order && t.seq_ids.size() == 1 &&
+                        *t.seq_ids.begin() == ubatch.seq_id_unq[0];
+             });
++        // Retry as ordinary batches before advancing KV if device features
++        // or another prerequisite turned out to be unavailable.
++        if (n1x_pending && !paired) return 1;
+         const auto * res = paired ? process_sweep(mctx.get(), status) :
+             process_ubatch(ubatch, ctx_type_to_graph_type(cparams.ctx_type), mctx.get(), status);
+         if (paired) {
+@@ -4025,13 +4140,10 @@
+     }
+ }
+
+-static constexpr uint32_t io_magic = 0xaf143cd8;
+-
+ size_t llama_context::state_seq_get_size(llama_seq_id seq_id, llama_state_seq_flags flags) {
+     llama_io_write_dummy io(flags & LLAMA_STATE_SEQ_FLAGS_ON_DEVICE);
+     try {
+-        io.write(&io_magic, sizeof(io_magic));
+-        io.write(&seq_id, sizeof(seq_id));
++        write_seq_header(io, seq_id);
+
+         return state_seq_write_data(io, seq_id, flags);
+     } catch (const std::exception & err) {
+@@ -4049,8 +4161,7 @@
+     }
+
+     try {
+-        io->write(&io_magic, sizeof(io_magic));
+-        io->write(&seq_id, sizeof(seq_id));
++        write_seq_header(*io, seq_id);
+
+         return state_seq_write_data(*io, seq_id, flags);
+     } catch (const std::exception & err) {
+--- a/src/llama-kv-cache-dsv4.cpp
++++ b/src/llama-kv-cache-dsv4.cpp
+@@ -1,4 +1,5 @@
+ #include "llama-kv-cache-dsv4.h"
++#include "ds41_cache_policy.hpp"
+
+ #include "ggml-backend.h"
+ #include "llama-impl.h"
+@@ -1547,7 +1548,10 @@
+             } else {
+                 // [TAG_RECURRENT_ROLLBACK_SPLITS]
+                 // the trailing (1 + n_rs_seq) tokens of each seq must stay in the same ubatch
+-                ubatch = balloc.split_equal(n_ubatch, raw_per_seq || comp_per_seq, n_rs_seq > 0 ? n_rs_seq + 1 : 0);
++                const auto used = balloc.get_n_used();
++                const auto width = n1x_pending && used < n1x_pending->split ?
++                    std::min<uint32_t>(n_ubatch, n1x_pending->split - used) : n_ubatch;
++                ubatch = balloc.split_equal(width, raw_per_seq || comp_per_seq, n_rs_seq > 0 ? n_rs_seq + 1 : 0);
+             }
+
+             if (ubatch.n_tokens == 0) {
+--- a/common/common.h
++++ b/common/common.h
+@@ -1129,6 +1129,7 @@
+
+     std::vector<token> tokens; // mirror of the entries, tokens[i] describes batch index i
+     llama_batch_ext_ptr batch;
++    int32_t n1x_row0 = 0; // first device feature row for a split draft injection
+
+     int32_t n_pos = 1; // positions per embedding entry, GGML_MROPE_SECTIONS for MROPE/IMROPE
+
+--- a/common/speculative.cpp
++++ b/common/speculative.cpp
+@@ -1236,7 +1236,7 @@
+                         const int32_t   row        = i_batch_beg[seq_id] + offset + i;
+                         const llama_pos p          = batch_in.tokens[row].pos[0];
+                         const llama_pos pos_arr[4] = { p, p, p, 0 };
+-                        batch_inject.add_embd_row(row, pos_arr, seq_id, false);
++                        batch_inject.add_embd_row(batch_in.n1x_row0 + row, pos_arr, seq_id, false);
+                     }
+
+                     const int32_t rc = llama_process(ctx_dft, LLAMA_PROCESS_TYPE_DECODE, batch_inject.get());
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -149,7 +149,10 @@
+
+ struct server_slot; // forward declaration
+
++extern "C" LLAMA_API int32_t llama_n1x_sweep(llama_context *, llama_batch_ext *, n1x_checkpoint *);
++
+ struct server_batch {
++    int32_t n1x_split = 0;
+     common_batch view; // the rendered sub-batch [off, off + n_tokens), see render()
+
+     struct token {
+@@ -209,6 +212,7 @@
+         tokens.clear();
+         embd.clear();
+         view.clear();
++        n1x_split = 0;
+         slot_batched      = nullptr;
+         alora_scale       = -1.0f;
+         alora_disabled_id = 0;
+@@ -2725,7 +2729,8 @@
+     }
+
+     // n_tokens_cur: the number of tokens added to the batch for the current slot
+-    void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max) {
++    void create_checkpoint(server_slot & slot, const int64_t n_tokens_cur, llama_pos pos_min, llama_pos pos_max,
++                           const n1x_checkpoint * snap = nullptr) {
+         const int id_task = slot.task->id;
+
+         // evict checkpoints within min-step of a previous checkpoint, unless they were
+@@ -2781,11 +2786,24 @@
+         //       this is not true for SWA models: https://github.com/ggml-org/llama.cpp/pull/24411#issuecomment-4677983225
+         cur.update_pos(slot.prompt.n_tokens() - n_tokens_cur, pos_min, pos_max);
+
+-        cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++        if (snap) {
++            cur.data_tgt.assign(snap->bytes.begin(), snap->bytes.end());
++        } else {
++            cur.update_tgt(ctx_tgt, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
++        }
+         cur.update_dft(ctx_dft, slot.id, LLAMA_STATE_SEQ_FLAGS_PARTIAL_ONLY);
+         // stash the draft's speculative state with the checkpoint
+         common_speculative_get_state(spec.get(), slot.id, cur.data_spec);
+
++        if (std::getenv("DS4_N1X_CHECKPOINT_HASH")) {
++            auto hash = [](const auto & v) {
++                uint64_t h = 14695981039346656037ULL;
++                for (uint8_t b : v) h = (h ^ b) * 1099511628211ULL;
++                return h;
++            };
++            fprintf(stderr, "ds41: checkpoint %lld [%d,%d] target %llx draft %llx spec %llx\n",
++                    (long long)cur.n_tokens, pos_min, pos_max, hash(cur.data_tgt), hash(cur.data_dft), hash(cur.data_spec));
++        }
+         slot.prompt.checkpoints.push_back(std::move(ckpt));
+
+         SLT_TRC(slot,
+@@ -3643,7 +3661,8 @@
+         int32_t off_next = 0;
+         int32_t n_batch = llama_n_batch(ctx_tgt);
+         for (int32_t off = 0; off < batch.size(); off = off_next) {
+-            const int32_t n_tokens = std::min(n_batch, batch.size() - off);
++            const int32_t limit = off < batch.n1x_split && (off || n_batch < batch.size()) ? batch.n1x_split : batch.size();
++            const int32_t n_tokens = std::min(n_batch, limit - off);
+             try {
+                 scoped_timer t(t_decode, n_decode);
+                 // TODO @ngxson : maybe handle n_batch == 1 here instead of inside decode()
+@@ -3987,6 +4006,9 @@
+
+         // Preserve the original scheduling quantum when another slot is active.
+         const char * sweep = n1x_ds41 ? std::getenv("DS4_N1X_LAYER_SWEEP") : nullptr;
++        const char * join = n1x_ds41 ? std::getenv("DS4_N1X_CHECKPOINT_SWEEP") : nullptr;
++        const bool checkpoint = join && *join == '1' && n_ubatch == 2048 && n_batch == 5*n_ubatch;
++        if (checkpoint) n_batch = 4*n_ubatch; // reserve tile five for the checkpoint only
+         const bool pair_tiles = sweep && !std::strcmp(sweep, "1") && (n_batch == 2*n_ubatch || n_batch == 4*n_ubatch);
+         if (pair_tiles && std::count_if(slots.begin(), slots.end(), [](auto & s) { return s.is_processing(); }) > 1) {
+             n_batch = n_ubatch;
+@@ -4477,8 +4499,20 @@
+                     const int checkpoint_offsets[] = {
+                         n1x_checkpoint_offset(full_sweep ? remaining : 0, checkpoint_batch, n_ubatch), 4
+                     };
++                    // Keep message, multimodal and shared-prefix boundaries intact.
++                    int split = checkpoint && full_sweep && pair_tiles && n_batch > n_ubatch &&
++                            do_checkpoint && spec && ctx_dft && !slot.need_embd() &&
++                            !wait_shared && !slot.task->is_parent() && !input_tokens.has_mtmd && slot.lora.empty() ?
++                        n1x_join_rows(slot.prompt.n_tokens(), remaining, n_batch) : 0;
++                    for (int i = split; split && i <= remaining - checkpoint_offsets[1]; ++i) {
++                        if (spans.is_user_start(slot.prompt.n_tokens() + i)) {
++                            split = 0;
++                            break;
++                        }
++                    }
+                     // add prompt tokens for processing in the current batch
+-                    const int32_t end = slice < n_batch ? batch.size() + std::min(slice, n_batch - batch.size()) : n_batch;
++                    const int32_t end = split ? remaining - checkpoint_offsets[1] :
++                        slice < n_batch ? batch.size() + std::min(slice, n_batch - batch.size()) : n_batch;
+                     while (slot.prompt.n_tokens() < slot.task->n_tokens() && batch.size() < end) {
+                         // get next token to process
+                         llama_token cur_tok = input_tokens[slot.prompt.n_tokens()];
+@@ -4533,6 +4567,10 @@
+                         // Reserve a rollback point and a final four-token tail.
+                         if (do_checkpoint) {
+                             bool should_break = false;
++                            if (split && batch.size() == split) {
++                                batch.n1x_split = split;
++                                continue;
++                            }
+                             for (int offset : checkpoint_offsets) {
+                                 const int n_last = std::min(n_batch, offset);
+                                 if (slot.task->n_tokens() == slot.prompt.n_tokens() + n_last) {
+@@ -4553,7 +4591,7 @@
+                             n_tokens_cur, slot.prompt.n_tokens(), slice);
+                     const auto n_tokens_start = slot.prompt.n_tokens() - n_tokens_cur;
+
+-                    const bool near_prompt_end = slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
++                    const bool near_prompt_end = !batch.n1x_split && slot.task->n_tokens() < slot.prompt.n_tokens() + n_ubatch;
+
+                     const bool is_user_start = spans.is_user_start(n_tokens_start);
+                     const bool is_last_user_message = n_tokens_start == last_user_pos;
+@@ -4711,11 +4749,15 @@
+             has_output |= batch.tokens[i].output;
+         }
+
++        const int split = batch.n1x_split;
++        const bool joined = split && !off && batch.view.size() == batch.size();
++        n1x_checkpoint snap{uint32_t(split), -1, -1, {}};
+         // yield to the queue, so we can still handle metrics tasks while decoding
+         // note: the sync is done here too, so that the wait is also covered by the yield
+         int ret = 0;
+         queue_tasks.yield_to_queue([&]() {
+-            ret = llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
++            ret = joined ? llama_n1x_sweep(ctx_tgt, batch.view.get(), &snap) :
++                llama_process(ctx_tgt, LLAMA_PROCESS_TYPE_DECODE, batch.view.get());
+             if (ret == 0 && has_output) {
+                 llama_synchronize(ctx_tgt);
+             }
+@@ -4762,7 +4804,9 @@
+             }
+
+             // retry with half the batch size to try to find a free slot in the KV cache
+-            if (!try_clear_idle_slots()) {
++            if (joined) {
++                n_batch = split; // retry with separate prefix and rollback tile
++            } else if (!try_clear_idle_slots()) {
+                 n_batch /= 2;
+             }
+
+@@ -4779,9 +4823,33 @@
+         //       ref: https://github.com/ggml-org/llama.cpp/pull/22728#issuecomment-4400925384
+         if (spec) {
+             bool ok = true;
+-            queue_tasks.yield_to_queue([&]() {
+-                ok = common_speculative_process(spec.get(), batch.view);
+-            });
++            // The target used one device buffer. Keep both draft injections
++            // and the intervening snapshot at their original positions.
++            auto inject = [&](const common_batch & rows) {
++                queue_tasks.yield_to_queue([&]() {
++                    ok = common_speculative_process(spec.get(), rows);
++                });
++            };
++            if (joined) {
++                common_batch part(ctx_tgt);
++                const auto & tokens = batch.view.tokens;
++                part.tokens.assign(tokens.begin(), tokens.begin() + split);
++                inject(part);
++                if (ok) {
++                    create_checkpoint(*batch.slot_batched, batch.size() - split, snap.pos_min, snap.pos_max, &snap);
++                    part.tokens.assign(tokens.begin() + split, tokens.end());
++                    part.n1x_row0 = split;
++                    inject(part);
++                }
++            } else {
++                inject(batch.view);
++                if (ok && split && off + batch.view.size() == split) {
++                    auto & slot = *batch.slot_batched;
++                    auto * mem = llama_get_memory(ctx_tgt);
++                    create_checkpoint(slot, batch.size() - split,
++                            llama_memory_seq_pos_min(mem, slot.id), llama_memory_seq_pos_max(mem, slot.id));
++                }
++            }
+
+             if (!ok) {
+                 SRV_ERR("%s", "failed to process speculative batch\n");

@@ -5,7 +5,7 @@ param(
     [switch]$Smoke,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     [ValidateRange(1,4)][int]$MaxSeqs,
     [ValidateSet('Guide','CodeReview','LongCodeReview','Operations')][string]$Workload = 'Guide'
@@ -69,6 +69,8 @@ $prune = $env:DS4_N1X_PRUNE
 $indexSkip = $env:DS4_N1X_INDEX_SKIP
 $sweep = $env:DS4_N1X_LAYER_SWEEP
 $tiles = $env:DS4_N1X_SWEEP_TILES
+$checkpoint = $env:DS4_N1X_CHECKPOINT_SWEEP
+$hash = $env:DS4_N1X_CHECKPOINT_HASH
 $decoderRows = $env:DS4_N1X_DECODER_ROWS
 $predict = $env:DS4_N1X_PREDICT_EXPERTS
 $launch = @{MaxSeqs = 3}
@@ -109,7 +111,12 @@ if (!$Smoke) {
 }
 try {
     # Keep the cache policy constant when only one arm enables layer sweeps.
-    if ($Compare -eq 'ExpertBanks') {
+    $env:DS4_N1X_CHECKPOINT_SWEEP = '0'
+    if ($Compare -eq 'CheckpointSweep') {
+        $env:DS4_N1X_BANK_BALANCE = '1'
+        $env:DS4_N1X_CHECKPOINT_HASH = '1'
+    }
+    if ($Compare -in 'ExpertBanks','CheckpointSweep') {
         $env:LLAMA_ARG_MOE_CACHE_MIB = $null
         $env:DS4_N1X_ADAPTIVE_CACHE = '1'
     } else {
@@ -118,11 +125,11 @@ try {
     if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
     if ($Compare -in 'DSpark','Rows','Slots') { $env:DS4_N1X_LAYER_SWEEP = '0' }
     if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts') { $env:DS4_N1X_SWEEP_TILES = '2' }
-    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks') {
+    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep') {
         if ($launch.MaxSeqs -ne 3) { throw "$Compare requires three slots." }
         $env:DS4_N1X_LAYER_SWEEP = '1'
         $env:DS4_N1X_PREFILL_ROWS = '2048'
-        if ($Compare -in 'ExpertCache','ExpertBanks') { $env:DS4_N1X_SWEEP_TILES = '4' }
+        if ($Compare -in 'ExpertCache','ExpertBanks','CheckpointSweep') { $env:DS4_N1X_SWEEP_TILES = '4' }
     } elseif ($Compare -eq 'DecoderRows') {
         $env:DS4_N1X_PRUNE = '1'
         $env:DS4_N1X_LAYER_SWEEP = '1'
@@ -152,6 +159,7 @@ try {
         # Pin both capacities so desktop memory use cannot resize the control.
         'ExpertCache' { '48640','55296' }
         'ExpertBanks' { '0','1' }
+        'CheckpointSweep' { '0','1' }
     }
     $results = @{}
     foreach ($arm in $arms) {
@@ -177,6 +185,7 @@ try {
                 'SweepTiles' { $env:DS4_N1X_SWEEP_TILES = $arm }
                 'ExpertCache' { $env:LLAMA_ARG_MOE_CACHE_MIB = $arm }
                 'ExpertBanks' { $env:DS4_N1X_BANK_BALANCE = $arm }
+                'CheckpointSweep' { $env:DS4_N1X_CHECKPOINT_SWEEP = $arm }
             }
             & $launcher start -Profile ds41f -MtpMode $mode @launch
             try {
@@ -214,7 +223,7 @@ try {
                         timings=$reply.timings; answer=$reply.choices[0].message.content
                     }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
-                    if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks') {
+                    if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep') {
                         $t = $reply.timings
                         $expectedPrompt = @{ Guide=9113; CodeReview=8461; LongCodeReview=20635; Operations=9570 }[$Workload]
                         if (!$turn -and $expectedPrompt -and $t.prompt_n -ne $expectedPrompt) {
@@ -235,16 +244,30 @@ try {
                 }
                 $log = $server.ServerLog
                 Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$arm.log")
-                if ($Compare -eq 'ExpertBanks') {
+                if ($Compare -eq 'CheckpointSweep') {
+                    $joined = Select-String -LiteralPath $log -Pattern '^ds41: staged \d+ checkpoint slices'
+                    if (($arm -eq '1') -ne [bool]$joined) { throw "Unexpected checkpoint sweep in arm $arm." }
+                    $states = @(Select-String -LiteralPath $log -Pattern '^ds41: checkpoint ' | ForEach-Object { $_.Line })
+                    if (!$states.Count) { throw 'Missing checkpoint hashes.' }
+                    $digest = $states -join '|'
+                    if ($reference.ContainsKey('states') -and $reference.states -cne $digest) {
+                        throw 'Target or draft checkpoint changed.'
+                    }
+                    $reference.states = $digest
+                }
+                if ($Compare -in 'ExpertBanks','CheckpointSweep') {
                     $active = Select-String -LiteralPath $log -SimpleMatch 'balanced banks active'
-                    if (($arm -eq '1') -ne [bool]$active) { throw "Unexpected bank allocation in arm $arm." }
+                    if (($Compare -eq 'CheckpointSweep' -or $arm -eq '1') -ne [bool]$active) { throw "Unexpected bank allocation in arm $arm." }
                     if (!(Select-String -LiteralPath $log -SimpleMatch 'adaptive expert cache 55296 MiB') -or
                         (Select-String -LiteralPath $log -Pattern '^ds41: expert cache ')) {
-                        throw 'ExpertBanks requires stable adaptive capacity at 54 GiB.'
+                        throw "$Compare requires stable adaptive capacity at 54 GiB."
                     }
                 }
-                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks') {
+                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep') {
                     $expectedTiles = if ($Compare -eq 'SweepTiles') { [int]$arm } else { 4 }
+                    if ($Compare -eq 'CheckpointSweep' -and $arm -eq '1' -and $Workload -ne 'LongCodeReview') {
+                        $expectedTiles = 5
+                    }
                     $groups = Select-String -LiteralPath $log -Pattern 'sharing expert reads across (\d+(?: \+ \d+)*) rows'
                     $widths = foreach ($group in $groups) { ($group.Matches[0].Groups[1].Value -split ' \+ ').Count }
                     if (($widths | Measure-Object -Maximum).Maximum -ne $expectedTiles) {
@@ -289,6 +312,8 @@ try {
     $env:DS4_N1X_INDEX_SKIP = $indexSkip
     $env:DS4_N1X_LAYER_SWEEP = $sweep
     $env:DS4_N1X_SWEEP_TILES = $tiles
+    $env:DS4_N1X_CHECKPOINT_SWEEP = $checkpoint
+    $env:DS4_N1X_CHECKPOINT_HASH = $hash
     $env:DS4_N1X_DECODER_ROWS = $decoderRows
     $env:DS4_N1X_PREDICT_EXPERTS = $predict
     $env:LLAMA_ARG_MOE_CACHE_MIB = $cache

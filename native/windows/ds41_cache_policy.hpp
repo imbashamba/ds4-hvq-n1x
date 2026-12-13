@@ -1,6 +1,14 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <vector>
+
+struct n1x_checkpoint {
+    uint32_t split;
+    int32_t pos_min, pos_max;
+    std::vector<uint8_t> bytes;
+};
+extern thread_local n1x_checkpoint * n1x_pending;
 
 enum class n1x_snapshot_class : uint8_t { recent, frequent };
 struct n1x_snapshot_history;
@@ -12,6 +20,7 @@ int32_t n1x_bank_shift(size_t index, size_t layers, size_t bytes);
 int32_t n1x_cache_step(int32_t level, int64_t free_mib, uint32_t * stable);
 n1x_prefill_controller n1x_prefill_init();
 int32_t n1x_checkpoint_offset(int32_t remaining, int32_t batch, int32_t ubatch);
+int32_t n1x_join_rows(int32_t pos, int32_t remaining, int32_t cap);
 void n1x_prefill_observe(n1x_prefill_controller *, uint64_t rows, uint64_t us);
 int32_t n1x_prefill_share(n1x_prefill_controller *, int32_t cap, int32_t active, int32_t shortest, int32_t n_decoding);
 n1x_loop_window n1x_loop_range(int32_t layers);
