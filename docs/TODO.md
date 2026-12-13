@@ -63,18 +63,17 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
 7. [x] **Evaluate sampled DSpark proposals.** [Keep argmax proposals](evidence/experiments/n1x-1017-ssd.md#sampled-dspark-proposals).
    At temperature and top-p 1.0, sampling ten candidates lost both Boost
    Guide comparisons. Keep the target sampler independent of draft policy.
-8. [ ] **Qualify accuracy independently.** [Two seeds and eight tasks](evidence/experiments/n1x-1017-ssd.md#independent-sampling-checks)
+8. [x] **Qualify accuracy independently.** [Two seeds and eight tasks](evidence/experiments/n1x-1017-ssd.md#independent-sampling-checks)
    scored 11/16 at the HTTP defaults and 10/16 with both filters off.
    With working and a longer allowance both scored 4/4 on math. Keep
    current settings pending a larger sample.
    [1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
-   and the GGUF specify temperature and top-p 1.0. Start from [Unsloth's
-   llama.cpp settings](https://unsloth.ai/docs/models/deepseek-v4.1-flash)
-   with top-k and min-p disabled. For greedy reproducibility,
-   test consistent verification near ties. A diagnostic 0.1 logit gap flagged
-   15/448 original and 12/448 smaller-draft decisions including token 43.
-   Measure earlier KV drift before replaying one position. Calibrate against
-   same-host numerical noise. [MarginGate](https://arxiv.org/abs/2605.30218)
+   and the GGUF specify temperature and top-p 1.0. The comparison used
+   [Unsloth's settings](https://unsloth.ai/docs/models/deepseek-v4.1-flash).
+   [Greedy replay](evidence/experiments/n1x-1017-ssd.md#greedy-verification-near-ties)
+   found KV differences from the first generated position. Splitting the
+   last batch disagreed with single-row decoding from the start. Keep
+   verification unchanged. [MarginGate](https://arxiv.org/abs/2605.30218)
 9. [ ] **Add memory-budget notifications.** Probe Windows CUDA over-budget
    callbacks, wake the worker and recheck dedicated, shared and host pressure.
    Keep polling and 4/8 GiB hysteresis. Verify delayed release during prefill,

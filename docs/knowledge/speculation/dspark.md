@@ -35,6 +35,13 @@ Replay identical anchor text at each depth to separate proposal agreement from t
 
 ## Implementation and evidence
 
+When greedy answers diverge at a close decision, compare the committed
+cache at earlier shared positions. Record width one whenever a proposal
+is absent. N1X 1017 matched the last 14 verification decisions in width
+and proposals yet chose different tokens at the last one. Splitting the
+last batch could not reproduce the single-row reference.
+[Replay and KV measurements](../../evidence/experiments/n1x-1017-ssd.md#greedy-verification-near-ties)
+
 On the N1X 1017 HTTP path, greedy DSpark proposals leave the target
 sampler under request control. Check `__verbose.generation_settings`
 on a local `verbose: true` request. Temperature and top-p 1.0 still
