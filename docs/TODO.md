@@ -60,16 +60,14 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    saved 8.6% and 1.9% on cached prefill at 58,794 reused tokens. Both
    20K comparisons lost. Enable at 32,768 compressed keys and 256 queries.
    Keep clock locking optional and confined to benchmarks.
-7. [ ] **Evaluate sampled DSpark proposals.** The 1017 sidecar has no Markov
-   head. It proposes argmax and verifies by target sample-and-match.
-   Estimate overlap using the existing ten draft candidates. For nonzero
-   temperature draw from normalized proposals and pass the exact distribution
-   to the residual verifier. Test target distributions, grammar, tools,
-   rollback and timings. Keep greedy controls. [Speculative sampling](https://arxiv.org/abs/2211.17192)
+7. [x] **Evaluate sampled DSpark proposals.** [Keep argmax proposals](evidence/experiments/n1x-1017-ssd.md#sampled-dspark-proposals).
+   At temperature and top-p 1.0, sampling ten candidates lost both Boost
+   Guide comparisons. Keep the target sampler independent of draft policy.
 8. [ ] **Qualify accuracy independently.** Check effective request defaults.
    [1017](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017)
-   and the GGUF specify temperature and top-p 1.0. Compare backend top-k 40
-   and min-p 0.05 with both filters disabled. Score independent factual,
+   and the GGUF specify temperature and top-p 1.0. Start from [Unsloth's
+   llama.cpp settings](https://unsloth.ai/docs/models/deepseek-v4.1-flash)
+   with top-k and min-p disabled. Score independent factual,
    executable, math and tool answers across seeds. For greedy reproducibility,
    test consistent verification near ties. A diagnostic 0.1 logit gap flagged
    15/448 original and 12/448 smaller-draft decisions including token 43.
