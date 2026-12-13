@@ -10,6 +10,8 @@ Reusing one owner allows fresh workers to benchmark the same resident weights. R
 
 ## Validated and rejected techniques
 
+For the N1X DeepSeek 1017 [elastic expert cache](../../evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache), keep graph addresses stable by reserving the largest bank and mapping whole slots with a spare at each level. The monitor must acquire the owning CUDA context and wait for in-flight work. A live release recovered 3,332 MiB while preserving prompt reuse, answers and draft counts.
+
 The v0.1.0 ledger qualified K2's in-process VMM one-bank HTTP lane at a configured 32K. The external owner rejected that artifact at catalog inspection. For Qwen, extending the aligned Q8 repack from 160 to 278 tensors added 2.68 GiB of residency. A zero-growth assumption would underquote the serving plan.
 
 ## Numerical constraints and performance bound

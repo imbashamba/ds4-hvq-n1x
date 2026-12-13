@@ -5,7 +5,7 @@ param(
     [switch]$Smoke,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     [ValidateRange(1,4)][int]$MaxSeqs,
     [ValidateSet('Guide','CodeReview','LongCodeReview')][string]$Workload = 'Guide'
@@ -60,6 +60,7 @@ if ((& $launcher status -Profile ds41f).ServerPid) { throw 'Release the resident
 $dir = New-Item -ItemType Directory -Path $OutputDir -ErrorAction Stop
 $powerScheme = (powercfg /getactivescheme) -join ' '
 $cache = $env:LLAMA_ARG_MOE_CACHE_MIB
+$adaptive = $env:DS4_N1X_ADAPTIVE_CACHE
 $rows = $env:DS4_N1X_PREFILL_ROWS
 $threshold = $env:LLAMA_ARG_SPEC_DRAFT_P_MIN
 $prune = $env:DS4_N1X_PRUNE
@@ -98,13 +99,16 @@ if (!$Smoke) {
     $limits = 64,64
 }
 try {
+    # Keep the cache policy constant when only one arm enables layer sweeps.
+    $env:DS4_N1X_ADAPTIVE_CACHE = '0'
     if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
     if ($Compare -in 'DSpark','Rows','Slots') { $env:DS4_N1X_LAYER_SWEEP = '0' }
     if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts') { $env:DS4_N1X_SWEEP_TILES = '2' }
-    if ($Compare -in 'PredictExperts','SweepTiles') {
+    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache') {
         if ($launch.MaxSeqs -ne 3) { throw "$Compare requires three slots." }
         $env:DS4_N1X_LAYER_SWEEP = '1'
         $env:DS4_N1X_PREFILL_ROWS = '2048'
+        if ($Compare -eq 'ExpertCache') { $env:DS4_N1X_SWEEP_TILES = '4' }
     } elseif ($Compare -eq 'DecoderRows') {
         $env:DS4_N1X_PRUNE = '1'
         $env:DS4_N1X_LAYER_SWEEP = '1'
@@ -131,6 +135,8 @@ try {
         'DecoderRows' { '0','1' }
         'PredictExperts' { '0','1' }
         'SweepTiles' { '2','4' }
+        # Pin both capacities so desktop memory use cannot resize the control.
+        'ExpertCache' { '48640','55296' }
     }
     $results = @{}
     foreach ($arm in $arms) {
@@ -154,6 +160,7 @@ try {
                 'DecoderRows' { $env:DS4_N1X_DECODER_ROWS = $arm }
                 'PredictExperts' { $env:DS4_N1X_PREDICT_EXPERTS = $arm }
                 'SweepTiles' { $env:DS4_N1X_SWEEP_TILES = $arm }
+                'ExpertCache' { $env:LLAMA_ARG_MOE_CACHE_MIB = $arm }
             }
             & $launcher start -Profile ds41f -MtpMode $mode @launch
             try {
@@ -191,7 +198,7 @@ try {
                         timings=$reply.timings; answer=$reply.choices[0].message.content
                     }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
-                    if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles') {
+                    if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache') {
                         $t = $reply.timings
                         $expectedPrompt = @{ Guide=9113; CodeReview=8461; LongCodeReview=20635 }[$Workload]
                         if (!$turn -and $expectedPrompt -and $t.prompt_n -ne $expectedPrompt) {
@@ -212,11 +219,12 @@ try {
                 }
                 $log = $server.ServerLog
                 Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$arm.log")
-                if ($Compare -eq 'SweepTiles') {
+                if ($Compare -in 'SweepTiles','ExpertCache') {
+                    $expectedTiles = if ($Compare -eq 'ExpertCache') { 4 } else { [int]$arm }
                     $groups = Select-String -LiteralPath $log -Pattern 'sharing expert reads across (\d+(?: \+ \d+)*) rows'
                     $widths = foreach ($group in $groups) { ($group.Matches[0].Groups[1].Value -split ' \+ ').Count }
-                    if (($widths | Measure-Object -Maximum).Maximum -ne [int]$arm) {
-                        throw "Expected a maximum of $arm tiles in a sweep."
+                    if (($widths | Measure-Object -Maximum).Maximum -ne $expectedTiles) {
+                        throw "Expected a maximum of $expectedTiles tiles in a sweep."
                     }
                 }
                 if ($Compare -eq 'LayerSweep') {
@@ -260,5 +268,6 @@ try {
     $env:DS4_N1X_DECODER_ROWS = $decoderRows
     $env:DS4_N1X_PREDICT_EXPERTS = $predict
     $env:LLAMA_ARG_MOE_CACHE_MIB = $cache
+    $env:DS4_N1X_ADAPTIVE_CACHE = $adaptive
     $env:DS4_N1X_PREFILL_ROWS = $rows
 }

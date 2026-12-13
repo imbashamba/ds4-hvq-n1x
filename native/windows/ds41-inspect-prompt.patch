@@ -1,0 +1,27 @@
+--- a/tools/server/server-http.cpp
++++ b/tools/server/server-http.cpp
+@@ -9,6 +9,8 @@
+ #include <algorithm>
+ #include <cctype>
+ #include <cstdio>
++#include <cstdlib>
++#include <cstring>
+ #include <functional>
+ #include <future>
+ #include <memory>
+@@ -423,7 +425,14 @@
+     // register server middlewares
+     srv->set_pre_routing_handler([&params, managed_by_router, middleware_validate_api_key, middleware_server_state](const httplib::Request & req, httplib::Response & res) {
+         // The N1X text host exposes health and the OpenAI generation surface.
+-        if (req.path != "/health" && req.path != "/v1/models" &&
++        // Inspect the rendered prompt through the same guarded text pipeline.
++        static const bool inspect = [] {
++            const char * value = std::getenv("DS4_N1X_INSPECT_PROMPT");
++            return value && !std::strcmp(value, "1");
++        }();
++        const bool render = inspect && req.remote_addr == "127.0.0.1" && req.method == "POST" && req.path == "/apply-template";
++        if (render) res.set_header("Cache-Control", "no-store");
++        if (!render && req.path != "/health" && req.path != "/v1/models" &&
+             req.path != "/v1/chat/completions" && req.path != "/v1/completions") {
+             res.status = 404;
+             return httplib::Server::HandlerResponse::Handled;

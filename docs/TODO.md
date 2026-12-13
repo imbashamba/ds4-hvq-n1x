@@ -3,8 +3,11 @@
 ## N1X DeepSeek V4.1 Flash 1017 performance
 
 - [x] **Share prompt reads across four tiles.** [Both run orders](evidence/experiments/n1x-1017-ssd.md#four-tile-prefill) saved 13–17% wall time with matching answers and draft counts.
-- [ ] **Profile repeated expert selections during DSpark verification.** Measure actual CUDA dispatch, weight reuse and GPU time before grouping rows. [Route traces](evidence/experiments/n1x-1017-ssd.md#deepseek-1017-research-leads)
-- [ ] **Evaluate the smaller 1017 draft as a replacement.** Verify tensor layout and routing before comparing acceptance, memory and total decode time.
+- [x] **Profile repeated expert selections during DSpark verification.** [Reordering CUDA blocks](evidence/experiments/n1x-1017-ssd.md#verification-block-order) failed to improve Rust decode consistently.
+- [x] **Evaluate the smaller 1017 draft as a replacement.** [Crossed proposal replay](evidence/experiments/n1x-1017-ssd.md#smaller-dspark-draft) explained the wording change. Keep the original pending broader accuracy tests.
+- [x] **Resize the expert cache under pressure.** [Tested 54 GiB](evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache) on both long workloads and confirmed live shrink and recovery.
+- [x] **Inspect rendered prompts locally.** [Seven encoder cases](evidence/experiments/n1x-1017-ssd.md#local-prompt-inspection) matched with the opt-in enabled.
+- [ ] **Score open-ended answers.** Check factual claims and executable examples against independent references across prompts and seeds before changing the draft.
 
 Use the six-shard Unsloth UD-IQ2_XXS GGUF with the Q8_0 DSpark sidecar. The reference for these experiments is [antirez/ds4 at 68112aaa](https://github.com/antirez/ds4/tree/68112aaa8e8edefd8657d7f7a648c8f98666ed12). Record each decision in the [N1X measurements](evidence/experiments/n1x-1017-ssd.md).
 

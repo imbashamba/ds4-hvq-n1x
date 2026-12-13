@@ -161,7 +161,16 @@ during decode. It uses about 16 MiB more pinned host memory. The log reports
 `reused predicted expert read` on the first hit. Set
 `$env:DS4_N1X_PREDICT_EXPERTS = '0'` before startup to disable read-ahead.
 
-For long prompts on the 96 GiB N1X, the following opt-in configuration
+The default three-slot `ds41f` profile starts with a [54 GiB expert cache](docs/evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache)
+when at least 82 GiB of dedicated GPU memory is free at cache allocation.
+The monitor checks once a second. At 4 GiB free or less it releases one
+3.25 GiB step, down to 47.5 GiB. Five consecutive checks with at least
+8 GiB free allow one step back up. Changes wait for a batch boundary.
+The log reports `adaptive expert cache` when active. Set
+`$env:DS4_N1X_ADAPTIVE_CACHE = '0'` to restore prior automatic sizing.
+An explicit `LLAMA_ARG_MOE_CACHE_MIB` stays fixed.
+
+For long prompts on N1X, the following opt-in configuration
 shares more expert reads across prompt rows. The wider batch uses more
 scratch and can change generated text.
 The [Eco Silent measurements](docs/evidence/experiments/n1x-1017-ssd.md#long-conversations)
@@ -173,6 +182,18 @@ pwsh -NoProfile -Command {
     $env:LLAMA_ARG_MOE_CACHE_MIB = '47104'
     .\ds4-n1x.ps1 start -Profile ds41f -MaxSeqs 3
 }
+```
+
+To inspect the prompt that the server renders from your own messages,
+set `$env:DS4_N1X_INSPECT_PROMPT = '1'` before starting `ds41f`. Only
+`POST http://127.0.0.1:8081/apply-template` accepts inspection requests.
+It uses the same text input path as chat and returns `prompt` without
+generating tokens. The response includes your supplied system messages
+and tools. Keep it private. The endpoint returns 404 by default.
+
+```powershell
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8081/apply-template `
+    -ContentType application/json -Body '{"messages":[{"role":"user","content":"Hello"}]}'
 ```
 
 DSpark uses a [confidence cutoff of 0.55](docs/evidence/experiments/n1x-1017-ssd.md#dspark-confidence).

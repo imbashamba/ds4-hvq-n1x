@@ -118,6 +118,12 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    if (const char *inspect = std::getenv("DS4_N1X_INSPECT_PROMPT")) {
+        if (std::strcmp(inspect, "0") && std::strcmp(inspect, "1")) {
+            fprintf(stderr, "DS4_N1X_INSPECT_PROMPT accepts 0 or 1\n");
+            return 2;
+        }
+    }
     const bool cuda = std::string(argv[2]) == "cuda";
     int batch_rows = cuda ? 2048 : 1024;
     if (const char *rows = std::getenv("DS4_N1X_PREFILL_ROWS")) {
@@ -174,6 +180,15 @@ int main(int argc, char **argv) {
         return 2;
     }
     const bool tuned = dspark1017 && slots == 3 && context == 250000;
+    const char * adaptive = std::getenv("DS4_N1X_ADAPTIVE_CACHE");
+    if (adaptive && std::strcmp(adaptive, "0") && std::strcmp(adaptive, "1")) {
+        fprintf(stderr, "DS4_N1X_ADAPTIVE_CACHE accepts 0 or 1\n");
+        return 2;
+    }
+    // Explicit cache budgets stay fixed, including benchmark controls.
+    const bool auto_banks = tuned && (!adaptive || *adaptive == '1') &&
+        !std::getenv("LLAMA_ARG_MOE_CACHE_MIB") && !std::getenv("CUDA_VISIBLE_DEVICES");
+    _putenv_s("DS4_N1X_AUTO_BANKS", auto_banks ? "1" : "0");
     const bool ahead = tuned && (!predict || *predict == '1');
     _putenv_s("DS4_N1X_PREDICT_EXPERTS", ahead ? "1" : "0");
     const char * width = std::getenv("DS4_N1X_SWEEP_TILES");
