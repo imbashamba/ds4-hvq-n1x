@@ -12,6 +12,12 @@ For long-context decode, serve the eight KV heads of a key split from one block.
 
 In Beam R3, lane loads had fetched each 32-byte sector twice. At 64K, model-free bandwidth rose from 136 to 229 GB/s and decode improved from 21.0 to 22.3 tok/s. GLM's FP8 expert prefill experiment copied 128-byte rows with TMA and ran 31% slower despite byte-identical results.
 
+On [N1X 1017 verification](../../evidence/experiments/n1x-1017-ssd.md#blackwell-expert-tiles),
+staging eight IQ rows for four warps took 0.88–1.14× direct MMVQ time.
+Two-block clusters sharing repeated experts cost 2.60–3.99× even with
+precomputed pairs. Check the cost of remote reads and synchronization
+before adding a routing pass.
+
 ## Numerical constraints and performance bound
 
 Check the transferred bytes, barrier phases, last partial tile and lifetime until consumption. When also changing dot instructions or softmax reduction, gate the whole kernel numerically. Beam's achieved DRAM bandwidth approached the 241–246 GB/s measured ceiling. Check L1/shared carveout effects on the following kernels.

@@ -80,13 +80,10 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    Keep polling and 4/8 GiB hysteresis. Verify delayed release during prefill,
    recovery, unavailable notifications and competing allocations.
    [RTX Spark memory guide](https://docs.nvidia.com/rtx-spark/rtx-spark-porting-guide/latest/uma/umacuda.html)
-10. [ ] **Profile Blackwell expert kernels.** N1X reports 48 SMs, 24 MiB L2,
-    99 KiB opt-in shared memory per block, one asynchronous copy engine,
-    mapped host memory, VMM, tensor maps and cluster launch. Concurrent
-    managed access is unavailable. Isolate IQ1_S, IQ2_XXS and IQ2_S with
-    real routes and widths. Test TMA staging, cluster reuse and occupancy
-    against existing kernels. Gate arithmetic changes on logits, NLL and
-    output quality. Recheck both phases on the full model.
+10. [x] **Profile Blackwell expert kernels.** [Route replay and full sessions](evidence/experiments/n1x-1017-ssd.md#blackwell-expert-tiles)
+    ruled out two-block sharing. TMA staging varied by shape.
+    Four-row tiles saved 7.7% on eligible kernels but lost three of four
+    decode comparisons. Keep the existing IQ1_S, IQ2_XXS and IQ2_S paths.
 
 ### Prior decisions
 

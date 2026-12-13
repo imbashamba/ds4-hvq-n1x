@@ -10,6 +10,12 @@ For wide GEMMs, overlap unpacking with compute across stages. GLM uses this path
 
 ## Validated and rejected techniques
 
+For [N1X 1017 verification](../../evidence/experiments/n1x-1017-ssd.md#blackwell-expert-tiles),
+interleaving six expert ranks with four rows per warp reduced eligible IQ
+kernel time by 7.7%. The 0.30 s estimated saving failed to repeat across
+full sessions. Keep two rows per warp. Check both register pressure and
+elapsed decode time when changing the tile.
+
 For GLM's 8,192 × 4,096 × 4,096 projection, the packed FP16 path reduced time from 4.48 to 3.37 ms. The MMQ baseline spent 74% of its instructions on per-k32 scales. A fourth pipeline stage ran 3–5% slower than three. Prefetching raw rows two stages ahead cost 2% relative to one ahead.
 
 ## Numerical constraints and performance bound
