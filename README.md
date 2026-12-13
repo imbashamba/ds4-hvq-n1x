@@ -161,6 +161,12 @@ after writing the last required keys. Set `$env:DS4_N1X_TRIM_ATTN = '0'` before
 startup to keep all attention layers or `$env:DS4_N1X_DECODER_ROWS = '0'` to
 disable both optimizations.
 
+During long prefill, the N1X [compact attention path](docs/evidence/experiments/n1x-1017-ssd.md#compact-sparse-attention)
+passes selected row IDs directly to CUDA. It requires at least 32,768
+compressed keys and 256 queries in one stream. Set
+`$env:DS4_N1X_COMPACT_ATTN = '0'` before startup to use the original masks.
+Serving leaves GPU clocks unchanged.
+
 On the default three-slot `ds41f` profile, the direct SSD reader can also
 [read one expert ahead](docs/evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads)
 during decode. It uses about 16 MiB more pinned host memory. The log reports

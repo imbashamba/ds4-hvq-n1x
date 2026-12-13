@@ -3,20 +3,27 @@ param(
     [Parameter(Mandatory)][string]$OutputDir,
     [ValidateRange(1,20)][int]$Repeats = 2,
     [switch]$Smoke,
+    # Administrator only. Return GPU 0 to automatic clocks after each arm.
+    [switch]$LockGpuClock,
     # The OEM performance mode can change independently of powercfg.
     [string]$PowerMode = 'unrecorded',
-    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows')][string]$Compare = 'DSpark',
+    [ValidateSet('DSpark','Slots','Rows','Confidence','Depth','Prune','IndexSkip','LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','CompactAttention')][string]$Compare = 'DSpark',
     [ValidateRange(0,1)][double[]]$Cutoffs = @(0,0.4,0.55,0.7),
     # Compare selected pairs without a full depth-by-cutoff sweep.
     [ValidatePattern('^[1-3]@(0\.[0-9]{2}|1\.00)$')]
     [string[]]$DraftPolicies = @('2@0.55','3@0.55'),
     [ValidateRange(1,4)][int]$MaxSeqs,
-    [ValidateSet('Guide','CodeReview','LongCodeReview','Operations')][string]$Workload = 'Guide'
+    [ValidateSet('Guide','CodeReview','LongCodeReview','Operations','LongSession')][string]$Workload = 'Guide'
 )
 $ErrorActionPreference = 'Stop'
 if ($Compare -eq 'Slots' -and $MaxSeqs) { throw 'The slot comparison sets both slot counts.' }
 if ($Smoke -and $Compare -ne 'DSpark') { throw 'Use full sessions to compare tuning options.' }
 if ($Smoke -and $PSBoundParameters.ContainsKey('Workload')) { throw 'Smoke uses its own short prompts.' }
+if ($Workload -eq 'LongSession' -and $Compare -ne 'CompactAttention') { throw 'Use LongSession with CompactAttention.' }
+if ($Compare -eq 'CompactAttention') {
+    if ($PSBoundParameters.ContainsKey('Workload') -and $Workload -ne 'LongSession') { throw 'CompactAttention uses a fixed long session.' }
+    $Workload = 'LongSession'
+}
 if ($Compare -eq 'IndexSkip') {
     if ($PSBoundParameters.ContainsKey('Workload') -and $Workload -ne 'LongCodeReview') {
         throw 'Only LongCodeReview crosses the 16,384-key cutoff.'
@@ -82,6 +89,7 @@ $tiles = $env:DS4_N1X_SWEEP_TILES
 $checkpoint = $env:DS4_N1X_CHECKPOINT_SWEEP
 $gate = $env:DS4_N1X_EARLY_GATE
 $attention = $env:DS4_N1X_TRIM_ATTN
+$compact = $env:DS4_N1X_COMPACT_ATTN
 $hash = $env:DS4_N1X_CHECKPOINT_HASH
 $decoderRows = $env:DS4_N1X_DECODER_ROWS
 $predict = $env:DS4_N1X_PREDICT_EXPERTS
@@ -89,7 +97,15 @@ $launch = @{MaxSeqs = 3}
 if ($MaxSeqs) { $launch.MaxSeqs = $MaxSeqs }
 if (!$Smoke) {
     # Pin inputs so local edits cannot change the benchmark.
-    if ($Workload -eq 'Operations') {
+    if ($Compare -eq 'CompactAttention') {
+        $files = 'README.md','crates/ds4-server/src/bin/ds4-server-rs.rs','docs/architecture/runtime.md',
+                 'docs/serving/host-memory-guard.md','docs/playbooks/optimization.md','docs/models/families.md'
+        $parts = foreach ($file in $files) { Get-FixturePrefix $file 0 }
+        $prefix = $parts -join "`n`n"
+        $request = 'Review this Rust server and its operator documentation. Give three concrete checks for diagnosing a slowdown during a long session.'
+        $followup = (Get-FixturePrefix 'docs/playbooks/profiling.md' 34000) + "`n`n" +
+                    'Use this additional profiling guide to refine those checks. Cite the measurements you would use.'
+    } elseif ($Workload -eq 'Operations') {
         $parts = foreach ($file in 'architecture/runtime','serving/host-memory-guard','playbooks/optimization') {
             Get-FixturePrefix "docs/$file.md" 0 'a19a758b'
         }
@@ -111,7 +127,7 @@ if (!$Smoke) {
         $followup = 'Now write a Python client for a two-turn cached chat with this server. Include streaming and timing checks.'
     }
     $prompts = @(($prefix + "`n`n" + $request), $followup)
-    $limits = 256,192
+    $limits = if ($Compare -eq 'CompactAttention') { 48,32 } else { 256,192 }
 } else {
     $launch.Context = 4096
     if (!$MaxSeqs) { $launch.MaxSeqs = 1 }
@@ -122,18 +138,27 @@ if (!$Smoke) {
     $limits = 64,64
 }
 try {
-    # Keep the cache policy constant when only one arm enables layer sweeps.
-    $env:DS4_N1X_EARLY_GATE = if ($Compare -in 'Depth','AttentionRows') { '1' } else { '0' }
+    # Each comparison inherits the earlier prefill optimizations.
+    $earlyGate = $Compare -in 'Depth','AttentionRows','CompactAttention'
+    $useCheckpoint = $earlyGate -or $Compare -eq 'EarlyGate'
+    $balanced = $useCheckpoint -or $Compare -eq 'CheckpointSweep'
+    $checkStates = $balanced -and $Compare -ne 'Depth'
+    $adaptiveBanks = $balanced -or $Compare -eq 'ExpertBanks'
+    $fourTiles = $adaptiveBanks -or $Compare -eq 'ExpertCache'
+    $checkTiles = $fourTiles -or $Compare -eq 'SweepTiles'
+    $checkParity = $Compare -in 'LayerSweep','DecoderRows','PredictExperts' -or ($checkTiles -and $Compare -ne 'Depth')
+
+    $env:DS4_N1X_EARLY_GATE = if ($earlyGate) { '1' } else { '0' }
     $env:DS4_N1X_CHECKPOINT_SWEEP = '0'
-    if ($Compare -in 'EarlyGate','AttentionRows','Depth') {
+    if ($useCheckpoint) {
         $env:DS4_N1X_CHECKPOINT_SWEEP = '1'
         $env:DS4_N1X_PREDICT_EXPERTS = '1'
     }
-    if ($Compare -in 'CheckpointSweep','EarlyGate','AttentionRows','Depth') { $env:DS4_N1X_BANK_BALANCE = '1' }
-    if ($Compare -in 'CheckpointSweep','EarlyGate','AttentionRows') {
+    if ($balanced) { $env:DS4_N1X_BANK_BALANCE = '1' }
+    if ($checkStates) {
         $env:DS4_N1X_CHECKPOINT_HASH = '1'
     }
-    if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
+    if ($adaptiveBanks) {
         $env:LLAMA_ARG_MOE_CACHE_MIB = $null
         $env:DS4_N1X_ADAPTIVE_CACHE = '1'
     } else {
@@ -142,11 +167,11 @@ try {
     if ($Smoke) { $env:LLAMA_ARG_MOE_CACHE_MIB = '32768' }
     if ($Compare -in 'DSpark','Rows','Slots') { $env:DS4_N1X_LAYER_SWEEP = '0' }
     if ($Compare -in 'LayerSweep','DecoderRows','PredictExperts') { $env:DS4_N1X_SWEEP_TILES = '2' }
-    if ($Compare -in 'PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
+    if ($checkTiles -or $Compare -eq 'PredictExperts') {
         if ($launch.MaxSeqs -ne 3) { throw "$Compare requires three slots." }
         $env:DS4_N1X_LAYER_SWEEP = '1'
         $env:DS4_N1X_PREFILL_ROWS = '2048'
-        if ($Compare -in 'ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') { $env:DS4_N1X_SWEEP_TILES = '4' }
+        if ($fourTiles) { $env:DS4_N1X_SWEEP_TILES = '4' }
     } elseif ($Compare -eq 'DecoderRows') {
         $env:DS4_N1X_PRUNE = '1'
         $env:DS4_N1X_LAYER_SWEEP = '1'
@@ -180,6 +205,7 @@ try {
         'CheckpointSweep' { '0','1' }
         'EarlyGate' { '0','1' }
         'AttentionRows' { '0','1' }
+        'CompactAttention' { '0','1' }
     }
     $results = @{}
     foreach ($arm in $arms) {
@@ -213,9 +239,16 @@ try {
                 'CheckpointSweep' { $env:DS4_N1X_CHECKPOINT_SWEEP = $arm }
                 'EarlyGate' { $env:DS4_N1X_EARLY_GATE = $arm }
                 'AttentionRows' { $env:DS4_N1X_TRIM_ATTN = $arm }
+                'CompactAttention' { $env:DS4_N1X_COMPACT_ATTN = $arm }
             }
+            $locked = $false
             & $launcher start -Profile ds41f -MtpMode $mode @launch
             try {
+                if ($LockGpuClock) {
+                    $reply = nvidia-smi -i 0 -lgc 1800,1800
+                    $locked = $LASTEXITCODE -eq 0
+                    if (!$locked -or "$reply" -notmatch 'GPU clocks set') { throw "Clock lock failed. $reply" }
+                }
                 $server = & $launcher status -Profile ds41f
                 $messages = @()
                 $seconds = 0
@@ -244,16 +277,17 @@ try {
                     $row = @{
                         repeat=$r; mode=$mode; compare=$Compare; arm=$arm; slots=$launch.MaxSeqs; turn=$turn
                         workload=if ($Smoke) { 'Smoke' } else { $Workload }
+                        lock_mhz=if ($locked) {1800} else {$null}
+                        sm_mhz_after_reply=if ($locked) { [int](nvidia-smi -i 0 --query-gpu=clocks.sm --format=csv,noheader,nounits) }
                         power_mode=$PowerMode; power_scheme=$powerScheme
                         rows=$env:DS4_N1X_PREFILL_ROWS; cache_mib=$env:LLAMA_ARG_MOE_CACHE_MIB
                         prompt=$prompt; seconds=$watch.Elapsed.TotalSeconds; read_bytes=$readBytes
                         timings=$reply.timings; answer=$reply.choices[0].message.content
                     }
                     Add-Content -LiteralPath (Join-Path $dir.FullName 'samples.jsonl') -Value ($row | ConvertTo-Json -Depth 6 -Compress) -Encoding utf8
-                    $checkParity = $Compare -in 'LayerSweep','DecoderRows','PredictExperts','SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows'
                     if ($checkParity -or $Compare -eq 'Depth') {
                         $t = $reply.timings
-                        $expectedPrompt = @{ Guide=9113; CodeReview=8461; LongCodeReview=20635; Operations=9570 }[$Workload]
+                        $expectedPrompt = @{ Guide=9113; CodeReview=8461; LongCodeReview=20635; Operations=9570; LongSession=58747 }[$Workload]
                         if (!$turn -and $expectedPrompt -and $t.prompt_n -ne $expectedPrompt) {
                             throw "Expected $expectedPrompt prompt tokens, got $($t.prompt_n)."
                         }
@@ -281,6 +315,10 @@ try {
                 }
                 $log = $server.ServerLog
                 Copy-Item -LiteralPath $log -Destination (Join-Path $dir.FullName "$r-$arm.log")
+                if ($Compare -eq 'CompactAttention') {
+                    $hit = Select-String -LiteralPath $log -SimpleMatch 'compact attention active'
+                    if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected compact attention in arm $arm." }
+                }
                 if ($Compare -eq 'AttentionRows') {
                     $hit = Select-String -LiteralPath $log -SimpleMatch 'decoder attention rows'
                     if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected attention pruning in arm $arm." }
@@ -289,9 +327,11 @@ try {
                     $hit = Select-String -LiteralPath $log -SimpleMatch 'launched gate/up before down read completion'
                     if (($arm -eq '1') -ne [bool]$hit) { throw "Unexpected gate schedule for arm $arm." }
                 }
-                if ($Compare -in 'CheckpointSweep','EarlyGate','AttentionRows') {
+                if ($checkStates) {
                     $joined = Select-String -LiteralPath $log -Pattern '^ds41: staged \d+ checkpoint slices'
-                    if (($Compare -ne 'CheckpointSweep' -or $arm -eq '1') -ne [bool]$joined) { throw "Unexpected checkpoint sweep in arm $arm." }
+                    # LongSession reaches both checkpoint splits beyond the staging limit.
+                    $expectJoined = $Workload -ne 'LongSession' -and ($Compare -ne 'CheckpointSweep' -or $arm -eq '1')
+                    if ($expectJoined -ne [bool]$joined) { throw "Unexpected checkpoint sweep in arm $arm." }
                     $states = @(Select-String -LiteralPath $log -Pattern '^ds41: checkpoint ' | ForEach-Object { $_.Line })
                     if (!$states.Count) { throw 'Missing checkpoint hashes.' }
                     $digest = $states -join '|'
@@ -300,7 +340,7 @@ try {
                     }
                     $reference.states = $digest
                 }
-                if ($Compare -in 'ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
+                if ($adaptiveBanks) {
                     $active = Select-String -LiteralPath $log -SimpleMatch 'balanced banks active'
                     if (($Compare -ne 'ExpertBanks' -or $arm -eq '1') -ne [bool]$active) { throw "Unexpected bank allocation in arm $arm." }
                     if (!(Select-String -LiteralPath $log -SimpleMatch 'adaptive expert cache 55296 MiB') -or
@@ -308,9 +348,9 @@ try {
                         throw "$Compare requires stable adaptive capacity at 54 GiB."
                     }
                 }
-                if ($Compare -in 'SweepTiles','ExpertCache','ExpertBanks','CheckpointSweep','EarlyGate','AttentionRows','Depth') {
+                if ($checkTiles) {
                     $expectedTiles = if ($Compare -eq 'SweepTiles') { [int]$arm } else { 4 }
-                    if ($env:DS4_N1X_CHECKPOINT_SWEEP -eq '1' -and $Workload -ne 'LongCodeReview') {
+                    if ($env:DS4_N1X_CHECKPOINT_SWEEP -eq '1' -and $Workload -notin 'LongCodeReview','LongSession') {
                         $expectedTiles = 5
                     }
                     $groups = Select-String -LiteralPath $log -Pattern 'sharing expert reads across (\d+(?: \+ \d+)*) rows'
@@ -347,7 +387,14 @@ try {
                     if (!(Select-String -LiteralPath $log -SimpleMatch "p_min=$expected")) { throw "Expected cutoff $expected" }
                 } elseif (($mode -eq 'on') -ne [bool]$accepted) { throw "Unexpected draft activity for $mode" }
                 $summary.seconds += $seconds
-            } finally { & $launcher stop -Profile ds41f }
+            } finally {
+                try {
+                    if ($locked) {
+                        nvidia-smi -i 0 -rgc
+                        if ($LASTEXITCODE) { throw 'Could not restore automatic GPU clocks.' }
+                    }
+                } finally { & $launcher stop -Profile ds41f }
+            }
         }
     }
     foreach ($arm in $arms) {
@@ -365,6 +412,7 @@ try {
     $env:DS4_N1X_SWEEP_TILES = $tiles
     $env:DS4_N1X_EARLY_GATE = $gate
     $env:DS4_N1X_TRIM_ATTN = $attention
+    $env:DS4_N1X_COMPACT_ATTN = $compact
     $env:DS4_N1X_CHECKPOINT_SWEEP = $checkpoint
     $env:DS4_N1X_CHECKPOINT_HASH = $hash
     $env:DS4_N1X_DECODER_ROWS = $decoderRows

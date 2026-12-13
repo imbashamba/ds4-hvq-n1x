@@ -132,6 +132,7 @@ Set DS4_N1X_BANK_BALANCE=0 to keep resizing with the original proportional split
 Set DS4_N1X_INSPECT_PROMPT=1 before DeepSeek startup to enable localhost POST /apply-template. Off by default.
 Set DS4_N1X_DECODER_ROWS=0 to keep shared reads and disable decoder row pruning.
 Set DS4_N1X_TRIM_ATTN=0 to keep decoder FFN pruning but run all attention layers.
+Set DS4_N1X_COMPACT_ATTN=0 to rebuild dense selection masks during long DeepSeek prefill.
 DeepSeek CUDA skips fully hidden index tiles above 16,384 keys by default. Set DS4_N1X_INDEX_SKIP=0 to disable it.
 Use -MtpMode on|auto|off, -DraftModel <GGUF> and -MtpDraft 1..5 to control drafting.
 DeepSeek CUDA start reads DS4_N1X_PREFILL_ROWS (default 2048). Set DS4_N1X_PREFILL_TARGET_MS

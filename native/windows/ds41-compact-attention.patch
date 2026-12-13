@@ -1,0 +1,196 @@
+--- a/ggml/src/ggml-cuda/fattn.cu
++++ b/ggml/src/ggml-cuda/fattn.cu
+@@ -6,6 +6,71 @@
+ #include "fattn.cuh"
+
+ #if !defined(GGML_USE_MUSA)
++
++// N1X 1017 uses one query per sparse list. Keep physical row order,
++// including wrapped windows and top-k entries hidden by the causal mask.
++static __global__ void ds41_compact_rows(
++        const half * raw, const half * comp, const int * top, int * rows, int * counts,
++        const int nr, const int nc) {
++    ggml_cuda_pdl_sync();
++    constexpr int width = 512;
++    constexpr int window = 128;
++    constexpr int cap = window + width;
++    const int q = blockIdx.x;
++    const int t = threadIdx.x;
++    const int lane = t % 32;
++    const int warp = t / 32;
++    __shared__ int keys[width];
++    __shared__ int offset[8];
++    __shared__ int used;
++    rows += q*cap;
++    top += q*width;
++    raw += int64_t(q)*nr;
++    comp += int64_t(q)*nc;
++    if (!t) used = 0;
++    for (int i = t; i < cap; i += 256) rows[i] = -1;
++    for (int i = t; i < width; i += 256) {
++        const int id = top[i];
++        keys[i] = unsigned(id) < unsigned(nc) && isfinite(__half2float(comp[id])) ? nr + id : INT_MAX;
++    }
++    __syncthreads();
++
++    // Bitonic sort of two candidates per lane.
++    for (int size = 2; size <= width; size *= 2) {
++        for (int step = size/2; step; step /= 2) {
++            const int i = 2*t - (t & (step - 1));
++            const int a = keys[i], b = keys[i + step];
++            keys[i]        = i & size ? max(a, b) : min(a, b);
++            keys[i + step] = i & size ? min(a, b) : max(a, b);
++            __syncthreads();
++        }
++    }
++
++    // Compact the window and sorted selection with the same prefix scan.
++    for (int start = 0; start < nr + width; start += 256) {
++        const int i = start + t;
++        const int j = i - nr;
++        const int id = i < nr ? i : j < width ? keys[j] : INT_MAX;
++        const bool valid = i < nr ? isfinite(__half2float(raw[i])) :
++                id != INT_MAX && (!j || id != keys[j - 1]);
++        const unsigned bits = __ballot_sync(0xffffffff, valid);
++        if (!lane) offset[warp] = __popc(bits);
++        __syncthreads();
++        if (!t) {
++            for (int w = 0; w < 8; ++w) {
++                const int count = offset[w];
++                offset[w] = used;
++                used += count;
++            }
++        }
++        __syncthreads();
++        const int pos = offset[warp] + __popc(bits & ((1u << lane) - 1));
++        if (valid && pos < cap) rows[pos] = id;
++        __syncthreads();
++    }
++    if (!t) counts[q] = min(used, cap);
++    ggml_cuda_pdl_lc();
++}
+
+ // one list per group of ncols1 queries: a column is selected if any query of the group can see it
+ template <int ncols1, bool oob>
+@@ -111,6 +176,18 @@
+     GGML_UNUSED_VARS(mask, indices, counts, n_queries, ncols1, n_kv_max, stream);
+     GGML_ABORT("sparse flash attention is not supported on MUSA");
+ #else
++    if (mask->nb[1] == 0 && mask->src[8] && mask->src[9]) {
++        GGML_ASSERT(ncols1 == 1 && n_kv_max == 640);
++        const auto * raw = mask->src[0];
++        const auto * top = mask->src[8];
++        const auto * comp = mask->src[9];
++        ggml_cuda_kernel_launch_params params(dim3(n_queries), dim3(256), 0, stream);
++        ggml_cuda_kernel_launch(ds41_compact_rows, params,
++                (const half *) raw->data, (const half *) comp->data, (const int *) top->data,
++                indices, counts, int(raw->ne[0]), int(comp->ne[0]));
++        CUDA_CHECK(cudaGetLastError());
++        return;
++    }
+     const int64_t s31 = mask->nb[1] / sizeof(half);
+     const int64_t s33 = mask->nb[3] / sizeof(half);
+     const dim3 blocks_num((n_queries + ncols1 - 1)/ncols1, mask->ne[3], 1);
+@@ -620,6 +697,23 @@
+
+     const int cc = ggml_cuda_info().devices[device].cc;
+
++    // Slots 8 and 9 carry the N1X selector and its original causal mask.
++    if (dst->src[8]) {
++        const auto * ids = dst->src[8];
++        const auto * comp = dst->src[9];
++        const int64_t nt = Q->ne[1];
++        const bool compact = cc == GGML_CUDA_CC_GB10 && gqa_opt_applies && !kv_rows &&
++            Q->ne[0] == 512 && Q->ne[2] == 64 && Q->ne[3] == 1 && nt > 32 &&
++            K->ne[0] == 512 && K->ne[2] == 1 && K->ne[3] == 1 && K == V && K->type == GGML_TYPE_F16 &&
++            mask->type == GGML_TYPE_F16 && comp && comp->type == GGML_TYPE_F16 &&
++            mask->ne[0] >= 128 && mask->ne[0] + comp->ne[0] == n_kv && n_kv >= 16*640 &&
++            ids->type == GGML_TYPE_I32 && ids->ne[0] == 512 &&
++            ggml_nrows(mask) == nt && ggml_nrows(comp) == nt && ggml_nrows(ids) == nt &&
++            ggml_is_contiguous(ids) && ggml_is_contiguous(mask) && ggml_is_contiguous(comp) &&
++            ggml_get_op_params_i32(dst, 4) == 640 && ggml_get_op_params_f32(dst, 2) == 0;
++        return compact ? BEST_FATTN_KERNEL_MMA_F16 : BEST_FATTN_KERNEL_NONE;
++    }
++
+     switch (K->ne[0]) {
+         case  40:
+         case  64:
+@@ -824,6 +918,30 @@
+
+ void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
+     ggml_cuda_set_device(ctx.device);
++    if (dst->src[8]) {
++        // Only finite (zero bias) entries survive compaction. Broadcast
++        // one zero row for the original sparse MMA mask loads.
++        GGML_ASSERT(ggml_cuda_get_best_fattn_kernel(ctx.device, dst) == BEST_FATTN_KERNEL_MMA_F16);
++        static const bool logged = (fprintf(stderr, "ds41: compact attention active at %lld queries x %lld keys\n",
++                (long long) dst->src[0]->ne[1], (long long) dst->src[1]->ne[1]), true);
++        GGML_UNUSED(logged);
++        ggml_tensor op = *dst;
++        ggml_tensor mask = *op.src[3];
++        mask.ne[0] = op.src[1]->ne[1];
++        mask.nb[1] = mask.nb[2] = mask.nb[3] = 0;
++        mask.src[0] = op.src[3];
++        mask.src[8] = op.src[8];
++        mask.src[9] = op.src[9];
++        ggml_cuda_pool_alloc<half> zero(ctx.pool());
++        zero.alloc(mask.ne[0]);
++        CUDA_CHECK(cudaMemsetAsync(zero.ptr, 0, mask.ne[0]*sizeof(half), ctx.stream()));
++        mask.data = zero.ptr;
++        op.src[3] = &mask;
++        GGML_ASSERT(ggml_cuda_flash_attn_ext_mma_f16_shall_use_sparse(
++                ggml_cuda_info().devices[ctx.device].cc, &op, 1, 8));
++        ggml_cuda_flash_attn_ext_mma_f16_case<512, 512, 1, 8>(ctx, &op);
++        return;
++    }
+     switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+         case BEST_FATTN_KERNEL_NONE:
+             GGML_ABORT("fatal error");
+--- a/src/models/deepseek41.cpp
++++ b/src/models/deepseek41.cpp
+@@ -759,13 +759,39 @@
+             cb(comp_k, "comp_k", il);
+             ggml_tensor * k_all = ggml_concat(ctx0, raw_k, comp_k, 2);
+
+-            ggml_tensor * sel_mask = all_rows ? ci.kq_mask : build_top_k_mask(ci.kq_mask, top_k, "comp_top_k_mask", il);
+-            ggml_tensor * kq_mask  = ggml_concat(ctx0, raw_mask, sel_mask, 0);
+-            cb(kq_mask, "comp_kq_mask", il);
+-
+-            // at most window + top-k visible columns per query: lets CUDA FA gather only those
++            // At 512 dimensions CUDA gathers one sorted list per query.
++            // Only bypass dense masks on wide tiles at long context.
+             const int64_t n_kv_max = sparse ? std::min<int64_t>(raw_mask->ne[0], hparams.n_swa) + k_sel : 0;
+-            out = build_attn_mha(q, k_all, k_all, nullptr, kq_mask, nullptr, layer.attn_sinks, nullptr, n_kv_max, kq_scale, il);
++            bool direct = sparse && cparams.flash_attn && cparams.offload_kqv &&
++                    !all_rows && n_embd_head == 512 && n_head == 64 && k_sel == 512 && hparams.n_swa == 128 &&
++                    n_stream == 1 && nt >= 256 && n_raw >= 128 && n_comp >= 32768 &&
++                    (n_raw + n_comp) % 256 == 0 && k_all->type == GGML_TYPE_F16 &&
++                    raw_mask->type == GGML_TYPE_F16 && ci.kq_mask->type == GGML_TYPE_F16 &&
++                    ggml_is_contiguous(raw_mask) && ggml_is_contiguous(ci.kq_mask) && ggml_is_contiguous(top_k) &&
++                    hparams.f_max_alibi_bias == 0 && !hparams.attn_soft_cap &&
++                    dsv41_env_on("DS4_N1X_COMPACT_ATTN") && model.dev_layer(il) && std::string(ggml_backend_dev_name(model.dev_layer(il))).find("CUDA") == 0;
++            if (direct) {
++                auto * qp = ggml_permute(ctx0, q, 0, 2, 1, 3);
++                auto * kp = ggml_permute(ctx0, k_all, 0, 2, 1, 3);
++                auto * fa = ggml_flash_attn_ext(ctx0, qp, kp, kp, raw_mask, kq_scale, 0, 0);
++                ggml_flash_attn_ext_add_sinks(fa, layer.attn_sinks);
++                ggml_flash_attn_ext_set_n_kv_max(fa, n_kv_max);
++                ggml_prec_set_acc(fa, GGML_PREC_F32);
++                fa->src[8] = top_k;
++                fa->src[9] = ci.kq_mask;
++                direct = ggml_backend_dev_supports_op(model.dev_layer(il), fa);
++                if (direct) {
++                    res->add_fused_node({LLM_FUSED_OP_FLASH_ATTN, fa, il});
++                    out = ggml_reshape_2d(ctx0, fa, n_embd_head*n_head, nt);
++                    ggml_build_forward_expand(gf, out);
++                }
++            }
++            if (!direct) {
++                ggml_tensor * sel_mask = all_rows ? ci.kq_mask : build_top_k_mask(ci.kq_mask, top_k, "comp_top_k_mask", il);
++                ggml_tensor * kq_mask  = ggml_concat(ctx0, raw_mask, sel_mask, 0);
++                cb(kq_mask, "comp_kq_mask", il);
++                out = build_attn_mha(q, k_all, k_all, nullptr, kq_mask, nullptr, layer.attn_sinks, nullptr, n_kv_max, kq_scale, il);
++            }
+         }
+         if (k_rot) {
+             out = llama_mul_mat_hadamard(ctx0, out, k_rot);

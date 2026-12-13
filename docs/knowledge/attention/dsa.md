@@ -10,6 +10,16 @@ Wide appends reuse index keys across many queries. Stride the temporary score ma
 
 ## Validated and rejected techniques
 
+On N1X 1017 the 512-wide sparse MMA kernel gathers one list per query.
+The eight-query union belongs to the 256-wide variant. Use the original
+causal mask to filter 512 unsorted IDs, sort and deduplicate them, then
+prepend visible physical window rows. A broadcast zero row suffices for
+the retained binary mask loads. This requires zero bias on visible rows.
+The general indexed-row interface lost even with precomputed IDs.
+[CUDA stages and session checks](../../evidence/experiments/n1x-1017-ssd.md#compact-sparse-attention)
+support direct lists for single-stream prefill with ≥256 queries and
+≥32,768 compressed keys. Keep shorter inputs on the original path.
+
 On N1X DeepSeek 1017 zero-output sweeps, stop a tile after the first
 attention whose entire FFN expires before the checkpoint. Keep its key
 writes. Later layers share compressed keys and their raw windows expire.

@@ -54,13 +54,12 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    saved 5.5% mean Guide and 1.9% mean Operations initial prefill time.
    One Operations pair regressed 5.2%. Live state, logits, checkpoints
    and both divergent restores matched. Enabled with decoder pruning.
-6. [ ] **Feed compact indices to sparse FlashAttention.** Wide prefill builds
-   dense masks and CUDA reconstructs indices. At 2,048 queries × 65,536 keys,
-   F16 mask storage is 256 MiB versus 4 MiB for 512 int32 IDs per query
-   before unions. Profile mask, compaction, concatenation and attention
-   separately on 64K/128K prefixes. Preserve sorted IDs, per-query validity,
-   sinks, padding and the 128-row window. Adapt the [FlashMLA interface](https://github.com/deepseek-ai/FlashMLA)
-   to SM 12.1. Check dispatch before assuming kernel compatibility.
+6. [x] **Feed compact indices to sparse FlashAttention.** Reuse the SM 12.1
+   single-query gather with sorted visible IDs, sinks and the raw window.
+   [Two orders](evidence/experiments/n1x-1017-ssd.md#compact-sparse-attention)
+   saved 8.6% and 1.9% on cached prefill at 58,794 reused tokens. Both
+   20K comparisons lost. Enable at 32,768 compressed keys and 256 queries.
+   Keep clock locking optional and confined to benchmarks.
 7. [ ] **Evaluate sampled DSpark proposals.** The 1017 sidecar has no Markov
    head. It proposes argmax and verifies by target sample-and-match.
    Estimate overlap using the existing ten draft candidates. For nonzero
