@@ -78,7 +78,10 @@ static inline int nanosleep(const struct timespec *ts, struct timespec *remainin
 #include <direct.h>
 #define mkdir(path, mode) _mkdir(path)
 #define MADV_WILLNEED 1
+#define MADV_SEQUENTIAL 2
 static inline int madvise(void *addr, size_t len, int advice) {
+    // Windows sets sequential access at file open, before mapping.
+    if (advice == MADV_SEQUENTIAL) { return 0; }
     if (advice != MADV_WILLNEED) { errno = EINVAL; return -1; }
     WIN32_MEMORY_RANGE_ENTRY range = {addr, len};
     return PrefetchVirtualMemory(GetCurrentProcess(), 1, &range, 0) ? 0 : -1;

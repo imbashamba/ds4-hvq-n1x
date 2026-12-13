@@ -3624,9 +3624,12 @@ extern "C" int ds4_mmq_ling31_prefill_attn_pipe(
                        : ling31_fattn_pipe_kernel<false, false, L31Keys::Split>;
     }
     static const bool ready = [] {
-        for (auto fn : {ling31_fattn_pipe_kernel<false>, ling31_fattn_pipe_kernel<true>,
-                        ling31_fattn_pipe_kernel<false, false, L31Keys::Split>,
-                        ling31_fattn_pipe_kernel<true, false, L31Keys::Split>}) {
+        const decltype(kernel) kernels[] = {
+            ling31_fattn_pipe_kernel<false>, ling31_fattn_pipe_kernel<true>,
+            ling31_fattn_pipe_kernel<false, false, L31Keys::Split>,
+            ling31_fattn_pipe_kernel<true, false, L31Keys::Split>
+        };
+        for (auto fn : kernels) {
             if (cudaFuncSetAttribute(fn, cudaFuncAttributeMaxDynamicSharedMemorySize, L31_PF_SMEM) != cudaSuccess) {
                 return false;
             }

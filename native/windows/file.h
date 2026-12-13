@@ -52,6 +52,28 @@ static inline int ds4_temp_fd(const char *dir) {
     return -1;
 }
 
+/* Reserve disk space for cold rows without writing gigabytes of zeros. */
+static inline int ds4_spill_fd(const char *dir, int64_t bytes) {
+    char root[MAX_PATH];
+    if (!GetVolumePathNameA(dir, root, MAX_PATH) || GetDriveTypeA(root) == DRIVE_RAMDISK) {
+        return -1;
+    }
+    int fd = ds4_temp_fd(dir);
+    if (fd < 0) { return -1; }
+
+    HANDLE file = (HANDLE)_get_osfhandle(fd);
+    FILE_ALLOCATION_INFO alloc;
+    alloc.AllocationSize.QuadPart = bytes;
+    FILE_END_OF_FILE_INFO end;
+    end.EndOfFile.QuadPart = bytes;
+    if (!SetFileInformationByHandle(file, FileAllocationInfo, &alloc, sizeof(alloc)) ||
+        !SetFileInformationByHandle(file, FileEndOfFileInfo, &end, sizeof(end))) {
+        _close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static inline FILE *ds4_temp_stream(void) {
     char dir[MAX_PATH];
     DWORD n = GetTempPathA(sizeof(dir), dir);

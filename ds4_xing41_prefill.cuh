@@ -603,8 +603,7 @@ extern "C" bool ds4_gpu_xing41_prefill(xing_gpu_graph *g, const xing_gpu_weights
     }
     unsigned cold = pos > g->hot ? pos - g->hot : 0;
     if (pos + n > g->hot && (pos + n - g->hot) / 256 > cold / 256) {
-        if (fdatasync(g->fd) != 0) { return false; }
-        (void)posix_fadvise(g->fd, 0, 0, POSIX_FADV_DONTNEED);
+        if (!xing_flush(g->fd)) { return false; }
     }
     g->position = pos + n;
     g->resume_mtp = false;

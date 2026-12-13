@@ -8,9 +8,22 @@
 #include <cmath>
 #include <fcntl.h>
 #include <mutex>
+#ifndef _WIN32
 #include <sys/vfs.h>
 #include <linux/magic.h>
+#endif
 #include <unistd.h>
+
+static bool xing_flush(int fd) {
+#ifdef _WIN32
+    return _commit(fd) == 0;
+#else
+    if (fdatasync(fd) != 0) { return false; }
+    (void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    return true;
+#endif
+}
+
 struct xing_gpu_layer {
 #define XING_POINTER(f, name, type, bytes) const uint8_t *f;
     XING_BASE(XING_POINTER)
@@ -187,6 +200,10 @@ extern "C" xing_gpu_graph *ds4_gpu_xing41_create(uint32_t ctx, uint32_t cap, con
             ds4_gpu_xing41_free(g);
             return nullptr;
         }
+#ifdef _WIN32
+        g->fd = ds4_spill_fd(dir, (int64_t)layers * ctx * XING_LATENT);
+        if (g->fd < 0) {
+#else
         std::string pattern = std::string(dir) + "/xing-mla-XXXXXX";
         g->fd = mkstemp(pattern.data());
         if (g->fd < 0) {
@@ -196,12 +213,15 @@ extern "C" xing_gpu_graph *ds4_gpu_xing41_create(uint32_t ctx, uint32_t cap, con
         struct statfs fs;
         if (unlink(pattern.c_str()) != 0 || fstatfs(g->fd, &fs) != 0 || fs.f_type == TMPFS_MAGIC ||
             fs.f_type == RAMFS_MAGIC || posix_fallocate(g->fd, 0, (off_t)layers * ctx * XING_LATENT) != 0) {
+#endif
             fprintf(stderr, "ds4: Xing requires disk-backed spill space for %llu bytes in %s\n",
                     (unsigned long long)layers * ctx * XING_LATENT, dir);
             ds4_gpu_xing41_free(g);
             return nullptr;
         }
+#ifndef _WIN32
         (void)posix_fadvise(g->fd, 0, 0, POSIX_FADV_RANDOM);
+#endif
     }
     if (mtp) {
         g->mtp_work = ds4_gpu_tensor_alloc(sizeof(xing_mtp_work));
@@ -516,9 +536,7 @@ extern "C" bool ds4_gpu_xing41_token(xing_gpu_graph *g, const xing_gpu_weights *
         if (!xing_block(g, w->layer[il], il, pos, s, stream))
             return false;
     if (pos >= g->hot && ((pos - g->hot + 1) % 256) == 0) {
-        if (fdatasync(g->fd) != 0)
-            return false;
-        (void)posix_fadvise(g->fd, 0, 0, POSIX_FADV_DONTNEED);
+        if (!xing_flush(g->fd)) { return false; }
     }
     if (logits || g->mtp_work) {
         float *hidden = g->mtp_work ? ((xing_mtp_work *)g->mtp_work->ptr)->last_hidden : s->x;
