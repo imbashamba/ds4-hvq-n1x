@@ -41,4 +41,10 @@ if ($Smoke) {
         "$objs/llama-mmap.cpp.obj", "$objs/llama-impl.cpp.obj", "$build/src/llama.lib",
         "$build/ggml/src/ggml-base.lib", "$build/ggml/src/ggml.lib")
     Invoke-Checked "$Out/test_expert_io.exe" @("$PSScriptRoot/../../tests/fixtures/ds41/vq/v3_12b.blob")
+    if (-not $CpuOnly) {
+        Invoke-Checked clang-cl @('/nologo', '/O2', '/MD', '/std:c++17', '/EHsc', "-I$src/ggml/include",
+            "$PSScriptRoot/test_ds41_index.cpp", "/Fo$Out/test_ds41_index.obj", '/link', "/OUT:$Out/test_ds41_index.exe",
+            "$build/ggml/src/ggml-base.lib", "$build/ggml/src/ggml-cuda/ggml-cuda.lib", "$build/ggml/src/ggml.lib")
+        Invoke-Checked "$Out/test_ds41_index.exe" @()
+    }
 }

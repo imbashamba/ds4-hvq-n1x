@@ -29,6 +29,7 @@ ATTENTION_PATCH = WINDOWS / "ds41-trim-attention.patch"
 COMPACT_PATCH = WINDOWS / "ds41-compact-attention.patch"
 EXTRA_PATCH = WINDOWS / "ds41-extra-banks.patch"
 OVERLAP_PATCH = WINDOWS / "ds41-overlap-reads.patch"
+STABLE_PATCH = WINDOWS / "ds41-stable-index.patch"
 HEADERS = ("ds41_cache_policy.hpp", "ds41_expert_read.hpp", "ds41_expert_upload.hpp")
 
 
@@ -67,7 +68,7 @@ def check_upgrade(source, test, crlf):
     update()
     latest = snapshot(test)
     # Check each recent upgrade independently, including the two-tile build.
-    recent = (OVERLAP_PATCH, EXTRA_PATCH, COMPACT_PATCH, ATTENTION_PATCH, GATE_PATCH,
+    recent = (STABLE_PATCH, OVERLAP_PATCH, EXTRA_PATCH, COMPACT_PATCH, ATTENTION_PATCH, GATE_PATCH,
               CHECKPOINT_PATCH, BANK_PATCH, INSPECT_PATCH, ADAPTIVE_PATCH,
               FOUR_PATCH, PREDICT_PATCH, DECODER_PATCH, SWEEP_PATCH, INDEX_PATCH, ROUTES_PATCH)
 

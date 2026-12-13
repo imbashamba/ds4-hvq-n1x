@@ -10,6 +10,13 @@ Wide appends reuse index keys across many queries. Stride the temporary score ma
 
 ## Validated and rejected techniques
 
+On N1X 1017, sorting selected IDs fixes gather order but cannot fix
+membership when scores tie at the cutoff. Direct lightning indexer scores
+use the existing radix path in place of CUDA DeviceTopK so lower columns
+win ties. Compare sorted ID sets on identical scores. The
+[CUDA smoke test](../../../native/windows/test_ds41_index.cpp) covers
+widths 1–4 and a masked winner. [Guide trace and replay](../../evidence/experiments/n1x-1017-ssd.md#guide-attention-cutoff-ties)
+
 On N1X 1017 the 512-wide sparse MMA kernel gathers one list per query.
 The eight-query union belongs to the 256-wide variant. Use the original
 causal mask to filter 512 unsorted IDs, sort and deduplicate them, then

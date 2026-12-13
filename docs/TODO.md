@@ -89,9 +89,10 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
 12. [x] **Submit predicted reads earlier.** [Overlap the last confirmed read](evidence/experiments/n1x-1017-ssd.md#overlap-the-last-confirmed-read).
     Rust decode improved in both orders at both cache sizes. The clean
     57.25 GiB build saved 1.2% on decode with unchanged read volume.
-13. [ ] **Trace the sampled Guide variation.** At fixed 54 GiB, capture the
-    layer 31 MoE output and layer 32 attention inputs and output around
-    lookup 8,550. Both answer variants also occurred across live resizing.
+13. [x] **Trace the sampled Guide variation.** At lookup 8,550 two layer 32
+    [attention rows tied for last place](evidence/experiments/n1x-1017-ssd.md#guide-attention-cutoff-ties).
+    Radix selection chose the lower ID in 33/33 replays. Two fresh 54 GiB
+    runs matched both answers, draft counts and all six checkpoints.
 14. [x] **Measure missing prediction coverage.** [Third choices](evidence/experiments/n1x-1017-ssd.md#third-ranked-expert-prediction)
     were useful 44–54% of the time. Adaptive reads added 2.30–2.37 GB
     without a repeatable decode gain. Keep one prediction from two ranks.

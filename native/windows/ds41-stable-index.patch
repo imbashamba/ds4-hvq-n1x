@@ -1,0 +1,14 @@
+diff --git a/ggml/src/ggml-cuda/top-k.cu b/ggml/src/ggml-cuda/top-k.cu
+--- a/ggml/src/ggml-cuda/top-k.cu
++++ b/ggml/src/ggml-cuda/top-k.cu
+@@ -354,7 +354,9 @@
+         }
+     }
+
+-    if (nrows > GGML_CUDA_TOP_K_NROWS_THRESHOLD) {
++    // DeviceTopK can change membership on a cutoff tie. Match the wide
++    // lightning indexer path, which takes the lowest tied columns first.
++    if (src0->op == GGML_OP_LIGHTNING_INDEXER || nrows > GGML_CUDA_TOP_K_NROWS_THRESHOLD) {
+         top_k_radix_cuda(pool, src0_d, dst_d, ncols, nrows, k, stream);
+         return;
+     }
