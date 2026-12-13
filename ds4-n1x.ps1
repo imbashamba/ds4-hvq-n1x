@@ -129,6 +129,7 @@ The DSpark confidence cutoff defaults to 0.55. Set LLAMA_ARG_SPEC_DRAFT_P_MIN=0 
 With the default DSpark profile, one active prompt can share reads across up to four 2048-row tiles. Set DS4_N1X_LAYER_SWEEP=0 to disable.
 DeepSeek can resize the expert cache between 47.5 and 57.25 GiB when memory permits.
 Set DS4_N1X_EXTRA_BANKS=0 to cap it at 54 GiB or DS4_N1X_ADAPTIVE_CACHE=0 for prior automatic sizing.
+The adaptive worker polls GPU and host memory every second. Set DS4_N1X_BUDGET_NOTIFY=0 to disable extra CUDA wakeups.
 Set DS4_N1X_BANK_BALANCE=0 to keep resizing with the original proportional split across expert groups.
 Set DS4_N1X_INSPECT_PROMPT=1 before DeepSeek startup to enable localhost POST /apply-template. Off by default.
 Set DS4_N1X_DECODER_ROWS=0 to keep shared reads and disable decoder row pruning.

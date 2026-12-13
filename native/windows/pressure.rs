@@ -3,6 +3,10 @@ const LOW_MIB: i64 = 4096;
 const HIGH_MIB: i64 = 8192;
 const STABLE_POLLS: u32 = 5;
 
+#[cfg(windows)]
+#[path = "budget.rs"]
+mod budget;
+
 // (layers, bytes per expert triplet, slot change). Fitted on Guide and Rust.
 // Apply as a set only to the seven 1017 UD-IQ2_XXS banks.
 const BANKS: [(usize, usize, i32); 7] = [
@@ -47,67 +51,6 @@ unsafe extern "C" fn n1x_cache_next(
     }
     *stable = 0;
     level + 1
-}
-
-// WDDM reports a larger CUDA budget that did not track VMM releases.
-// Read device-wide dedicated memory from the system NVML driver instead.
-#[cfg(windows)]
-mod nvml {
-    use std::ffi::{c_char, c_void};
-    use std::sync::OnceLock;
-
-    #[repr(C)]
-    #[derive(Default)]
-    struct Memory {
-        total: u64,
-        free: u64,
-        used: u64,
-    }
-
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn LoadLibraryExA(path: *const c_char, file: *mut c_void, flags: u32) -> *mut c_void;
-        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *mut c_void;
-    }
-
-    type Init = unsafe extern "C" fn() -> i32;
-    type Device = unsafe extern "C" fn(u32, *mut usize) -> i32;
-    type Query = unsafe extern "C" fn(usize, *mut Memory) -> i32;
-
-    // The dedicated server owns one NVML reference for its process lifetime.
-    unsafe fn open() -> Option<(usize, Query)> {
-        const SYSTEM32: u32 = 0x800;
-        let lib = LoadLibraryExA(c"nvml.dll".as_ptr(), std::ptr::null_mut(), SYSTEM32);
-        if lib.is_null() {
-            return None;
-        }
-        let init = GetProcAddress(lib, c"nvmlInit_v2".as_ptr());
-        let device = GetProcAddress(lib, c"nvmlDeviceGetHandleByIndex_v2".as_ptr());
-        let query = GetProcAddress(lib, c"nvmlDeviceGetMemoryInfo".as_ptr());
-        if init.is_null() || device.is_null() || query.is_null() {
-            return None;
-        }
-        let mut handle = 0;
-        if std::mem::transmute::<_, Init>(init)() != 0
-            || std::mem::transmute::<_, Device>(device)(0, &mut handle) != 0
-        {
-            return None;
-        }
-        Some((handle, std::mem::transmute::<_, Query>(query)))
-    }
-
-    #[no_mangle]
-    extern "C" fn n1x_gpu_free_mib() -> i64 {
-        static DRIVER: OnceLock<Option<(usize, Query)>> = OnceLock::new();
-        let Some((device, query)) = *DRIVER.get_or_init(|| unsafe { open() }) else {
-            return -1;
-        };
-        let mut memory = Memory::default();
-        if unsafe { query(device, &mut memory) } != 0 || memory.free > memory.total {
-            return -1;
-        }
-        (memory.free >> 20) as i64
-    }
 }
 
 #[cfg(test)]

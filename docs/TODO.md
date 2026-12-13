@@ -74,10 +74,10 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
    found KV differences from the first generated position. Splitting the
    last batch disagreed with single-row decoding from the start. Keep
    verification unchanged. [MarginGate](https://arxiv.org/abs/2605.30218)
-9. [ ] **Add memory-budget notifications.** Probe Windows CUDA over-budget
-   callbacks, wake the worker and recheck dedicated, shared and host pressure.
-   Keep polling and 4/8 GiB hysteresis. Verify delayed release during prefill,
-   recovery, unavailable notifications and competing allocations.
+9. [x] **Add memory-budget notifications.** [Live pressure checks](evidence/experiments/n1x-1017-ssd.md#cuda-budget-notifications)
+   confirmed delayed release, stale request cancellation and recovery.
+   Keep one-second polling and 4/8 GiB hysteresis. Driver registration
+   worked. Only synthetic events exercised early wakeup.
    [RTX Spark memory guide](https://docs.nvidia.com/rtx-spark/rtx-spark-porting-guide/latest/uma/umacuda.html)
 10. [x] **Profile Blackwell expert kernels.** [Route replay and full sessions](evidence/experiments/n1x-1017-ssd.md#blackwell-expert-tiles)
     ruled out two-block sharing. TMA staging varied by shape.

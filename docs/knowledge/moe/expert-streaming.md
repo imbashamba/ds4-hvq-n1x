@@ -21,6 +21,13 @@ Compare with `bench-dspark.ps1 -Compare ExpertBanks`.
 
 On a single RTX Spark N1X with the default three-slot 1017 DSpark profile, [54 GiB of expert slots](../../evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache) cut mean decode time 6.2–8.8% versus about 47.5 GiB. Preserve bank addresses for graph replay. Synchronize at batch boundaries, unmap trailing slots and retire their LRU entries before resuming. Refill new slots as misses. Use dedicated memory for pressure decisions because the Windows CUDA budget missed releases. Identical answers, reuse and draft counts survived a live shrink and recovery. [Backing](../../../native/windows/ds41-adaptive-cache.patch) · [Threshold tests](../../../native/windows/pressure.rs) · Compare with `bench-dspark.ps1 -Compare ExpertCache`.
 
+On Windows N1X, CUDA over-budget events wake the [pressure worker](../../../native/windows/budget.rs).
+Poll every second even with callbacks. A competing allocation left only
+3,940 MiB dedicated free while the process still had 16,816 MiB of local
+budget. Recheck both Windows segments, NVML and host headroom after
+acquiring the bank lock. A prefill can outlast the competing allocation.
+Count only scheduled polls toward growth. [Live pressure checks](../../evidence/experiments/n1x-1017-ssd.md#cuda-budget-notifications)
+
 For balanced 1017 banks with 85.25 GiB dedicated free at allocation,
 [one more step](../../evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
 removed 0.86–1.54 s of decode read waits for 3,342 MiB more mapped.

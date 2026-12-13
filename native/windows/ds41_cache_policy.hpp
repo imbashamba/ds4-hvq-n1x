@@ -16,6 +16,10 @@ struct n1x_prefill_controller { int32_t target_ms; uint32_t short_turns; double 
 struct n1x_loop_window { int32_t first, count; };
 extern "C" {
 int64_t n1x_gpu_free_mib();
+struct n1x_pressure;
+n1x_pressure * n1x_pressure_open();
+void n1x_pressure_close(n1x_pressure *);
+int32_t n1x_pressure_step(n1x_pressure *, int32_t level, int32_t ceiling, uint32_t * stable, int64_t * gpu);
 int32_t n1x_bank_shift(size_t index, size_t layers, size_t bytes);
 int32_t n1x_cache_next(int32_t level, int32_t ceiling, int64_t free_mib, uint32_t * stable);
 n1x_prefill_controller n1x_prefill_init();

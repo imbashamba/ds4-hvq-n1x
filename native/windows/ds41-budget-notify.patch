@@ -1,0 +1,26 @@
+diff --git a/src/llama-moe-cache.cpp b/src/llama-moe-cache.cpp
+--- a/src/llama-moe-cache.cpp
++++ b/src/llama-moe-cache.cpp
+@@ -469,17 +469,16 @@
+     void watch() {
+         int level = ceiling;
+         uint32_t stable = 0;
++        std::unique_ptr<n1x_pressure, decltype(&n1x_pressure_close)> pressure(n1x_pressure_open(), n1x_pressure_close);
+         while (!stop.load()) {
+-            std::this_thread::sleep_for(std::chrono::seconds(1));
+-            const int64_t free = n1x_gpu_free_mib();
+-            const int next = n1x_cache_next(level, ceiling, free, &stable);
+-            if (next == level) continue;
++            int64_t now;
++            const int next = n1x_pressure_step(pressure.get(), level, ceiling, &stable, &now);
++            if (next == level || stop.load()) continue;
+
+             // Decode can take seconds. Recheck pressure at the batch boundary.
+             std::lock_guard<std::mutex> guard(bank_mutex);
+             if (stop.load()) break;
+-            const int64_t now = n1x_gpu_free_mib();
+-            if (n1x_cache_next(level, ceiling, now, nullptr) != next) continue;
++            if (n1x_pressure_step(pressure.get(), level, ceiling, nullptr, &now) != next) continue;
+             if (!resize_banks(devices.front().buf.get(), next)) {
+                 fprintf(stderr, "ds41: cache resize failed, keeping %d MiB\n", budget_mib[level]);
+                 continue;
