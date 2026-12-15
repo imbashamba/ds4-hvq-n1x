@@ -74,6 +74,120 @@ $dir = "$HOME/models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant"
 .\target\stc-test\ds4-stc.exe long $dir 3 16384 10
 ```
 
+## 1214 correctness and CUDA checks on N1X
+
+The earlier measurements below used the wrong attention layout on
+layers 37–39 and are historical. The installed 1214 config specifies
+ratios 0 for layers 0–1, 2 for 2–19, 1 for 20–39 and 0 for DSpark
+40–42. Selector 36 continues to serve the last three target layers,
+including the layers used for DSpark taps. Validate every ratio, the
+window and the four KV sources at load.
+
+On the 37-token route question, a temporary per-layer trace compared the
+Rust host against the [single-token Python probe](../../../tests/stc_1214/probe.py)
+with the original CUDA library. The last prompt row's relative L2 difference
+jumped from 3.38e-6 after layer 36 to 0.305 after 37. Restoring the three
+layers' compressed KV, selection and rotary settings moved the logit gap
+between `18` and `25` from 0.43164 to 1.83204 (Python 1.83206).
+The scheduling gap moved from 0.35629 to 0.23050 (Python 0.23050).
+These checks align the implementation with the checkpoint. The model
+still chose the wrong direct answers, `18` and `12`. Plain greedy decode
+and DSpark depth three agreed on all four short answer sequences.
+
+With explicit calculation steps and enough output budget, the same
+weights returned `25` and `93`. The original ledger question took 95
+tokens to finish. With job durations and prerequisites separated, the
+model gave finish times 6, 8, 11 and 14, then the requested bare `14`.
+These are different prompts. The server does not rewrite questions.
+
+### CUDA expert decoding
+
+The 57-byte rANS table has symbols 0–19. Signed odd levels fit in one
+byte. Write four at a time into the first quarter of each output row,
+then apply its FP16 scale in FP32 before the existing inverse transform.
+The 95-byte path stores four floats. Fused decode loads four activations
+at once and preserves the original FMA order. No conversion or extra
+persistent allocation is required.
+
+On N1X with CUDA 13.5 and Boost wall power, four alternating isolated
+trials using repeated layer 0 W1 blocks gave 1.24–1.28 ms for the original
+46,080-block unpack, 0.83–0.86 ms for vector stores and 0.73–0.76 ms for
+signed bytes. Six-expert fused decode took 2.44–2.59 vs 2.06–2.20 ms.
+The isolated FP32 outputs matched. The live parity test also checks
+1,025 real blocks at each rate against the scalar Rust decoder.
+
+The same release host with the corrected ratios ran the 8,192-token
+`long` fixture twice in fresh processes. Only the CUDA DLL changed
+(original from `45cdc177`, then updated). Both used 48 GiB of expert
+cache, DSpark depth three and automatic clocks. All seven target score
+hashes, greedy outputs, accepted counts and prefix hits matched.
+
+| N1X, 1214 STC-1.5 | Original CUDA | Updated CUDA |
+| --- | ---: | ---: |
+| Initial prefill, s | 275.19 | 184.79 |
+| Initial prefill, tokens/s | 29.77 | 44.33 |
+| Routed experts, s | 149.85 | 107.73 |
+| Expert misses | 7,684 | 7,684 |
+| Direct reads, s | 9.86 | 9.73 |
+| Resend prefill, s | 0.30 | 0.28 |
+| Follow-up prefill, s | 3.96 | 3.17 |
+| Total decode across three replies, s | 3.485 | 3.017 |
+
+One corrected pair. Expert timing accounts for about 42 of the 90 s
+wall difference. Other variation remains unresolved. Before the layout
+fix the same CUDA change also improved a reverse-order 4,717-token run
+(173.30 to 144.77 s prefill and 11.128 to 10.784 s for 29-token decode).
+That run cannot establish corrected-model rates.
+
+### Replaying layers on 1214
+
+[Diagnostic tests](replay.rs) reproduce the [1017 trial](../../../docs/evidence/experiments/n1x-layer-loop-2026-11-30.md)
+on layers 15–18. Two visits share weights and layer 14's selection,
+keep separate raw KV, and rewind rejected rows together. Hidden LoopCD
+adds 0.15 times the difference between visits to the second output
+before the next layer. The second pre-mix carries forward. This code
+compiles only in tests. The stock server has no replay switch.
+
+On the corrected 8K fixture, two visits with guidance passed retrieval,
+resend and follow-up. Prefill took 208.59 s vs 184.79 s stock. Short
+decodes totaled 3.256 vs 3.017 s. This single comparison used a test
+binary for replay and a release binary with profiling for stock.
+
+The 12-token screen checks reuse and reports answers. A test pass does
+not imply correct arithmetic. All three modes (stock, two visits, two
+visits with guidance) answered `17+25` correctly and the toll question
+incorrectly. All three hit the ledger cap. On scheduling stock returned
+`12`, while both replay arms hit the cap.
+
+The single-prefill sweep retains each block's incoming selection and
+reuses the initial prefix. It tests later blocks first so earlier
+compressors can overwrite their banks on subsequent trials. Each trial
+starts at position zero. A range crossing a source, such as 19–22,
+would need separate compressed history for a second visit during decode.
+
+| Four-layer interval | First choice for 17+25 | Toll gap to 25 | Scheduling first choice |
+| --- | --- | ---: | --- |
+| Stock | 42 | 1.832 | 12 |
+| 9–12 | 42 | 0.701 | 17 |
+| 15–18 | 42 | 2.724 | Let |
+| 19–22 | 42 | 2.021 | Let |
+| 24–27 | 17 | 2.042 | 11 |
+| 32–35 | 42 | 1.676 | 17 |
+
+The table uses strength 0.15. Every interval favored `18` on tolls,
+also at strength zero. A smaller logit gap indicates a closer second
+choice only if the expected token ranked second. First-token results
+cannot grade explanations or establish an optimal range.
+
+Run live tests serially after stopping other GPU jobs. The score trace
+uses test-only memory and writes no logits to disk.
+
+```powershell
+$env:STC_ROOT = "$HOME/models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant"
+$env:Path = "$PWD/target/stc-test;$env:CUDA_PATH/bin/arm64;$env:Path"
+cargo test --locked --release --manifest-path native/windows/stc/Cargo.toml --target-dir target/stc-build -- --ignored --test-threads=1 --nocapture
+```
+
 ## Native checks on RTX Spark N1X, 2026-12-15
 
 On Windows ARM64 with CUDA 13.5, the native three-stage drafter and

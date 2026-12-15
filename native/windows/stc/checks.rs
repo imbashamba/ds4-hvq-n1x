@@ -87,4 +87,54 @@ mod checks {
         assert_eq!(&y[..H], &h[..H]);
         assert_eq!(&y[H..], &h[HC..HC + H]);
     }
+    #[test]
+    #[ignore = "requires STC_ROOT and exclusive N1X GPU"]
+    fn unpack_parity() -> Result<()> {
+        let root = std::env::var("STC_ROOT")?;
+        let shard = Shard::open(Path::new(&root), 3, "layers.0.".into());
+        let gpu = Gpu::new();
+        // Cross a 128-thread grid boundary and exercise both packing paths.
+        const N: usize = 1025;
+        for (name, width) in [("ffn.experts.0.w1", 57), ("attn.wq_a", 95)] {
+            let bytes = &shard.data(&format!("{name}.rans_slots"))[..N * width];
+            let scales = &shard.data(&format!("{name}.rans_scale"))[..N * 2];
+            let fp32: Row = scales
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&pair| f16::from_le_bytes(pair).to_f32())
+                .collect();
+            let mut reference = vec![0.; N * 256];
+            let (a, b, y) = (Dev::from(bytes), Dev::from(scales), Dev::new(N * 256 * 4));
+            unsafe {
+                ck(stc_rows(
+                    N,
+                    width,
+                    bytes.as_ptr(),
+                    fp32.as_ptr(),
+                    std::ptr::null(),
+                    reference.as_mut_ptr(),
+                ));
+                ck(unpack(a.0, b.0, width as i32, N as i32, y.0, gpu.bad.0));
+            }
+            gpu.check();
+            for (actual, expected) in y.get(N * 256).into_iter().zip(reference) {
+                assert!(
+                    (actual - expected).abs() <= 1e-6 + 1e-5 * expected.abs(),
+                    "{name}: {actual} vs {expected}"
+                );
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn last_selector_consumers() {
+        let mut ratios = vec![0; 43];
+        ratios[2..20].fill(2);
+        ratios[20..40].fill(1);
+        let mut cfg = json!({"compress_ratios":ratios,"num_hidden_layers":40,"num_nextn_predict_layers":3,"sliding_window":128,"kv_source_layer_ids":[2,8,14,20]});
+        check_attention(&cfg).unwrap();
+        cfg["compress_ratios"][37] = json!(0);
+        assert!(check_attention(&cfg).is_err());
+    }
 }

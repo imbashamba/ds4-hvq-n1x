@@ -52,6 +52,10 @@ struct Model {
     inputs: Inputs,
     history: Vec<u32>,
     reuse_floor: usize,
+    #[cfg(test)]
+    replay: Option<Replay>,
+    #[cfg(test)]
+    trace: Option<std::collections::BTreeMap<usize, Row>>,
 }
 impl Model {
     fn load(root: &Path, inputs: Inputs, gib: usize, depth: usize) -> Self {
@@ -86,6 +90,10 @@ impl Model {
             inputs,
             history: vec![],
             reuse_floor: 0,
+            #[cfg(test)]
+            replay: None,
+            #[cfg(test)]
+            trace: None,
         }
     }
     fn embed(&self, ids: &[u32]) -> Row {
@@ -122,7 +130,8 @@ impl Model {
             }
             Pass::Compress => LAST_SOURCE,
         };
-        for l in &mut self.layers[..stop] {
+        for index in 0..stop {
+            let l = &mut self.layers[index];
             if let Some(eg) = &l.eg {
                 eg.apply(&self.g, ids, &self.inputs.lookup, &mut h);
             }
@@ -136,13 +145,37 @@ impl Model {
                 }
             }
             l.step(&self.g, &mut self.pool, &mut h, &mut pre, &mut sh, pos);
-            if n >= 32 && (l.id + 1) % 10 == 0 {
+            if n >= 32 && (l.id + 1).is_multiple_of(10) {
                 eprintln!(
                     "positions {pos}..{} layer {} misses {}",
                     ids.len(),
                     l.id + 1,
                     self.pool.miss
                 )
+            }
+            #[cfg(test)]
+            if index == LAST_REPLAY {
+                if let Some(replay) = &mut self.replay {
+                    // Both visits use layer 14's KV and selection. Only the
+                    // raw windows differ. Carry the final visit's pre-mix.
+                    let previous = (replay.strength != 0.).then(|| h.clone());
+                    for (layer, state) in self.layers[FIRST_REPLAY..=LAST_REPLAY]
+                        .iter_mut()
+                        .zip(&mut replay.state)
+                    {
+                        assert!(
+                            !layer.w.contains_key("attn.compressor.wkv")
+                                && !layer.w.contains_key("attn.indexer.wq_b")
+                                && layer.eg.is_none()
+                        );
+                        std::mem::swap(&mut layer.state, state);
+                        layer.step(&self.g, &mut self.pool, &mut h, &mut pre, &mut sh, pos);
+                        std::mem::swap(&mut layer.state, state);
+                    }
+                    if let Some(first) = previous {
+                        guide(&mut h, &first, replay.strength);
+                    }
+                }
             }
         }
         if pass == Pass::Compress {
@@ -165,6 +198,12 @@ impl Model {
             vec![]
         } else {
             let logits = self.g.run(&self.head, &x, 1);
+            #[cfg(test)]
+            if let Some(rows) = &mut self.trace {
+                for (i, row) in logits.chunks_exact(VOCAB).enumerate() {
+                    rows.insert(ids.len() - outputs + 1 + i, row.to_vec());
+                }
+            }
             if self.pool.work.is_some() {
                 let mut digest = Sha256::new();
                 for v in &logits {

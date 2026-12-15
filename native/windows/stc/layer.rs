@@ -165,6 +165,7 @@ struct State {
     pairs: Row,
 }
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 struct Shared {
     bank: usize,
     rows: usize,
@@ -194,7 +195,9 @@ impl State {
 fn ratio(id: usize) -> usize {
     match id {
         2..=19 => 2,
-        20..=36 => 1,
+        // Selector 36 serves the last three target layers as well. Only
+        // the following DSpark layers return to window-only attention.
+        20..TARGET_LAYERS => 1,
         _ => 0,
     }
 }

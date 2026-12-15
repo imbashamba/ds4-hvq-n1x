@@ -19,10 +19,12 @@ impl Inputs {
             );
             Ok(b)
         };
-        read(
+        let config = read(
             "config.json",
             "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
         )?;
+        let config: Value = serde_json::from_slice(&config)?;
+        check_attention(&config["text_config"])?;
         let template = String::from_utf8(read(
             "chat_template.jinja",
             "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
@@ -96,6 +98,25 @@ impl Inputs {
         );
         Ok(result.get_ids().to_vec())
     }
+}
+fn check_attention(cfg: &Value) -> Result<()> {
+    let ratios = cfg["compress_ratios"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing compression ratios"))?;
+    ensure!(
+        cfg["num_hidden_layers"] == TARGET_LAYERS
+            && cfg["num_nextn_predict_layers"] == 3
+            && ratios.len() == TARGET_LAYERS + 3,
+        "unexpected 1214 layer counts"
+    );
+    ensure!(
+        cfg["kv_source_layer_ids"] == json!(SOURCES) && cfg["sliding_window"] == WINDOW,
+        "unexpected 1214 KV layout"
+    );
+    for (id, value) in ratios.iter().enumerate() {
+        ensure!(*value == ratio(id), "wrong compression ratio at layer {id}");
+    }
+    Ok(())
 }
 struct Engram {
     shard: Shard,

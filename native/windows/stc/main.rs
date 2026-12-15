@@ -17,6 +17,8 @@ include!("sampler.rs");
 include!("server.rs");
 include!("fixtures.rs");
 include!("checks.rs");
+#[cfg(test)]
+include!("replay.rs");
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();

@@ -102,6 +102,14 @@ saving 17.10 GB of expert payload. A 36 vs 48 GiB LRU control on the
 original path reproduced the small shift in token scores. [N1X results
 and numerical check](../../../native/windows/stc/README.md#long-prompt-and-decode-changes-on-n1x)
 
+On N1X 1214 STC the 57-byte entropy table bounds signed odd levels to
+±39. Stage four signed bytes per vector in the existing output row,
+then scale before the inverse transform. Keep fused dot accumulation in
+original order with a vector load per four activations. The
+corrected 8K prefill spent 107.73 vs 149.85 seconds in routed experts.
+The 95-byte path still writes floats. [CUDA timings, scalar cross-check
+and limitations](../../../native/windows/stc/README.md#cuda-expert-decoding)
+
 ## Implementation and evidence
 
 [Rust admission and sizing](../../../crates/ds4-core/src/ssd.rs) · [GLM native supply](../../../ds4_glm53_stream.inc) · [Effective capacity check](../../../tests/test_glm53_ssd_stats.py) · [Resident index with SSD attention pages](../attention/msa.md)

@@ -153,6 +153,12 @@ impl Model {
             pos += 1 + keep;
             ids.truncate(pos);
             if keep < guesses.len() {
+                #[cfg(test)]
+                if let Some(replay) = &mut self.replay {
+                    for state in &mut replay.state {
+                        state.rewind(pos, 0);
+                    }
+                }
                 for l in &mut self.layers {
                     l.state.rewind(pos, l.ratio);
                 }

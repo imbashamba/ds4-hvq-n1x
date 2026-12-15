@@ -27,7 +27,7 @@ __device__ int advance(int s, int m) {
     int bit = (s ^ m ^ (m >> 1)) & 1;
     return (s >> 1) ^ ((s & 1) * 11) ^ (bit * 7);
 }
-template <int W, bool Dot>
+template <int W, bool Dot, bool Packed = false>
 __global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float *x, float *out,
                      int stride, int *bad) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -67,15 +67,32 @@ __global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float
     const float scale = __half2float(sc[i]);
     [[maybe_unused]] float acc = 0;
     [[maybe_unused]] const int base = (i % stride) * D;
-#pragma unroll 8
-    for (int j = 0; j < D; ++j) {
-        int m = mags[j];
-        float v = ((s ^ m) & 1) ? -float(2 * m + 1) : float(2 * m + 1);
-        if constexpr (Dot)
-            acc = fmaf(v, x[base + j], acc);
-        else
-            out[i * D + j] = v * (0.5f * scale);
-        s = advance(s, m);
+    // A thread walks one 256-value block. Vectorize its aligned traffic
+    // while preserving the serial trellis and dot accumulation order.
+#pragma unroll 2
+    for (int j = 0; j < D; j += 4) {
+        float v[4];
+#pragma unroll
+        for (int k = 0; k < 4; ++k) {
+            int m = mags[j + k];
+            v[k] = ((s ^ m) & 1) ? -float(2 * m + 1) : float(2 * m + 1);
+            s = advance(s, m);
+        }
+        if constexpr (Dot) {
+            float4 a4 = *reinterpret_cast<const float4 *>(x + base + j);
+            acc = fmaf(v[0], a4.x, acc);
+            acc = fmaf(v[1], a4.y, acc);
+            acc = fmaf(v[2], a4.z, acc);
+            acc = fmaf(v[3], a4.w, acc);
+        } else if constexpr (Packed) {
+            // Width 57 symbols are 0..19. All signed odd levels fit in a byte.
+            auto *dst = reinterpret_cast<char4 *>(out + i * D);
+            dst[j / 4] = make_char4(v[0], v[1], v[2], v[3]);
+        } else {
+            float f = 0.5f * scale;
+            *reinterpret_cast<float4 *>(out + i * D + j) =
+                make_float4(v[0] * f, v[1] * f, v[2] * f, v[3] * f);
+        }
     }
     if constexpr (Dot)
         out[i] = acc * (0.5f * scale);
@@ -111,19 +128,31 @@ template <bool Inverse> __global__ void rotate(const float *src, float *dst) {
     dst[i] = v / D;
 }
 
+// Each block owns its input and output. FWHT barriers precede the
+// in-place stores, so all signed codes have been read before reuse.
+__global__ void expand_codes(float *out, const half *sc) {
+    int t = threadIdx.x;
+    float *row = out + blockIdx.x * D;
+    float v = reinterpret_cast<const signed char *>(row)[t] * (0.5f * __half2float(sc[blockIdx.x]));
+    row[t] = fwht(fwht(v) * signs[D + t]) * signs[t] / D;
+}
+
 // Each call is ordered on the caller's stream. bad must be zero at entry.
 API unpack(const uint8_t *slots, const half *scales, int width, int blocks, float *out, int *bad) {
     if (blocks < 1 || blocks > 1048576)
         return cudaErrorInvalidValue;
     int grid = (blocks + 127) / 128;
     if (width == 57)
-        rans<57, false><<<grid, 128>>>(slots, scales, blocks, nullptr, out, 1, bad);
+        rans<57, false, true><<<grid, 128>>>(slots, scales, blocks, nullptr, out, 1, bad);
     else if (width == 95)
         rans<95, false><<<grid, 128>>>(slots, scales, blocks, nullptr, out, 1, bad);
     else
         return cudaErrorInvalidValue;
     TRY(cudaGetLastError());
-    rotate<true><<<blocks, D>>>(out, out);
+    if (width == 57)
+        expand_codes<<<blocks, D>>>(out, scales);
+    else
+        rotate<true><<<blocks, D>>>(out, out);
     return cudaGetLastError();
 }
 

@@ -76,6 +76,16 @@ At 45,056 keys on Xing, an NVFP4 screen followed by exact FP8 rescoring of 4,096
 
 ### DeepSeek 1214 STC on N1X
 
+For DeepSeek 1214 STC, distinguish the last selector (36) from the
+last compressed consumer (39). Layers 37–39 supply DSpark taps but
+still consume selector 36 and source 20. Treating them as window-only
+also selects incorrect rotary frequencies. With the 37-token toll
+prompt, last-row relative L2 against the tokenwise reference rose from
+3.38e-6 at layer 36 to 0.305 at 37. Validating the entire compression
+schedule against the checkpoint and keeping compressed attention through
+39 restored the measured top-two gap to about 0.00002 of the reference.
+[Correctness trace and layer replay](../../../native/windows/stc/README.md#1214-correctness-and-cuda-checks-on-n1x)
+
 With this checkpoint, layers 2, 8, 14 and 20 produce the compressed KV
 and index keys. Later selectors can change the shortlist but still use
 layer 20's rows. Keep each source in a separate FP32 device bank. Only
