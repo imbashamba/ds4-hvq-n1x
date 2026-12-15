@@ -62,6 +62,9 @@ impl Model {
         let start = Instant::now();
         let g = Gpu::new();
         let pool = Pool::new(gib);
+        if pool.work.is_some() {
+            eprintln!("STC {:?}, pinned stages {}", g.paths, pool.stages.len());
+        }
         let embed = Shard::open(root, 2, String::new());
         let shard = Shard::open(root, 43, String::new());
         let head = shard.matrix(&g, "head");

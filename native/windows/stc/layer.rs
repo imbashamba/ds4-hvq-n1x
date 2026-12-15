@@ -418,7 +418,30 @@ impl Layer {
         }
         let mut o = g.attend(&q, &kv, &self.v["attn.attn_sink"], &ids, sh);
         rotate_rows(&mut o, 512, 64, pos, 1, self.ratio, Rotation::Inverse);
-        let z = g.run(&self.w["attn.wo_a"], &o, 8);
-        g.run(&self.w["attn.wo_b"], &z, 1)
+        let a = &self.w["attn.wo_a"];
+        let b = &self.w["attn.wo_b"];
+        if !g.paths.resident {
+            return g.run(b, &g.run(a, &o, 8), 1);
+        }
+        // Keep the grouped projection in scratch through the second GEMM.
+        assert!(o.len() == n * 8 * a.c && a.r.is_multiple_of(8) && a.r == b.c);
+        assert!(n * a.r * 4 <= g.tmp.1 && n * b.r * 4 <= g.y.1);
+        g.x.put(&o);
+        unsafe {
+            ck(project(
+                g.h,
+                a.w.0,
+                g.x.0,
+                g.tmp.0,
+                a.c as i32,
+                (a.r / 8) as i32,
+                8,
+                n as i32,
+            ));
+            ck(project(
+                g.h, b.w.0, g.tmp.0, g.y.0, b.c as i32, b.r as i32, 1, n as i32,
+            ));
+        }
+        g.y.get(n * b.r)
     }
 }

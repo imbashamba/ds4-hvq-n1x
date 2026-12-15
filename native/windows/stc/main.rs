@@ -19,6 +19,8 @@ include!("fixtures.rs");
 include!("checks.rs");
 #[cfg(test)]
 include!("replay.rs");
+#[cfg(test)]
+mod perf;
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();

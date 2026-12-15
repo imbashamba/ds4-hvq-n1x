@@ -10,6 +10,21 @@ A wide layer touches many experts. Fund two staging groups when possible, proces
 
 ## Validated and rejected techniques
 
+For N1X 1214 STC-1.5, dispatch by the number of rows per expert inside
+a grouped prefill. Through 16 rows, accumulate packed dots directly.
+For larger groups, rotate inputs and the gated result, then reuse
+expanded signed levels and scales in SGEMM. Retain gathered rows on
+the device and sum contributions in the original host order. Verify
+up to six rows together, keeping their distinct slots live until launch.
+With two pinned stages, record each event after its last upload. Serialize
+slot reuse on the consumer stream. The extra stage costs 46.77 MiB
+and remains opt-in after mixed full-model timings.
+Across two orders the combined paths cut routed prefill time from
+106.40–106.56 to 53.63–54.62 s. Direct reads took about 10 s in either
+case. Use `cold_groups` for eviction stress, `forced_scores` for arithmetic
+drift and `perf_long` for generation and prefix reuse.
+[8K comparison and controls](../../../native/windows/stc/README.md#8k-full-model-comparison)
+
 For the [1214 STC-1.5 N1X diagnostic](../../../native/windows/stc/README.md),
 mapped expert reads tripped the 2 GiB host guard. Direct overlapped reads
 of two spans per expert completed all four prompts with the expected answers.

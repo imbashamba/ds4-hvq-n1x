@@ -49,9 +49,8 @@ parallel banks or the full production serving contract. `ds41f` and
   Check the base files and normalized Engram lookup by SHA-256. Dense
   matrices expand at load. Packed experts enter a shared LRU on demand.
 * [Batched prefill](route.rs) groups rows by selected expert at 32 or
-  more tokens, up to 1,024 per chunk. One scratch matrix is reused for
-  all projections. A pending matmul can overlap the next group's direct
-  read. Narrow appends run fused packed dot products.
+  more tokens, up to 1,024 per chunk. Pick the kernel by the number of
+  rows assigned to each expert. Narrow appends use packed dot products.
 * The native cache ceiling defaults to 48 GiB. Set `DS4_STC_CACHE_GIB`
   to 1–54 before launch. The pool checks CUDA free memory before routing.
   At 7 GiB or less it trims toward 8 GiB, then permits growth past
@@ -73,6 +72,204 @@ cargo test --release --locked --manifest-path native/windows/stc/Cargo.toml --ta
 $dir = "$HOME/models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant"
 .\target\stc-test\ds4-stc.exe long $dir 3 16384 10
 ```
+
+## STC performance probes
+
+### Retained defaults on N1X
+
+Enable packed dots through 16 rows, device-resident intermediates,
+batched verification and forward activation transforms. Keep parallel
+softmax and the second upload stage opt-in. No weight conversion,
+larger expert cache or change to the sampling policy is needed.
+
+On the 8K fixture below, the two final default runs and the additional
+all-off control used the same rebuilt release-mode test binary.
+
+| Run | Prefill s | Routed prefill s | Direct read s | 128-token decode s | Routed decode s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Defaults 1 | 124.19 | 54.74 | 10.02 | 50.111 | 26.15 |
+| Defaults 2 | 122.44 | 54.69 | 10.45 | 43.369 | 25.89 |
+| Control 3 | 175.88 | 105.62 | 10.35 | 47.880 | 29.25 |
+
+Including controls 1 and 2 below, mean prefill fell from 179.32 to
+123.32 s (45.68 to 66.43 tokens/s). Mean decode fell from 48.71 to
+46.74 s, but the ranges overlap. Both default runs accepted 64/186
+drafts and produced the same answer as all three controls. Expert
+and attention times together differed by about 0.55 s between defaults.
+Lower sampled clocks coincided with the slower decode. The remaining
+variation outside those two timers is unresolved.
+
+The default fixed continuation had frontier KL 9.04e-13, mean KL
+9.05e-13, mean NLL change +2.89e-7 and no top-1 changes in 34 rows.
+The last two score differences slightly exceeded the width comparison
+in magnitude. Retrieval, cached continuation, the writing sample and
+all four CLI smoke answers passed. No wider accuracy claim follows.
+
+Run one ignored test at a time with `STC_ROOT` set to the checkpoint
+directory and the build output and CUDA runtime on `Path`. For example,
+after running the build above, use the following from the repository root.
+
+```powershell
+$env:STC_ROOT = "$HOME/models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant"
+$env:Path = "$PWD/target/stc-test;$env:CUDA_PATH/bin/arm64;$env:Path"
+$env:DS4_STC_PROFILE = "1"
+cargo test --locked --release --manifest-path native/windows/stc/Cargo.toml --target-dir target/stc-build perf_long -- --ignored --test-threads=1 --nocapture
+```
+
+| Test | Coverage |
+| --- | --- |
+| `perf_long` | Cold 8K retrieval, identical resend, continuation and a 128-token greedy writing branch |
+| `warm_tail` | Rewind to the same long prefix for each 32-token comparison, including parallel softmax. Set `DS4_STC_REVERSE=1` for reverse order |
+| `perf::forced_scores` | Fixed continuation with a local chunk and decode width comparison. Inspect KL, NLL and top-1 changes |
+| `perf::kernel_screen` | Real layer 0 weights and synthetic inputs, serial and batched routing, attention with sink and shared projections |
+| `perf::cold_groups` | Six slots, 144 cold experts per trial. Compare hashes and elapsed times across staging modes |
+
+### How work is scheduled
+
+Set controls before launching a new process. Use `0` for all six to
+reproduce the previous paths. For the combined experiment use `16`
+for the small-group threshold and `1` for the other five. Unset the
+variables to restore normal dispatch.
+
+| Control | Default | Effect |
+| --- | ---: | --- |
+| `DS4_STC_SMALL` | 16 | Maximum rows per expert for tiled packed dots during grouped prefill, adjustable from 0 through 24 |
+| `DS4_STC_RESIDENT` | 1 | Keep projection intermediates, expert gathering and the weighted sum on the GPU |
+| `DS4_STC_VERIFY` | 1 | Batch one to six routed rows and reuse duplicate lookups |
+| `DS4_STC_PARALLEL` | 0 | Opt in to reducing the attention softmax across warps |
+| `DS4_STC_FORWARD` | 1 | Move Hadamard transforms to activations in the expanded expert path |
+| `DS4_STC_OVERLAP` | 0 | Opt in to two alternating event-protected upload stages |
+
+* For small groups, decode one STC block per thread and accumulate
+  multiple FP32 dot products before discarding its 256 signed codes.
+  Larger groups reuse the expanded codes in SGEMM. Rotate each gathered
+  input once for gate and up, then rotate the gated result for down.
+  This uses the transpose of the weight transform and changes rounding.
+* The shared expert and both attention output projections keep intermediate
+  rows in device scratch. Prefill gathers router inputs on the GPU. The
+  same rows become expert outputs after their last read. The final sum
+  visits experts in the host's order, beginning with the shared result.
+* Up to six verification rows share one set of distinct cache slots.
+  Keep each row's route weights and addition order. The five DSpark
+  positions still attend bidirectionally. Revert to serial calls if the
+  pressure limit cannot hold all selected slots.
+* Each 512-thread attention block reduces maxima and sums across 16 warps.
+  Count the sink once and leave the chronological value accumulation alone.
+* With overlapping transfers, a second pinned stage costs 46.77 MiB of
+  host RAM. Each stage's event follows its last upload on the default
+  stream. The CPU may read into the other stage while GPU work is pending.
+  Slot overwrites and consumers stay on the same stream. The staging
+  timer measures CPU waiting and submission, excluding queued GPU work.
+
+### Isolated measurements
+
+Windows ARM64, RTX Spark N1X, CUDA 13.5, 1214 STC-1.5. Synchronized
+wall times in milliseconds. The expert screen alternated the order
+across three trials on a single packed layer 0 expert. Each cell is
+the median of eight-launch averages. Sizes refer to rows assigned to
+an individual expert within a wider prompt chunk.
+
+| Rows | Inverse on weights | Packed dots | Forward on activations |
+| ---: | ---: | ---: | ---: |
+| 1 | 2.913 | 0.344 | 2.229 |
+| 4 | 2.937 | 0.552 | 2.239 |
+| 8 | 2.805 | 0.895 | 2.153 |
+| 16 | 3.332 | 1.789 | 2.698 |
+| 24 | 3.092 | 2.795 | 2.429 |
+| 128 | 3.288 | — | 2.618 |
+| 512 | 5.372 | — | 4.846 |
+
+On synthetic inputs, four-row verification took 7.96 vs 9.18 ms with
+identical outputs. Shared FFN at 1,024 rows took 8.74 vs 20.24 ms
+including output readback. Attention at 128 rows and 640 keys took
+7.83 vs 8.99 ms. The latter two relative L2 differences were 9.0e-8
+and 4.0e-7. These checks isolate operations from storage and routing.
+
+For 144 cold experts cycling through six device slots, mean total
+time across four trials per process was 200.31, 195.94, 194.82 and
+200.24 ms in single, double, double, single stage order. Direct reads
+alone took 178.76–179.83 ms. All 16 result hashes matched. The test
+checks early stage reuse and device slot eviction under pressure.
+
+### 8K full-model comparison
+
+2026-12-15 on RTX Spark N1X, Windows ARM64 and CUDA 13.5. Compare
+the paths from `f74b3b03` with the six changes above in one release-mode
+test binary. Each row is a fresh process with automatic GPU clocks, 48 GiB
+expert cache, greedy target, DSpark depth three and profiling enabled.
+The writing request reused 8,173 tokens after the three retrieval checks.
+Decode time excludes prefill. The expert and direct read timers overlap.
+
+| Run order | Prefill s | Tokens/s | Expert s | Read s | Misses | 128-token decode s | Tokens/s | Accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Optimized 1 | 120.51 | 67.98 | 53.63 | 10.34 | 7,678 | 43.512 | 2.94 | 65/183 |
+| Control 1 | 180.81 | 45.31 | 106.56 | 9.96 | 7,684 | 49.350 | 2.59 | 64/186 |
+| Control 2 | 181.26 | 45.19 | 106.40 | 9.94 | 7,684 | 48.910 | 2.62 | 64/186 |
+| Optimized 2 | 123.93 | 66.10 | 54.62 | 10.04 | 7,678 | 43.241 | 2.96 | 65/183 |
+
+Mean elapsed time fell 32.5% for prefill and 11.7% for decode. The
+optimized shared projection can finish inside the expert timer. Attention
+wall times in order were 51.53, 54.50, 54.85 and 53.46 s. Verification
+reused 17,519 of 61,545 route lookups. Acceptance changed slightly, so
+the full decode delta includes a different number of verification calls.
+SSD time alone did not improve.
+
+The first two five-second samples cover loading. Subsequent mean SM
+clocks were 1,905, 2,062, 2,047 and 1,882 MHz. Maximum sampled GPU
+memory across processes was 84,766 MiB. An earlier standalone control
+took 235.18 s and 56.839 s with the same text. Its extra wall time is
+unexplained. Use the paired comparisons for this host.
+
+All four runs returned `72519`, reused 8,191 rows on resend and 8,194
+on continuation, and emitted identical 128-token text. FP32 scores and
+some expert choices changed. On the fixed 34-token continuation, changing
+prefill and decode widths gave frontier KL 1.24e-12, mean KL 6.52e-13
+and mean NLL change −1.55e-7. The combined paths gave 5.30e-13,
+6.98e-13 and −1.85e-7 respectively. Both comparisons kept all top-1
+choices. The numerical check covers one fixture. The reasoning errors
+described below remain separate.
+
+### Individual effects on a reused prefix
+
+Two fresh processes ran `perf::warm_tail` with one upload stage. Each
+reused 8,173 tokens, appended 286 and generated 32. After a warm-up,
+all arms incurred 3,585 prefill misses. The prefix remained reusable
+even when the routed weights no longer fit in cache. The controls at
+both ends of each sequence had all five compute changes enabled.
+
+| Change disabled | Forward prefill s | Reverse prefill s | Forward decode s | Reverse decode s |
+| --- | ---: | ---: | ---: | ---: |
+| None, start | 11.93 | 11.73 | 8.263 | 8.025 |
+| Small-group packed dots | 17.83 | 17.91 | 8.257 | 8.377 |
+| GPU-resident intermediates | 16.42 | 16.05 | 8.738 | 8.494 |
+| Batched verification | 11.61 | 11.64 | 8.793 | 8.701 |
+| Parallel softmax | 12.04 | 11.69 | 8.268 | 8.028 |
+| Activation transforms | 12.63 | 12.26 | 8.210 | 8.021 |
+| None, end | 11.93 | 11.78 | 8.194 | 8.148 |
+
+Every arm matched all 32 generated tokens and accepted 20/31 drafts.
+Frontier KL versus warm-up was at most 4.68e-8. Splitting the same
+prefill after 128 rows gave 4.69e-8. The small-group and resident
+changes had the largest prefill effects. Batched verification improved
+decode in both orders. Parallel softmax had a mixed effect on this
+shorter prefill.
+
+### Two opt-in paths
+
+* With the other five changes enabled, 8K prefill took 124.20, 123.18,
+  122.61 and 121.37 s with parallel softmax on, off, off and on. Attention
+  took 53.89, 54.16, 53.72 and 52.45 s respectively. The first run used
+  the test binary, the last three the release CLI. Keep serial softmax
+  by default given the mixed wall times and reduction order change.
+* With all five compute paths enabled, the two single-stage runs took
+  125.72 and 121.96 s for cold prefill. The surrounding double-stage
+  runs took 123.93 and 124.20 s. The host staging timer through retrieval
+  fell from about 42 to 23 s, but most of that time overlaps GPU work.
+  Save the extra pinned stage by default.
+* The 124.20 s run also took 49.769 s for the identical 128-token
+  answer, versus 43.241–43.512 s in the original optimized pair.
+  Sampled clocks were lower during decode. The full difference remains
+  unexplained. The combined experiment is separate from stock dispatch.
 
 ## 1214 correctness and CUDA checks on N1X
 

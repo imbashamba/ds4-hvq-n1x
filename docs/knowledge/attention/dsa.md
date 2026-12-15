@@ -10,6 +10,16 @@ Wide appends reuse index keys across many queries. Stride the temporary score ma
 
 ## Validated and rejected techniques
 
+For 1214 STC on N1X, each 512-thread block consumes at most 640
+selected and raw keys. Reduce the softmax peak and mass across 16
+warps, counting the learned sink once. Preserve value order. Leave
+this opt-in because 8K wall times were mixed. Keep
+both output projections on device. The 128-row, 640-key attention
+probe fell from 8.99 to 7.83 ms with relative L2 4.0e-7. Check sink
+handling across 1, 128, 513 and 640 keys in `perf::kernel_screen`.
+The full comparison includes other changes and the arithmetic gate.
+[N1X STC measurements](../../../native/windows/stc/README.md#isolated-measurements)
+
 On N1X 1017, sorting selected IDs fixes gather order but cannot fix
 membership when scores tie at the cutoff. Direct lightning indexer scores
 use the existing radix path in place of CUDA DeviceTopK so lower columns

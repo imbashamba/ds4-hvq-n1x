@@ -38,6 +38,10 @@ extern "C" {
     fn cudaMemcpyAsync(d: Ptr, s: Ptr, n: usize, k: i32, stream: Ptr) -> i32;
     fn cudaMemGetInfo(f: *mut usize, t: *mut usize) -> i32;
     fn cudaDeviceSynchronize() -> i32;
+    fn cudaEventCreateWithFlags(event: *mut Ptr, flags: u32) -> i32;
+    fn cudaEventRecord(event: Ptr, stream: Ptr) -> i32;
+    fn cudaEventSynchronize(event: Ptr) -> i32;
+    fn cudaEventDestroy(event: Ptr) -> i32;
     fn cublasCreate_v2(h: *mut Ptr) -> i32;
     fn cublasDestroy_v2(h: Ptr) -> i32;
     fn stc_open(p: *const u16, n: usize) -> Ptr;
@@ -62,6 +66,18 @@ extern "C" {
     fn configure(t: *const u32, s: *const f32) -> i32;
     fn unpack(slot: Ptr, sc: Ptr, w: i32, n: i32, out: Ptr, bad: Ptr) -> i32;
     fn project(h: Ptr, w: Ptr, x: Ptr, y: Ptr, c: i32, r: i32, g: i32, n: i32) -> i32;
+    fn gather_rows(x: Ptr, rows: Ptr, index: Ptr, count: i32) -> i32;
+    fn sum_rows(out: Ptr, rows: Ptr, map: Ptr, top: i32, count: i32) -> i32;
+    fn verify_routes(
+        p: *const Ptr,
+        weights: *const f32,
+        x: Ptr,
+        tmp: Ptr,
+        out: Ptr,
+        bad: Ptr,
+        k: i32,
+        n: i32,
+    ) -> i32;
     fn route_n(
         p: *const Ptr,
         weights: *const f32,
@@ -71,8 +87,30 @@ extern "C" {
         bad: Ptr,
         k: i32,
     ) -> i32;
-    fn expert_batch(h: Ptr, p: Ptr, x: Ptr, y: Ptr, tmp: Ptr, n: i32, bad: Ptr) -> i32;
-    fn attention(q: Ptr, kv: Ptr, sink: Ptr, idx: Ptr, out: Ptr, n: i32) -> i32;
+    fn expert_group(
+        h: Ptr,
+        p: Ptr,
+        x: Ptr,
+        y: Ptr,
+        tmp: Ptr,
+        n: i32,
+        bad: Ptr,
+        small: i32,
+        forward: i32,
+    ) -> i32;
+    fn shared_ffn(
+        h: Ptr,
+        w1: Ptr,
+        w2: Ptr,
+        w3: Ptr,
+        x: Ptr,
+        y: Ptr,
+        tmp: Ptr,
+        n: i32,
+        mid: i32,
+    ) -> i32;
+    fn attention_rows(q: Ptr, kv: Ptr, sink: Ptr, idx: Ptr, out: Ptr, n: i32, parallel: i32)
+        -> i32;
     fn ranking(q: Ptr, k: Ptr, w: Ptr, s: Ptr, n: i32, c: i32) -> i32;
 }
 extern "system" {
@@ -138,12 +176,38 @@ struct Matrix {
     r: usize,
 }
 struct Gpu {
+    paths: Paths,
     h: Ptr,
     x: Dev,
     y: Dev,
     tmp: Dev,
     bad: Dev,
     banks: [Bank; SOURCES.len()],
+}
+// Read diagnostic controls once, outside the measured layer loop.
+#[derive(Debug, Default, Clone, Copy)]
+struct Paths {
+    small: i32,
+    resident: bool,
+    verify: bool,
+    parallel: bool,
+    forward: bool,
+}
+impl Paths {
+    fn load() -> Self {
+        let enabled = |k| std::env::var(k).as_deref() != Ok("0");
+        // Two 8-row tiles still beat expanded SGEMM on N1X. Three lose.
+        let small = std::env::var("DS4_STC_SMALL").map_or(16, |s| s.parse().unwrap());
+        assert!((0..=24).contains(&small));
+        Self {
+            small,
+            resident: enabled("DS4_STC_RESIDENT"),
+            verify: enabled("DS4_STC_VERIFY"),
+            // Faster in isolation, mixed across both 8K run orders.
+            parallel: std::env::var("DS4_STC_PARALLEL").as_deref() == Ok("1"),
+            forward: enabled("DS4_STC_FORWARD"),
+        }
+    }
 }
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -164,6 +228,7 @@ impl Gpu {
             ck(cublasCreate_v2(&mut h));
         }
         Self {
+            paths: Paths::load(),
             h,
             x: Dev::new(CHUNK * 32768 * 4),
             y: Dev::new(CHUNK * 32768 * 4),
@@ -225,13 +290,14 @@ impl Gpu {
         self.tmp.put_at(offset, ids);
         self.x.put(q);
         unsafe {
-            ck(attention(
+            ck(attention_rows(
                 self.x.0,
                 bank.kv.0,
                 self.tmp.0,
                 self.tmp.0.add(offset),
                 self.y.0,
                 n as i32,
+                self.paths.parallel as i32,
             ))
         }
         self.y.get(q.len())

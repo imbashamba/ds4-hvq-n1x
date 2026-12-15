@@ -2,6 +2,7 @@
 // entropy state is per 256 weights. Decode independent blocks in parallel.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
+#include <math_constants.h>
 #include <stdint.h>
 
 #define API extern "C" __declspec(dllexport) int
@@ -27,8 +28,8 @@ __device__ int advance(int s, int m) {
     int bit = (s ^ m ^ (m >> 1)) & 1;
     return (s >> 1) ^ ((s & 1) * 11) ^ (bit * 7);
 }
-template <int W, bool Dot, bool Packed = false>
-__global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float *x, float *out,
+template <int W, bool Dot, bool Packed = false, int Rows = 1>
+__device__ __forceinline__ void decode_block(const uint8_t *raw, const half *sc, int blocks, const float *x, float *out,
                      int stride, int *bad) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= blocks)
@@ -65,7 +66,7 @@ __global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float
     s = (__popc(s & 15) & 1) | ((__popc(s & 14) & 1) << 1) | ((__popc(s & 12) & 1) << 2) |
         ((__popc(s & 7) & 1) << 3);
     const float scale = __half2float(sc[i]);
-    [[maybe_unused]] float acc = 0;
+    [[maybe_unused]] float acc[Rows] = {};
     [[maybe_unused]] const int base = (i % stride) * D;
     // A thread walks one 256-value block. Vectorize its aligned traffic
     // while preserving the serial trellis and dot accumulation order.
@@ -79,11 +80,14 @@ __global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float
             s = advance(s, m);
         }
         if constexpr (Dot) {
-            float4 a4 = *reinterpret_cast<const float4 *>(x + base + j);
-            acc = fmaf(v[0], a4.x, acc);
-            acc = fmaf(v[1], a4.y, acc);
-            acc = fmaf(v[2], a4.z, acc);
-            acc = fmaf(v[3], a4.w, acc);
+#pragma unroll
+            for (int r = 0; r < Rows; ++r) {
+                float4 a4 = *reinterpret_cast<const float4 *>(x + r * stride * D + base + j);
+                acc[r] = fmaf(v[0], a4.x, acc[r]);
+                acc[r] = fmaf(v[1], a4.y, acc[r]);
+                acc[r] = fmaf(v[2], a4.z, acc[r]);
+                acc[r] = fmaf(v[3], a4.w, acc[r]);
+            }
         } else if constexpr (Packed) {
             // Width 57 symbols are 0..19. All signed odd levels fit in a byte.
             auto *dst = reinterpret_cast<char4 *>(out + i * D);
@@ -94,8 +98,17 @@ __global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float
                 make_float4(v[0] * f, v[1] * f, v[2] * f, v[3] * f);
         }
     }
-    if constexpr (Dot)
-        out[i] = acc * (0.5f * scale);
+    if constexpr (Dot) {
+#pragma unroll
+        for (int r = 0; r < Rows; ++r)
+            out[r * blocks + i] = acc[r] * (0.5f * scale);
+    }
+}
+
+template <int W, bool Dot, bool Packed = false, int Rows = 1>
+__global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float *x, float *out,
+                     int stride, int *bad) {
+    decode_block<W, Dot, Packed, Rows>(raw, sc, blocks, x, out, stride, bad);
 }
 
 // One thread per coordinate. The first five butterflies use warp shuffles.
@@ -130,11 +143,15 @@ template <bool Inverse> __global__ void rotate(const float *src, float *dst) {
 
 // Each block owns its input and output. FWHT barriers precede the
 // in-place stores, so all signed codes have been read before reuse.
-__global__ void expand_codes(float *out, const half *sc) {
+template <bool Inverse = true> __global__ void expand_codes(float *out, const half *sc) {
     int t = threadIdx.x;
     float *row = out + blockIdx.x * D;
     float v = reinterpret_cast<const signed char *>(row)[t] * (0.5f * __half2float(sc[blockIdx.x]));
-    row[t] = fwht(fwht(v) * signs[D + t]) * signs[t] / D;
+    if constexpr (Inverse)
+        v = fwht(fwht(v) * signs[D + t]) * signs[t] / D;
+    else
+        __syncthreads(); // All codes must be read before in-place expansion.
+    row[t] = v;
 }
 
 // Each call is ordered on the caller's stream. bad must be zero at entry.
@@ -150,7 +167,7 @@ API unpack(const uint8_t *slots, const half *scales, int width, int blocks, floa
         return cudaErrorInvalidValue;
     TRY(cudaGetLastError());
     if (width == 57)
-        expand_codes<<<blocks, D>>>(out, scales);
+        expand_codes<><<<blocks, D>>>(out, scales);
     else
         rotate<true><<<blocks, D>>>(out, out);
     return cudaGetLastError();
@@ -184,21 +201,73 @@ __device__ float reduce(const float *p, int n) {
     return sum;
 }
 
-__global__ void swiglu(const float *tmp, float weight, float *x) {
+template <int Rows = 1> __device__ void apply_gate(const float *tmp, float weight, float *x) {
     int i = blockIdx.x * D + threadIdx.x;
     float gate = fminf(reduce(tmp + i * (H / D), H / D), 10.f);
-    float up = fminf(fmaxf(reduce(tmp + N + i * (H / D), H / D), -10.f), 10.f);
+    float up = fminf(fmaxf(reduce(tmp + Rows * N + i * (H / D), H / D), -10.f), 10.f);
     float v = gate / (1 + expf(-gate)) * up * weight;
     int t = threadIdx.x;
     x[i] = fwht(fwht(v * signs[t]) * signs[D + t]) / D;
 }
 
+template <int Rows = 1> __global__ void swiglu(const float *tmp, float weight, float *x) {
+    apply_gate<Rows>(tmp, weight, x);
+}
+
 __global__ void combine(const float *tmp, float *out, int top) {
+    tmp += blockIdx.y * top * N;
+    out += blockIdx.y * H;
     int i = blockIdx.x * D + threadIdx.x;
     float sum = 0;
     for (int k = 0; k < top; ++k)
         sum += reduce(tmp + k * N + i * (M / D), M / D);
     out[i] = sum;
+}
+
+// A DSpark verify pass has at most six rows. Kernel parameters copy
+// addresses and weights by value before the Rust worklist is released.
+constexpr int Verify = 6;
+struct Routes {
+    const uint8_t *ptr[Verify * K];
+    float weight[Verify * K];
+    int top;
+};
+
+template <bool Down>
+__global__ void routed_dot(const Routes routes, const float *x, float *out, int *bad) {
+    int slot = blockIdx.y;
+    int matrix = Down ? 1 : 2 * blockIdx.z;
+    const auto *p = routes.ptr[slot];
+    const auto *sc = reinterpret_cast<const half *>(p + 3 * N * 57);
+    x += Down ? slot * M : slot / routes.top * H;
+    out += Down ? slot * N : (2 * slot + blockIdx.z) * N;
+    decode_block<57, true>(p + matrix * N * 57, sc + matrix * N, N, x, out, Down ? M / D : H / D, bad);
+}
+
+__global__ void routed_gate(const Routes routes, const float *tmp, float *hidden) {
+    int slot = blockIdx.y;
+    apply_gate(tmp + 2 * slot * N, routes.weight[slot], hidden + slot * M);
+}
+
+API verify_routes(const uint8_t *const *experts, const float *weights, const float *x, float *buf,
+                  float *out, int *bad, int top, int rows) {
+    if ((top != 3 && top != K) || rows < 1 || rows > Verify)
+        return cudaErrorInvalidValue;
+    const int items = top * rows;
+    Routes routes{};
+    routes.top = top;
+    for (int i = 0; i < items; ++i) {
+        routes.ptr[i] = experts[i];
+        routes.weight[i] = weights[i];
+    }
+    float *hidden = buf + rows * H;
+    float *tmp = hidden + items * M;
+    rotate<false><<<rows * H / D, D>>>(x, buf);
+    routed_dot<false><<<dim3(N / 128, items, 2), 128>>>(routes, buf, tmp, bad);
+    routed_gate<<<dim3(M / D, items), D>>>(routes, tmp, hidden);
+    routed_dot<true><<<dim3(N / 128, items), 128>>>(routes, hidden, tmp, bad);
+    combine<<<dim3(H / D, rows), D>>>(tmp, out, top);
+    return cudaGetLastError();
 }
 
 // Packed expert layout: W1 W2 W3 slots, then W1 W2 W3 FP16 scales.
@@ -218,7 +287,7 @@ API route_n(const uint8_t *const *experts, const float *weights, const float *x,
         auto *sc = reinterpret_cast<const half *>(p + 3 * N * 57);
         rans<57, true><<<N / 128, 128>>>(p, sc, N, input, tmp, H / D, bad);
         rans<57, true><<<N / 128, 128>>>(p + 2 * N * 57, sc + 2 * N, N, input, tmp + N, H / D, bad);
-        swiglu<<<M / D, D>>>(tmp, weights[k], hidden);
+        swiglu<><<<M / D, D>>>(tmp, weights[k], hidden);
         rans<57, true><<<N / 128, 128>>>(p + N * 57, sc + N, N, hidden, down + k * N, M / D, bad);
     }
     combine<<<H / D, D>>>(down, out, top);

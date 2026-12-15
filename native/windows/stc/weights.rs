@@ -141,6 +141,37 @@ struct Work {
     experts_us: u64,
     decoder_us: u64,
     groups: [usize; 7],
+    routes: usize,
+    duplicates: usize,
+}
+
+struct Stage {
+    ptr: Ptr,
+    done: Ptr,
+}
+impl Stage {
+    fn new() -> Self {
+        let mut ptr = std::ptr::null_mut();
+        let mut done = std::ptr::null_mut();
+        const DISABLE_TIMING: u32 = 2;
+        unsafe {
+            ck(cudaMallocHost(&mut ptr, STAGE));
+            let status = cudaEventCreateWithFlags(&mut done, DISABLE_TIMING);
+            if status != 0 {
+                cudaFreeHost(ptr);
+                ck(status);
+            }
+        }
+        Self { ptr, done }
+    }
+}
+impl Drop for Stage {
+    fn drop(&mut self) {
+        unsafe {
+            cudaEventDestroy(self.done);
+            cudaFreeHost(self.ptr);
+        }
+    }
 }
 
 struct Pool {
@@ -148,7 +179,8 @@ struct Pool {
     slots: HashMap<usize, (usize, Dev)>,
     age: BTreeSet<(usize, usize)>,
     tick: usize,
-    stage: Ptr,
+    stages: Vec<Stage>,
+    next: usize,
     limit: usize,
     ceiling: usize,
     miss: usize,
@@ -159,22 +191,25 @@ impl Drop for Pool {
     fn drop(&mut self) {
         unsafe {
             cudaDeviceSynchronize();
-            cudaFreeHost(self.stage);
         }
     }
 }
 impl Pool {
     fn new(gib: usize) -> Self {
         assert!((1..=54).contains(&gib));
-        let mut stage = std::ptr::null_mut();
-        unsafe { ck(cudaMallocHost(&mut stage, STAGE)) }
+        // Reserve the extra 46.77 MiB only when testing overlap.
+        let overlap = std::env::var("DS4_STC_OVERLAP").as_deref() == Ok("1");
+        let stages = (0..if overlap { 2 } else { 1 })
+            .map(|_| Stage::new())
+            .collect();
         let ceiling = gib * GIB / PACK;
         Self {
             work: (std::env::var("DS4_STC_PROFILE").as_deref() == Ok("1")).then(Work::default),
             slots: HashMap::new(),
             age: BTreeSet::new(),
             tick: 0,
-            stage,
+            stages,
+            next: 0,
             limit: ceiling,
             ceiling,
             miss: 0,
@@ -224,17 +259,25 @@ impl Pool {
             let mut dst = [0usize; 12];
             self.miss += cold.len();
             let t = Instant::now();
+            // An unrecorded event is already complete. Wait only for the
+            // previous upload from this stage, never for later kernels.
+            let Stage { ptr, done } = self.stages[self.next];
+            self.next = (self.next + 1) % self.stages.len();
+            if self.stages.len() > 1 {
+                unsafe { ck(cudaEventSynchronize(done)) };
+            }
+            let read = Instant::now();
             unsafe {
                 ck(stc_read(
                     source.h,
                     cold.len(),
                     offsets.as_ptr(),
-                    self.stage,
+                    ptr,
                     STAGE,
                     dst.as_mut_ptr(),
                 ))
             }
-            self.read += t.elapsed().as_secs_f64();
+            self.read += read.elapsed().as_secs_f64();
             for (j, key) in cold.into_iter().enumerate() {
                 let slot = if self.slots.len() >= self.limit {
                     self.pop()
@@ -244,14 +287,14 @@ impl Pool {
                 unsafe {
                     ck(cudaMemcpyAsync(
                         slot.0,
-                        self.stage.add(dst[2 * j]),
+                        ptr.add(dst[2 * j]),
                         SLOTS,
                         1,
                         std::ptr::null_mut(),
                     ));
                     ck(cudaMemcpyAsync(
                         slot.0.add(SLOTS),
-                        self.stage.add(dst[2 * j + 1]),
+                        ptr.add(dst[2 * j + 1]),
                         PACK - SLOTS,
                         1,
                         std::ptr::null_mut(),
@@ -261,8 +304,13 @@ impl Pool {
                 self.age.insert((self.tick, key));
                 self.slots.insert(key, (self.tick, slot));
             }
-            // Readers cannot overwrite the pinned stage until both transfers complete.
-            unsafe { ck(cudaDeviceSynchronize()) }
+            unsafe {
+                if self.stages.len() > 1 {
+                    ck(cudaEventRecord(done, std::ptr::null_mut()));
+                } else {
+                    ck(cudaDeviceSynchronize());
+                }
+            }
             self.wait += t.elapsed().as_secs_f64();
         }
         keys.iter().map(|k| self.slots[k].1 .0).collect()
