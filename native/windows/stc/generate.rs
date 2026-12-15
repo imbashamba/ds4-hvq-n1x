@@ -24,8 +24,7 @@ impl Model {
         normalize(&mut x, &self.draft[0].v["main_norm.weight"]);
         for l in &mut self.draft {
             let kv = l.key(&self.g, &x, pos);
-            l.state.kv.truncate(pos * 512);
-            assert_eq!(l.state.kv.len(), pos * 512);
+            l.state.rewind(pos, l.ratio);
             l.state.kv.extend(kv);
         }
     }
@@ -70,13 +69,11 @@ impl Model {
         mut emit: impl FnMut(&str) -> bool,
     ) -> Answer {
         // Keep the last input pending so identical prompts get fresh logits.
-        let cached = self
-            .history
-            .iter()
-            .zip(prompt)
-            .take_while(|(a, b)| a == b)
-            .count()
-            .min(prompt.len() - 1);
+        let cached = reusable(&self.history, prompt, self.reuse_floor);
+        if cached == 0 {
+            self.reuse_floor = 0;
+        }
+        let skip = std::env::var("DS4_STC_PROMPT_SKIP").as_deref() != Ok("0");
         self.history.clear();
         let mut a = Answer {
             cached,
@@ -97,6 +94,11 @@ impl Model {
                 &prompt[..end],
                 pos,
                 usize::from(end == prompt.len()),
+                if skip {
+                    prompt_pass(end, prompt.len())
+                } else {
+                    Pass::Full
+                },
                 sampler,
             );
             self.inject(&taps, pos);
@@ -104,6 +106,9 @@ impl Model {
                 pending = t
             }
             pos = end;
+            if let Some(w) = &mut self.pool.work {
+                eprintln!("prefill {:?}", std::mem::take(w));
+            }
             eprintln!(
                 "prefill {pos}/{} {:.2}s, {} expert misses, {:.2}s read",
                 prompt.len(),
@@ -137,7 +142,7 @@ impl Model {
             ids.extend_from_slice(&guesses);
             // Sample every verification row with the request sampler. On a mismatch,
             // discard the remaining draws but never rewind the RNG.
-            let (target, taps) = self.target(&ids, pos, 1 + guesses.len(), sampler);
+            let (target, taps) = self.target(&ids, pos, 1 + guesses.len(), Pass::Full, sampler);
             let keep = matches_prefix(&guesses, &target);
             a.proposed += guesses.len();
             a.accepted += keep;
@@ -161,6 +166,9 @@ impl Model {
             }
         }
         self.history = ids;
+        if let Some(w) = &mut self.pool.work {
+            eprintln!("decode {:?}", std::mem::take(w));
+        }
         eprintln!(
             "cached {} prompt tokens, {:.3}s total staging",
             a.cached,

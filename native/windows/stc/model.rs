@@ -9,6 +9,38 @@ fn best(x: &[f32]) -> u32 {
         .unwrap()
         .0 as u32
 }
+const TARGET_LAYERS: usize = 40;
+const LAST_SOURCE: usize = SOURCES[SOURCES.len() - 1];
+// Once layer 20 has compressed a row, later layers only propagate its
+// local dependencies through 20 causal windows. Keep another full window
+// for the three DSpark taps and a pending final token for identical resends.
+const FULL_TAIL: usize = (TARGET_LAYERS - LAST_SOURCE) * (WINDOW - 1) + WINDOW;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Pass {
+    Full,
+    Compress,
+}
+fn prompt_pass(end: usize, len: usize) -> Pass {
+    if len - end > FULL_TAIL {
+        Pass::Compress
+    } else {
+        Pass::Full
+    }
+}
+fn reusable(history: &[u32], prompt: &[u32], floor: usize) -> usize {
+    let matched = history
+        .iter()
+        .zip(prompt)
+        .take_while(|(a, b)| a == b)
+        .count()
+        .min(prompt.len() - 1);
+    // Earlier branches would read windows whose inputs were pruned.
+    if matched < floor {
+        0
+    } else {
+        matched
+    }
+}
 struct Model {
     g: Gpu,
     pool: Pool,
@@ -19,6 +51,7 @@ struct Model {
     draft: Vec<Layer>,
     inputs: Inputs,
     history: Vec<u32>,
+    reuse_floor: usize,
 }
 impl Model {
     fn load(root: &Path, inputs: Inputs, gib: usize, depth: usize) -> Self {
@@ -29,7 +62,9 @@ impl Model {
         let shard = Shard::open(root, 43, String::new());
         let head = shard.matrix(&g, "head");
         let norm = shard.plain("norm.weight");
-        let layers = (0..40).map(|i| Layer::load(root, &g, i)).collect();
+        let layers = (0..TARGET_LAYERS)
+            .map(|i| Layer::load(root, &g, i))
+            .collect();
         let draft = if depth > 0 {
             (40..43).map(|i| Layer::load(root, &g, i)).collect()
         } else {
@@ -50,6 +85,7 @@ impl Model {
             draft,
             inputs,
             history: vec![],
+            reuse_floor: 0,
         }
     }
     fn embed(&self, ids: &[u32]) -> Row {
@@ -69,6 +105,7 @@ impl Model {
         ids: &[u32],
         pos: usize,
         outputs: usize,
+        pass: Pass,
         sampler: &mut Sampler,
     ) -> (Vec<u32>, Row) {
         let n = ids.len() - pos;
@@ -76,10 +113,16 @@ impl Model {
         let mut pre = identity(n);
         let mut sh = Shared::default();
         let mut taps = vec![];
-        if !self.draft.is_empty() {
-            taps.resize(n * 3 * H, 0.)
-        }
-        for l in &mut self.layers {
+        let stop = match pass {
+            Pass::Full => {
+                if !self.draft.is_empty() {
+                    taps.resize(n * 3 * H, 0.)
+                }
+                TARGET_LAYERS
+            }
+            Pass::Compress => LAST_SOURCE,
+        };
+        for l in &mut self.layers[..stop] {
             if let Some(eg) = &l.eg {
                 eg.apply(&self.g, ids, &self.inputs.lookup, &mut h);
             }
@@ -102,13 +145,39 @@ impl Model {
                 )
             }
         }
+        if pass == Pass::Compress {
+            assert_eq!(outputs, 0);
+            // The last compressor consumes the input to attention. Its shared
+            // keys survive even when the source layer's own output is unused.
+            let source = &mut self.layers[LAST_SOURCE];
+            let mut x = Mix::split(&h, &pre);
+            normalize(&mut x, &source.att.norm);
+            source.compress(&self.g, &x, pos, &mut sh);
+            for layer in self.layers[LAST_SOURCE..].iter_mut().chain(&mut self.draft) {
+                layer.state.skip_to(ids.len());
+            }
+            self.reuse_floor = ids.len() + FULL_TAIL;
+            return (vec![], taps);
+        }
         let mut x = Mix::split(&h[(n - outputs) * HC..], &pre[(n - outputs) * 4..]);
         normalize(&mut x, &self.norm);
         let next = if outputs == 0 {
             vec![]
         } else {
-            self.g
-                .run(&self.head, &x, 1)
+            let logits = self.g.run(&self.head, &x, 1);
+            if self.pool.work.is_some() {
+                let mut digest = Sha256::new();
+                for v in &logits {
+                    digest.update(v.to_le_bytes());
+                }
+                eprintln!(
+                    "target {}..{} logits {:x}",
+                    pos,
+                    ids.len(),
+                    digest.finalize()
+                );
+            }
+            logits
                 .chunks_exact(VOCAB)
                 .map(|v| sampler.sample(v))
                 .collect()

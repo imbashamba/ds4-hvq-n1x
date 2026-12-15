@@ -6,6 +6,24 @@ const H: usize = 5120;
 const VOCAB: usize = 129280;
 const GIB: usize = 1 << 30;
 const CHUNK: usize = 1024;
+const WINDOW: usize = 128;
+const RAW_ROWS: usize = WINDOW + CHUNK;
+// 1214 publishes one set of compressed rows per source. Consumers share
+// the same device addresses. Only the raw window is replaced per layer.
+const SOURCES: [usize; 4] = [2, 8, 14, 20];
+struct Bank {
+    kv: Dev,
+    keys: Dev,
+}
+impl Bank {
+    fn new(source: usize) -> Self {
+        let capacity = LIMIT / ratio(source);
+        Self {
+            kv: Dev::new((RAW_ROWS + capacity) * 512 * 4),
+            keys: Dev::new(capacity * 128 * 4),
+        }
+    }
+}
 const BLOCK: usize = H * 2304 / 256;
 const SLOTS: usize = 3 * BLOCK * 57;
 const PACK: usize = SLOTS + 3 * BLOCK * 2;
@@ -93,9 +111,12 @@ impl Dev {
         d
     }
     fn put<T: Copy>(&self, v: &[T]) {
+        self.put_at(0, v);
+    }
+    fn put_at<T: Copy>(&self, offset: usize, v: &[T]) {
         let n = std::mem::size_of_val(v);
-        assert!(n <= self.1);
-        unsafe { ck(cudaMemcpy(self.0, v.as_ptr() as Ptr, n, 1)) }
+        assert!(offset <= self.1 && n <= self.1 - offset);
+        unsafe { ck(cudaMemcpy(self.0.add(offset), v.as_ptr() as Ptr, n, 1)) }
     }
     fn get(&self, n: usize) -> Row {
         assert!(4 * n <= self.1);
@@ -122,6 +143,7 @@ struct Gpu {
     y: Dev,
     tmp: Dev,
     bad: Dev,
+    banks: [Bank; SOURCES.len()],
 }
 impl Drop for Gpu {
     fn drop(&mut self) {
@@ -147,6 +169,7 @@ impl Gpu {
             y: Dev::new(CHUNK * 32768 * 4),
             tmp: Dev::new((BLOCK * 256 + 2 * CHUNK * 2304) * 4),
             bad: Dev::from(&[0i32]),
+            banks: SOURCES.map(Bank::new),
         }
     }
     fn check(&self) {
@@ -176,10 +199,11 @@ impl Gpu {
         }
         self.y.get(n * w.r)
     }
-    fn attend(&self, q: &[f32], kv: &[f32], sink: &[f32], ids: &[i32]) -> Row {
+    fn attend(&self, q: &[f32], kv: &[f32], sink: &[f32], ids: &[i32], sh: &Shared) -> Row {
         let n = q.len() / 32768;
         assert!(
             q.len() == n * 32768
+                && kv.len() <= RAW_ROWS * 512
                 && ids.len() == 641 * n
                 && sink.len() == 64
                 && q.len() * 4 <= self.y.1
@@ -189,21 +213,42 @@ impl Gpu {
                 (1..=640).contains(&block[0])
                     && block[1..=block[0] as usize]
                         .iter()
-                        .all(|&i| (i as usize) < kv.len() / 512)
+                        .all(|&i| (i as usize) < kv.len() / 512
+                            || (RAW_ROWS..RAW_ROWS + sh.rows).contains(&(i as usize)))
             );
         }
-        let (k, s, index) = (Dev::from(kv), Dev::from(sink), Dev::from(ids));
+        let bank = &self.banks[sh.bank];
+        bank.kv.put(kv);
+        // FFN scratch is idle until attention has copied the result back.
+        let offset = std::mem::size_of_val(sink);
+        self.tmp.put(sink);
+        self.tmp.put_at(offset, ids);
         self.x.put(q);
-        unsafe { ck(attention(self.x.0, k.0, s.0, index.0, self.y.0, n as i32)) }
+        unsafe {
+            ck(attention(
+                self.x.0,
+                bank.kv.0,
+                self.tmp.0,
+                self.tmp.0.add(offset),
+                self.y.0,
+                n as i32,
+            ))
+        }
         self.y.get(q.len())
     }
-    fn rank(&self, q: &[f32], keys: &[f32], weights: &[f32]) -> Row {
+    fn rank(&self, q: &[f32], sh: &Shared, weights: &[f32]) -> Row {
         let n = q.len() / 4096;
-        let c = keys.len() / 128;
+        let c = sh.rows;
         assert!(weights.len() == n * 32 && n * c * 4 <= self.y.1);
-        let (k, w) = (Dev::from(keys), Dev::from(weights));
+        let k = &self.banks[sh.bank].keys;
+        assert!(c * 128 * 4 <= k.1);
+        self.tmp.put(weights);
         self.x.put(q);
-        unsafe { ck(ranking(self.x.0, k.0, w.0, self.y.0, n as i32, c as i32)) }
+        unsafe {
+            ck(ranking(
+                self.x.0, k.0, self.tmp.0, self.y.0, n as i32, c as i32,
+            ))
+        }
         self.y.get(n * c)
     }
 }

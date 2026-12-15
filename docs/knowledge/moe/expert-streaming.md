@@ -94,6 +94,14 @@ Use the logical forward width when dispatching arithmetic for staged experts. An
 
 For identical weight bytes and execution width, compare outputs between mapped and padded-cache paths, including eviction and failure cases. The ideal supply time is missed bytes divided by measured storage throughput, plus unhidden I/O latency. Observe logical reads, actual storage bytes, initial file residency and time to first token. A hit in the OS page cache can conceal a cold-file bottleneck. [Verification conditions](../../serving/ssd-streaming.md)
 
+On N1X DeepSeek 1214 STC, prompt work can affect both expert misses and
+floating-point order. The grouped path visits cached experts first and
+adds their outputs in that order. Stopping old chunks at the last
+compressor reduced misses from 9,794 to 7,697 on an 8,192-token ledger,
+saving 17.10 GB of expert payload. A 36 vs 48 GiB LRU control on the
+original path reproduced the small shift in token scores. [N1X results
+and numerical check](../../../native/windows/stc/README.md#long-prompt-and-decode-changes-on-n1x)
+
 ## Implementation and evidence
 
 [Rust admission and sizing](../../../crates/ds4-core/src/ssd.rs) · [GLM native supply](../../../ds4_glm53_stream.inc) · [Effective capacity check](../../../tests/test_glm53_ssd_stats.py) · [Resident index with SSD attention pages](../attention/msa.md)

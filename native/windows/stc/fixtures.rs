@@ -37,11 +37,33 @@ fn long_test(m: &mut Model, depth: usize) -> Result<()> {
     let q=format!("{first}{body}What is the tracking number for the sapphire parcel? Reply with just the number.");
     let mut ids = m.inputs.render(&json!([{"role":"user","content":q}]))?;
     ensure!(ids.len() >= 8192);
-    ids.drain(128..128 + ids.len() - 8192);
+    let cut = 128..128 + ids.len() - 8192;
+    ids.drain(cut.clone());
     m.history.clear();
     let out = m.generate(&ids, 10, depth, &mut Sampler::greedy(), |_| true);
     let answer = m.inputs.tok.decode(&out.tokens, true).unwrap();
     println!("8192 retrieval {answer}");
     ensure!(out.finished && answer == "72519", "retrieval failed");
+    // Rewind to the last prompt token. Exercise the same window after
+    // verification, then branch into a longer, multi-token continuation.
+    let repeat = m.generate(&ids, 10, depth, &mut Sampler::greedy(), |_| true);
+    ensure!(
+        repeat.cached == 8191 && repeat.finished && repeat.tokens == out.tokens,
+        "resend failed"
+    );
+    let mut follow = m.inputs.render(&json!([
+        {"role":"user","content":q},
+        {"role":"assistant","content":answer},
+        {"role":"user","content":"Repeat the sapphire tracking number three times separated by spaces. No other text."}
+    ]))?;
+    follow.drain(cut);
+    ensure!(follow.starts_with(&ids));
+    let more = m.generate(&follow, 16, depth, &mut Sampler::greedy(), |_| true);
+    let text = m.inputs.tok.decode(&more.tokens, true).unwrap();
+    println!("follow-up {text}");
+    ensure!(
+        more.cached == ids.len() + out.tokens.len() && more.finished && text == "72519 72519 72519",
+        "continuation failed"
+    );
     Ok(())
 }

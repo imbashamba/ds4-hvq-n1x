@@ -158,24 +158,44 @@ impl Mix {
 #[derive(Default)]
 struct State {
     kv: Row,
-    comp: Row,
-    keys: Row,
+    // Raw rows before this absolute position were omitted in an old chunk.
+    base: usize,
+    // Device rows beyond this frontier may belong to a rejected suffix.
+    complete: usize,
     pairs: Row,
 }
 #[derive(Default)]
 struct Shared {
-    comp: Row,
-    keys: Row,
+    bank: usize,
+    rows: usize,
     selected: Vec<Vec<usize>>,
 }
 impl State {
+    fn skip_to(&mut self, end: usize) {
+        self.base = end;
+        self.kv.clear();
+    }
     fn rewind(&mut self, pos: usize, ratio: usize) {
-        self.kv.truncate(pos * 512);
+        if pos == 0 {
+            self.base = 0;
+        }
+        assert!(pos >= self.base);
+        let len = (pos - self.base) * 512;
+        assert!(len <= self.kv.len());
+        self.kv.truncate(len);
         if let Some(complete) = pos.checked_div(ratio) {
-            self.comp.truncate(complete * 512);
-            self.keys.truncate(complete * 128);
+            // Only compressor sources own complete rows. A source checks its
+            // write offset against this frontier before publishing again.
+            self.complete = self.complete.min(complete);
             self.pairs.truncate(pos.div_ceil(ratio) * 1024);
         }
+    }
+}
+fn ratio(id: usize) -> usize {
+    match id {
+        2..=19 => 2,
+        20..=36 => 1,
+        _ => 0,
     }
 }
 struct Layer {
@@ -203,11 +223,7 @@ impl Layer {
                 format!("layers.{id}.")
             },
         );
-        let ratio = match id {
-            2..=19 => 2,
-            20..=36 => 1,
-            _ => 0,
-        };
+        let ratio = ratio(id);
         let mut w = HashMap::new();
         let mut v = HashMap::new();
         for k in [
@@ -249,6 +265,7 @@ impl Layer {
                 v.insert(k.to_string(), s.plain(k));
             }
         }
+        assert_eq!(w.contains_key("attn.compressor.wkv"), SOURCES.contains(&id));
         let src = Source::open(root, i, &s, if draft { 128 } else { 384 });
         let eg = matches!(id, 1 | 14).then(|| Engram::load(root, id));
         Self {
@@ -297,8 +314,11 @@ impl Layer {
             }
             v = joined;
         }
-        self.state.keys.truncate(first * 128);
-        self.state.comp.truncate(first * 512);
+        assert!(first <= self.state.complete);
+        sh.bank = SOURCES.iter().position(|&id| id == self.id).unwrap();
+        sh.rows = (pos + n) / r;
+        sh.selected.clear();
+        assert_eq!(v.len(), (sh.rows - first) * 512);
         if !v.is_empty() {
             normalize(&mut v, &self.v["attn.compressor.norm.weight"]);
             let mut keys = g.run(&self.w["attn.indexer.wk"], &v, 1);
@@ -313,21 +333,24 @@ impl Layer {
                 Rotation::Forward,
             );
             rotate_rows(&mut v, 512, 1, first * r, r, self.ratio, Rotation::Forward);
-            self.state.keys.extend(keys);
-            self.state.comp.extend(v);
+            // Append only complete pairs. A rewind overwrites the stale suffix
+            // in stream order before any consumer can select those positions.
+            let bank = &g.banks[sh.bank];
+            assert_eq!(keys.len(), (sh.rows - first) * 128);
+            bank.keys.put_at(first * 128 * 4, &keys);
+            bank.kv.put_at((RAW_ROWS + first) * 512 * 4, &v);
         }
-        sh.keys.clone_from(&self.state.keys);
-        sh.comp.clone_from(&self.state.comp);
+        self.state.complete = sh.rows;
     }
     fn select(&self, g: &Gpu, x: &[f32], qr: &[f32], pos: usize, sh: &mut Shared) {
-        let c = sh.keys.len() / 128;
+        let c = sh.rows;
         // At <=16K all candidate blocks fit. Restrict every row to its own
         // causal frontier before top-k, then restore chronological order.
         let scores = if c > 512 {
             let mut q = g.run(&self.w["attn.indexer.wq_b"], qr, 1);
             rotate_rows(&mut q, 128, 32, pos, 1, self.ratio, Rotation::Forward);
             let w = g.run(&self.w["attn.indexer.weights_proj"], x, 1);
-            g.rank(&q, &sh.keys, &w)
+            g.rank(&q, sh, &w)
         } else {
             vec![]
         };
@@ -352,23 +375,22 @@ impl Layer {
         let mut q = g.run(&self.w["attn.wq_b"], &qr, 1);
         rotate_rows(&mut q, 512, 64, pos, 1, self.ratio, Rotation::Forward);
         let k = self.key(g, x, pos);
-        self.state.kv.truncate(pos * 512);
-        assert_eq!(self.state.kv.len(), pos * 512);
+        self.state.rewind(pos, self.ratio);
         if self.w.contains_key("attn.compressor.wkv") {
             self.compress(g, x, pos, sh)
         }
         if self.w.contains_key("attn.indexer.wq_b") {
             self.select(g, x, &qr, pos, sh)
         }
-        let start = pos.saturating_sub(128);
-        let mut kv = self.state.kv[start * 512..].to_vec();
+        let start = pos.saturating_sub(WINDOW).max(self.state.base);
+        let mut kv = self.state.kv[(start - self.state.base) * 512..].to_vec();
         kv.extend_from_slice(&k);
         if !draft {
             self.state.kv.extend(k)
         }
-        let offset = kv.len() / 512;
-        if self.ratio > 0 {
-            kv.extend(&sh.comp)
+        if let Some(rows) = (pos + n).checked_div(self.ratio) {
+            assert_eq!(sh.rows, rows);
+            assert_eq!(sh.selected.len(), n);
         }
         let mut ids = vec![0; 641 * n];
         for (j, row) in ids.chunks_exact_mut(641).enumerate() {
@@ -376,7 +398,7 @@ impl Layer {
             let begin = if draft {
                 start
             } else {
-                end.saturating_sub(128)
+                end.saturating_sub(WINDOW).max(start)
             };
             let mut count = 0;
             for p in begin..end {
@@ -386,12 +408,12 @@ impl Layer {
             if self.ratio > 0 {
                 for &p in &sh.selected[j] {
                     count += 1;
-                    row[count] = (offset + p) as i32;
+                    row[count] = (RAW_ROWS + p) as i32;
                 }
             }
             row[0] = count as i32;
         }
-        let mut o = g.attend(&q, &kv, &self.v["attn.attn_sink"], &ids);
+        let mut o = g.attend(&q, &kv, &self.v["attn.attn_sink"], &ids, sh);
         rotate_rows(&mut o, 512, 64, pos, 1, self.ratio, Rotation::Inverse);
         let z = g.run(&self.w["attn.wo_a"], &o, 8);
         g.run(&self.w["attn.wo_b"], &z, 1)

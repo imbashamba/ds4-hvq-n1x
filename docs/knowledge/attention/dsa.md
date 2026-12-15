@@ -73,3 +73,21 @@ For Xing’s 64 index heads and top-2,048 keys, compare the complete shortlist a
 A four-query tile rounds its largest causal prefix up to 16 keys for each participating warp. Count the one-query, 4,096-slot E4M3 rescore separately. In Xing’s 64K append the NVFP4 scoring pass took 280.56 ms per 2,048 new queries. An isolated 48-query tile reached 81.40% load/store-pipe utilization and 44.26% tensor-pipe utilization. [Xing arithmetic and counters](../../evidence/campaigns/2026-12/xing41-optimization.md#sparse-mla-and-index-work-at-64k)
 
 At 45,056 keys on Xing, an NVFP4 screen followed by exact FP8 rescoring of 4,096 candidates recovered 14–19 ms per 2,048 newly appended rows at 64K. [GB10 measurements](../../evidence/campaigns/2026-12/xing41-optimization.md#release-prefill-paths)
+
+### DeepSeek 1214 STC on N1X
+
+With this checkpoint, layers 2, 8, 14 and 20 produce the compressed KV
+and index keys. Later selectors can change the shortlist but still use
+layer 20's rows. Keep each source in a separate FP32 device bank. Only
+publish completed rows and limit reads on rewind. Once more than
+`20 × (128 − 1) + 128` prompt positions remain, a whole chunk can finish
+at layer 20's compressor. Resume only beyond the last omitted chunk plus
+that distance. Otherwise rebuild the prefix. Other compression graphs
+need their own dependency bound.
+
+On the 8,192-token N1X retrieval fixture, combined prefill fell from
+445.81 to 305.41 s. The additional 109 MiB of persistent device storage
+avoided uploading old compressed rows per consumer. Three short decodes
+totalled 6.356 vs 5.187 s. Top choices matched on 14 rows and mean KL
+was comparable to changing the reference expert cache. [Implementation,
+rewind tests and measurements](../../../native/windows/stc/README.md#long-prompt-and-decode-changes-on-n1x)

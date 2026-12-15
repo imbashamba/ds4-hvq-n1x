@@ -2,20 +2,49 @@
 mod checks {
     use super::*;
     #[test]
+    fn prompt_frontier() {
+        assert_eq!(FULL_TAIL, 2668);
+        let end = CHUNK + 13;
+        assert_eq!(prompt_pass(end, end + FULL_TAIL), Pass::Full);
+        assert_eq!(prompt_pass(end, end + FULL_TAIL + 1), Pass::Compress);
+        assert_eq!(prompt_pass(5120, 8192), Pass::Compress);
+        assert_eq!(prompt_pass(6144, 8192), Pass::Full);
+        assert_eq!(prompt_pass(8192, 8192), Pass::Full);
+        let floor = 5120 + FULL_TAIL;
+        let history = vec![1; 8194];
+        assert_eq!(reusable(&history, &history[..8192], floor), 8191);
+        assert_eq!(reusable(&history, &history[..floor], floor), 0);
+        assert_eq!(reusable(&history, &history[..floor + 1], floor), floor);
+        let mut edited = history.clone();
+        edited[5121] = 2;
+        assert_eq!(reusable(&history, &edited, floor), 0);
+        assert_eq!(reusable(&history, &edited, 0), 5121);
+    }
+    #[test]
+    fn late_raw_window() {
+        let mut state = State::default();
+        state.skip_to(5120);
+        state.kv.resize(10 * 512, 0.);
+        state.rewind(5127, 0);
+        assert_eq!(state.kv.len(), 7 * 512);
+        state.rewind(0, 0);
+        assert_eq!(state.base, 0);
+        assert!(state.kv.is_empty());
+    }
+    #[test]
     fn rejected_pair_boundaries() {
         for ratio in [0, 1, 2] {
             for pos in 4..=10 {
                 let mut state = State {
                     kv: vec![0.; 12 * 512],
-                    comp: vec![0.; 12 * 512 * usize::from(ratio != 0)],
-                    keys: vec![0.; 12 * 128 * usize::from(ratio != 0)],
+                    base: 0,
+                    complete: 12usize.checked_div(ratio).unwrap_or(0),
                     pairs: vec![0.; 6 * 1024 * usize::from(ratio == 2)],
                 };
                 state.rewind(pos, ratio);
                 assert_eq!(state.kv.len(), pos * 512);
                 if let Some(complete) = pos.checked_div(ratio) {
-                    assert_eq!(state.comp.len(), complete * 512);
-                    assert_eq!(state.keys.len(), complete * 128);
+                    assert_eq!(state.complete, complete);
                 }
                 if ratio == 2 {
                     assert_eq!(state.pairs.len(), pos.div_ceil(2) * 1024);

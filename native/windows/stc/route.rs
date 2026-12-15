@@ -32,6 +32,7 @@ impl Layer {
             *a = v * sig(v) * b.clamp(-10., 10.)
         }
         let mut out = g.run(&self.w["ffn.shared_experts.w2"], &h, 1);
+        let begin = pool.work.as_ref().map(|_| Instant::now());
         if routes.len() < 32 {
             for (i, (ids, weights)) in routes.iter().enumerate() {
                 let ptrs = pool.fetch(&self.src, self.id, ids);
@@ -61,6 +62,12 @@ impl Layer {
                 }
             }
             let mut used: Vec<_> = (0..experts).filter(|&j| !work[j].is_empty()).collect();
+            if let Some(profile) = &mut pool.work {
+                for &j in &used {
+                    let bin = work[j].len().next_power_of_two().ilog2() as usize;
+                    profile.groups[bin.min(profile.groups.len() - 1)] += 1;
+                }
+            }
             used.sort_by_key(|&j| !pool.slots.contains_key(&(self.id * 384 + j)));
             let mut cursor = 0;
             let mut order = vec![];
@@ -95,6 +102,9 @@ impl Layer {
             }
         }
         g.check();
+        if let (Some(t), Some(profile)) = (begin, &mut pool.work) {
+            profile.experts_us += t.elapsed().as_micros() as u64;
+        }
         out
     }
     fn step(
@@ -106,11 +116,20 @@ impl Layer {
         sh: &mut Shared,
         pos: usize,
     ) {
+        let start = pool.work.as_ref().map(|_| Instant::now());
         let (x, m) = self.att.before(g, h, pre);
         let y = self.attention(g, &x, pos, sh);
         Mix::after(h, &m, &y);
+        if let (Some(t), Some(profile)) = (start, &mut pool.work) {
+            profile.attention_us += t.elapsed().as_micros() as u64;
+        }
         let (x, m) = self.ff.before(g, h, pre);
         let y = self.ffn(g, &x, pool);
         Mix::after(h, &m, &y);
+        if (LAST_SOURCE..TARGET_LAYERS).contains(&self.id) {
+            if let (Some(t), Some(profile)) = (start, &mut pool.work) {
+                profile.decoder_us += t.elapsed().as_micros() as u64;
+            }
+        }
     }
 }

@@ -102,6 +102,83 @@ with other foreground work. Their timing spread is unresolved. They
 establish functional coverage only. Quality on varied long conversations,
 the full 16K limit and a speed benefit from drafting remain unqualified.
 
+### Long prompt and decode changes on N1X
+
+This path uses the existing 1214 STC-1.5 shards, 48 GiB LRU, FP32
+activations and DSpark depth three. The reference is `66afe0ae` with the
+same timers and fixtures. Runs used fresh processes and automatic clocks
+on RTX Spark N1X, Windows ARM64, CUDA 13.5. Times exclude load.
+
+* [Prompt skip](model.rs) follows [Basalt's dependency bound](https://github.com/jesdga95/basalt/blob/main/docs/precision/deepseek41.md#prompt-skip).
+  Only layers 2, 8, 14 and 20 publish compressed KV. An old chunk runs
+  layers 0–19 and layer 20's compressor. Each remaining local layer can
+  propagate a dependency back 127 positions. Keep more than
+  `20 × 127 + 128 = 2,668` tokens for those layers and the DSpark
+  window. The strict inequality keeps the last prompt token pending on
+  resend. Earlier edits rebuild from zero. Set `DS4_STC_PROMPT_SKIP=0`
+  before launch to evaluate all rows.
+* [Device storage](device.rs) reserves 109 MiB for four FP32 banks including
+  raw window scratch. Each source appends only newly completed rows.
+  [Rewinds](layer.rs) limit the visible frontier and keep the even half
+  of an unfinished pair. No kernel or precision change. At 8,192 tokens
+  this avoids recopying 416 MiB of compressed KV and 26 MiB of index keys
+  per target pass, calculated from the consumer counts.
+* Set `DS4_STC_PROFILE=1` for per-chunk and decode timings, target logit
+  hashes and counts of expert groups with 1, 2, 3–4, 5–8, 9–16, 17–32 or
+  more rows. Expert time includes staging. Decoder time covers target
+  layers 20–39 and overlaps both attention and expert time.
+
+| 8,192-token fixture | Reference | Updated |
+| --- | ---: | ---: |
+| Initial prefill (s) | 445.81 | 305.41 |
+| Initial prefill (tokens/s) | 18.38 | 26.82 |
+| Attention (s) | 127.59 | 86.83 |
+| Routed experts (s) | 266.57 | 181.24 |
+| Expert misses | 9,794 | 7,697 |
+| Direct read (s) | 26.80 | 20.78 |
+| Resend prefill (s) | 0.75 | 0.55 |
+| Follow-up prefill (s) | 6.06 | 5.47 |
+| Follow-up decode (s) | 3.483 | 2.673 |
+| Total decode across three answers (s) | 6.356 | 5.187 |
+| CUDA free at end (GiB) | 22.67 | 22.56 |
+
+Both runs returned `72519` on initial retrieval and resend, then
+`72519 72519 72519` on the follow-up. They reused 8,191 and 8,194
+tokens and accepted 1/2, 1/2 and 6/6 proposals. The follow-up appended
+20 input tokens. These short decodes include verification and EOS.
+
+The route schedule submits resident experts first and adds their weighted
+outputs in submission order. Skipping rows changes LRU contents and can
+therefore move FP32 sums. To estimate this effect, a second run of the old
+build changed only the cache to 36 GiB. The old 48 GiB run was the reference.
+A temporary collector compared FP32 vocabulary logits on 14 aligned rows,
+including the last prompt token, resend, follow-up and verification rows.
+The repeated verification at the same positions was counted once.
+All 14 top choices matched. Mean KL from the reference was 1.3121e-5
+with the optimization and 1.3122e-5 with the cache change. Initial prompt
+KL was 6.6343e-5 and 6.6345e-5 respectively. This measures numerical drift
+for the fixture, not general model quality.
+
+A second prompt reversed the build order. It contained 4,717 tokens,
+leaving 2,669 tokens after two omitted decoder chunks. A collection
+policy and record 72519 preceded 261 unrelated parcel records. The user
+requested two sentences about collection. Both builds gave the same
+29-token answer with Linden depot, closing time 17:30 and photo ID.
+Both accepted 17 of 36 proposals. All 49 target top choices matched,
+including verification rows. Mean KL was 9.98e-6.
+
+| 4,717-token boundary case | Reference | Updated |
+| --- | ---: | ---: |
+| Prefill (s) | 312.13 | 266.52 |
+| Decode (s) | 21.070 | 18.615 |
+| Attention during decode (s) | 6.675 | 3.798 |
+| Expert misses in prefill | 14,547 | 10,252 |
+
+These are single pairs on two different prompts. Both changes were
+timed together. Each prompt used the same settings across builds.
+This is evidence for the two workloads, with no repeated timing range
+or general accuracy estimate.
+
 ## Independent short-context diagnostic
 
 The [Python probe](../../../tests/stc_1214/probe.py) is an optional

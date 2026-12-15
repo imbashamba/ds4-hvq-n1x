@@ -134,7 +134,17 @@ impl Source {
         Self { h, offsets }
     }
 }
+#[derive(Default, Debug)]
+struct Work {
+    // Wall times are nested. Expert time includes staging and the direct reader.
+    attention_us: u64,
+    experts_us: u64,
+    decoder_us: u64,
+    groups: [usize; 7],
+}
+
 struct Pool {
+    work: Option<Work>,
     slots: HashMap<usize, (usize, Dev)>,
     age: BTreeSet<(usize, usize)>,
     tick: usize,
@@ -160,6 +170,7 @@ impl Pool {
         unsafe { ck(cudaMallocHost(&mut stage, STAGE)) }
         let ceiling = gib * GIB / PACK;
         Self {
+            work: (std::env::var("DS4_STC_PROFILE").as_deref() == Ok("1")).then(Work::default),
             slots: HashMap::new(),
             age: BTreeSet::new(),
             tick: 0,
