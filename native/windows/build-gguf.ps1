@@ -32,6 +32,10 @@ Invoke-Checked clang-cl @('/nologo', '/O2', '/MD', '/clang:-mcpu=native', '/std:
     "$build/src/llama.lib", "$build/ggml/src/ggml.lib", "$build/ggml/src/ggml-base.lib")
 Copy-Item "$build/bin/*.dll" -Destination $Out -Force
 if ($Smoke) {
+    Invoke-Checked clang-cl @('/nologo', '/O2', '/MD', '/std:c++17', '/EHsc', "-I$src/ggml/include",
+        "$PSScriptRoot/test_qwen38fn_loop.cpp", "/Fo$Out/test_qwen38fn_loop.obj",
+        '/link', "/OUT:$Out/test_qwen38fn_loop.exe", "$build/ggml/src/ggml-base.lib",
+        "$build/ggml/src/ggml-cpu.lib", "$build/ggml/src/ggml.lib")
     Invoke-Checked rustc @('--edition=2021', '--target', 'aarch64-pc-windows-msvc', '--test',
         "$PSScriptRoot/cache_policy.rs", '-o', "$Out/test_cache_policy.exe")
     Invoke-Checked "$Out/test_cache_policy.exe" @()

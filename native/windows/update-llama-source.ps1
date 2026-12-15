@@ -22,7 +22,7 @@ $installed = @{}
 if (Test-Path -LiteralPath $receipt) {
     $installed = ConvertFrom-StringData ([IO.File]::ReadAllText($receipt))
 }
-$headers = @('ds41_cache_policy.hpp', 'ds41_expert_read.hpp', 'ds41_expert_upload.hpp')
+$headers = @('ds41_cache_policy.hpp', 'ds41_expert_read.hpp', 'ds41_expert_upload.hpp', 'qwen38fn_loop.hpp')
 $copies = @{}
 $records = foreach ($name in $headers) {
     $source = Join-Path $PSScriptRoot $name
@@ -61,7 +61,7 @@ $patches = @('ds41-demand-map.patch', 'ds41-http.patch', 'ds41-wide-prefetch.pat
              'ds41-adaptive-cache.patch', 'ds41-inspect-prompt.patch', 'ds41-bank-balance.patch',
              'ds41-checkpoint.patch', 'ds41-early-gate.patch', 'ds41-trim-attention.patch',
              'ds41-compact-attention.patch', 'ds41-extra-banks.patch', 'ds41-overlap-reads.patch',
-             'ds41-stable-index.patch', 'ds41-budget-notify.patch') |
+             'ds41-stable-index.patch', 'ds41-budget-notify.patch', 'qwen38fn-loop.patch') |
     ForEach-Object { Join-Path $PSScriptRoot $_ }
 # A later patch can change lines added by an earlier one. Compare the checkout
 # to the known prefixes of the patch stack without touching the developer's index.

@@ -15,6 +15,7 @@ struct n1x_snapshot_history;
 struct n1x_prefill_controller { int32_t target_ms; uint32_t short_turns; double rows_per_ms; };
 struct n1x_loop_window { int32_t first, count; };
 extern "C" {
+int32_t n1x_qfn_depth(float * omega);
 int64_t n1x_gpu_free_mib();
 struct n1x_pressure;
 n1x_pressure * n1x_pressure_open();

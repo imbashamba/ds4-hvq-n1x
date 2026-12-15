@@ -20,6 +20,12 @@ class Tensor:
 
 
 class Packing(unittest.TestCase):
+    def test_batch_order(self):
+        loaders = [lambda i=i: np.full((2, 3), i, dtype="u1") for i in range(17)]
+        with prepare.ThreadPoolExecutor(max_workers=4) as pool:
+            batch = prepare.pack_batch(pool, loaders)
+        self.assertEqual(batch.tobytes(), b"".join(f().tobytes() for f in loaders))
+
     def test_group128(self):
         rng = np.random.default_rng(821)
         for bits in (4, 8):

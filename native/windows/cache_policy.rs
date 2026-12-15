@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 mod layer_loop;
 mod prefill;
 mod pressure;
+mod qwen_loop;
 
 // Layer quotas fitted on four coding requests at 75,264 MiB. The native caller
 // checks every cached layer before enabling this profile.

@@ -22,6 +22,11 @@ param(
     [string]$DraftModel,
     [ValidateRange(1, 5)]
     [int]$MtpDraft = 3,
+    [ValidateSet('1','2','3','4','auto','auto3','auto4')]
+    [string]$LoopPasses = '1',
+    [ValidateRange(0.0, 1.0)]
+    [double]$LoopCD = 0,
+    [string]$LoopDir = "$PSScriptRoot/target/qfn-loop",
     [string]$Python = 'python'
 )
 
@@ -30,13 +35,19 @@ if ($PSBoundParameters.ContainsKey('MaxSeqs') -and $Action -ne 'start') {
     throw 'Choose -MaxSeqs when starting the resident server.'
 }
 $Backend = $Backend.ToLowerInvariant()
-if (($PSBoundParameters.ContainsKey('MtpMode') -or $DraftModel -or $PSBoundParameters.ContainsKey('MtpDraft')) -and
+if ($PSBoundParameters.ContainsKey('MtpMode') -and $Action -ne 'start') { throw 'Choose -MtpMode at startup.' }
+if (($DraftModel -or $PSBoundParameters.ContainsKey('MtpDraft')) -and
     ($Profile -ne 'ds41f' -or $Action -ne 'start')) { throw 'Choose DSpark settings with start -Profile ds41f.' }
 $exe = Join-Path $PSScriptRoot 'target/n1x/ds4.exe'
 $server = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
 $url = 'http://127.0.0.1:8081'
 $log = Join-Path $PSScriptRoot 'target/n1x/http.stderr.log'
 $qwen = $Profile -eq 'qwen38fn-best'
+$loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
+if ($loopOptions -and (!$qwen -or $Action -ne 'start')) { throw 'Use loop settings with start -Profile qwen38fn-best.' }
+if ($LoopPasses -eq '1' -and $LoopCD -ne 0) { throw 'LoopCD needs at least two passes.' }
+$LoopPasses = $LoopPasses.ToLowerInvariant()
+if ($LoopPasses -like 'auto*' -and $MaxSeqs -gt 1) { throw 'Automatic depth needs one slot.' }
 $modelId = 'DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS'
 if ($qwen) {
     $server = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
@@ -44,6 +55,8 @@ if ($qwen) {
     $modelId = 'qwen/qwen38fn-best'
     if (!$PSBoundParameters.ContainsKey('Model')) {
         $Model = Join-Path $HOME 'models/Qwen3.8-Flash-Next-W4A16-AutoRound-hybrid'
+        $nativeTarget = Join-Path $HOME 'models/qwen38fn-best-native/target.gguf'
+        if (Test-Path -LiteralPath $nativeTarget -PathType Leaf) { $Model = $nativeTarget }
     }
 }
 function Get-ResidentServer([switch]$OtherProfile) {
@@ -82,6 +95,11 @@ if ($Action -in @('run','start','test','build') -and (Get-ResidentServer -OtherP
 switch ($Action) {
     'prepare' {
         if (!$qwen) { throw 'prepare applies to -Profile qwen38fn-best.' }
+        if (Test-Path -LiteralPath $Model -PathType Leaf) {
+            & $server --profile $Profile -m $Model --check-config
+            if ($LASTEXITCODE) { throw "Existing native artifacts did not pass --check-config for $Model." }
+            return
+        }
         $source = (Get-Item -LiteralPath $Model).FullName
         $models = Split-Path -LiteralPath $source
         $output = Join-Path $models 'qwen38fn-best-native'
@@ -92,12 +110,15 @@ switch ($Action) {
         }
         & $exe --profile $Profile -m $source --inventory
         if ($LASTEXITCODE) { throw 'W4 target inventory failed.' }
+        $stage = New-Item -ItemType Directory -Path "$output.partial-$PID" -ErrorAction Stop
+        # Keep operator-provided sidecars. A fresh table only lives through conversion.
         $ple = Join-Path $models 'ds4-qwen38fn-ple-fp8'
-        if (!(Test-Path -LiteralPath $ple)) {
+        $temporaryPle = !(Test-Path -LiteralPath $ple)
+        if ($temporaryPle) {
+            $ple = Join-Path $stage.FullName 'ple'
             & $exe --profile $Profile -m $source --prepare-ple $ple
             if ($LASTEXITCODE) { throw 'FP8 PLE preparation failed.' }
         }
-        $stage = New-Item -ItemType Directory -Path "$output.partial-$PID" -ErrorAction Stop
         $draft = Join-Path $models 'Qwen3.8-Flash-Next-DFlash2'
         & $Python "$PSScriptRoot/target/n1x/llama-src/convert_hf_to_gguf.py" $draft --target-model-dir $source --outtype bf16 --outfile (Join-Path $stage.FullName 'dflash2.gguf')
         if ($LASTEXITCODE) { throw "DFlash2 conversion failed in $stage." }
@@ -105,6 +126,15 @@ switch ($Action) {
         if ($LASTEXITCODE) { throw "W4 conversion failed in $stage." }
         & $server --profile $Profile -m (Join-Path $stage.FullName 'target.gguf') --check-config
         if ($LASTEXITCODE) { throw "Native target/draft validation failed in $stage." }
+        if ($temporaryPle) {
+            $table = Get-Item -LiteralPath $ple
+            if ($table.Parent.FullName -ne $stage.FullName -or $table.LinkType) { throw "Unexpected table path $ple" }
+            foreach ($i in 1..4) {
+                Remove-Item -LiteralPath (Join-Path $ple ('ple-fp8-{0:D5}-of-00004.bin' -f $i))
+            }
+            Remove-Item -LiteralPath (Join-Path $ple 'ple-manifest.json'), (Join-Path $ple 'ple-fp8-weight-scale.bf16.bin')
+            [IO.Directory]::Delete($ple)
+        }
         # Publish both files together. Directory.Move fails if another preparer won.
         [IO.Directory]::Move($stage.FullName, $output)
         "Prepared $output"
@@ -114,6 +144,8 @@ switch ($Action) {
         @'
 .\ds4-n1x.ps1 status                       Show the selected profile, target, and server readiness
 .\ds4-n1x.ps1 start                        Serve Qwen3.8 Flash Next on localhost:8081
+.\ds4-n1x.ps1 start -LoopPasses auto       Stock direct answers, two passes for thinking (one slot)
+.\ds4-n1x.ps1 start -LoopPasses 3          Fixed three passes with the T3 adapter
 .\ds4-n1x.ps1 stop                         Release the resident model and GPU cache
 .\ds4-n1x.ps1 prepare -Profile qwen38fn-best   Convert the W4 target, PLE and DFlash2 for native serving
 .\ds4-n1x.ps1 build                        Build the native hosts and run model-free smoke checks
@@ -122,6 +154,8 @@ switch ($Action) {
 .\ds4-n1x.ps1 run "What is two plus two?"  Generate one answer and exit
 
 The default profile is qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
+Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
+Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
 Start, run and test accept -Backend cuda|cpu and -Model <first-shard.gguf>.
 Start accepts -MaxSeqs and -Context. DeepSeek defaults to three slots of 250,000 tokens each. Qwen shares context across slots.
 DeepSeek CUDA start detects the 1017 DSpark Q8_0 GGUF beside the target quant directory.
@@ -185,7 +219,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     'start' {
         $resident = Get-ResidentServer
         if ($resident) {
-            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft','LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
@@ -217,11 +251,23 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             }
             if ($qwen) {
                 $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', 8081)
+                if ($PSBoundParameters.ContainsKey('MtpMode')) { $launch.ArgumentList += @('--mtp-mode', $MtpMode.ToLowerInvariant()) }
+                if ($LoopPasses -like 'auto*') { $launch.ArgumentList += @('--max-seqs', 1) }
                 if ($PSBoundParameters.ContainsKey('Context')) { $launch.ArgumentList += @('--ctx', $Context) }
-                if ($PSBoundParameters.ContainsKey('MaxSeqs')) { $launch.ArgumentList += @('--max-seqs', $MaxSeqs) }
+                if ($PSBoundParameters.ContainsKey('MaxSeqs') -and $LoopPasses -notlike 'auto*') { $launch.ArgumentList += @('--max-seqs', $MaxSeqs) }
             } elseif ($PSBoundParameters.ContainsKey('MaxSeqs')) { $launch.ArgumentList += $MaxSeqs }
             if ($qwen) {
-                $process = Start-Process @launch
+                $adapter = $null
+                if ($LoopPasses -ne '1') {
+                    $depth = if ($LoopPasses -eq 'auto') { 2 } else { [int]($LoopPasses -replace '^auto', '') }
+                    $adapter = (Get-Item -LiteralPath (Join-Path $LoopDir "loop-t$depth.gguf")).FullName
+                    Write-Host "Flash Next passes=$LoopPasses LoopCD=$LoopCD adapter=$adapter"
+                }
+                $settings = @{
+                    DS4_QFN_PASSES = $LoopPasses
+                    DS4_QFN_ADAPTER = $adapter
+                    DS4_QFN_LOOP_CD = $LoopCD.ToString([Globalization.CultureInfo]::InvariantCulture)
+                }
             } else {
                 $quantDir = (Get-Item -LiteralPath $shard).Directory
                 $draftName = 'dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf'
@@ -243,19 +289,19 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     $settings.LLAMA_ARG_N_GPU_LAYERS_DRAFT = '99'
                     Write-Host "DSpark: $candidate (maximum $MtpDraft draft tokens)"
                 } else { Write-Host 'DSpark off.' }
-                $prior = @{}
-                try {
-                    foreach ($key in $settings.Keys) {
-                        $prior[$key] = [Environment]::GetEnvironmentVariable($key)
-                        if ($null -eq $settings[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
-                        else { [Environment]::SetEnvironmentVariable($key, $settings[$key]) }
-                    }
-                    $process = Start-Process @launch
-                } finally {
-                    foreach ($key in $prior.Keys) {
-                        if ($null -eq $prior[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
-                        else { [Environment]::SetEnvironmentVariable($key, $prior[$key]) }
-                    }
+            }
+            $prior = @{}
+            try {
+                foreach ($key in $settings.Keys) {
+                    $prior[$key] = [Environment]::GetEnvironmentVariable($key)
+                    if ($null -eq $settings[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+                    else { [Environment]::SetEnvironmentVariable($key, $settings[$key]) }
+                }
+                $process = Start-Process @launch
+            } finally {
+                foreach ($key in $prior.Keys) {
+                    if ($null -eq $prior[$key]) { Remove-Item -LiteralPath "Env:$key" -ErrorAction SilentlyContinue }
+                    else { [Environment]::SetEnvironmentVariable($key, $prior[$key]) }
                 }
             }
             Write-Host "Loading the model (PID $($process.Id)). Log: $log"

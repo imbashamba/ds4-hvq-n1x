@@ -301,8 +301,11 @@ AutoRound W4A16 hybrid checkpoint, FP8 PLE source and DFlash2 checkpoint
 from sibling directories under your model root. Run once after the N1X build.
 Pass a Python interpreter with the dependencies from
 `target/n1x/llama-src/requirements/requirements-convert_hf_to_gguf.txt`
-installed. Conversion needs about 179 GB of additional disk space, including
-the separately reusable PLE sidecar.
+installed. Budget about 181 GB during conversion and 130 GB for the GGUF pair.
+After validation, the launcher removes its temporary 51 GB embedding table
+and preserves existing sidecars. It can then use the GGUF pair without the
+source checkpoints. If the source directory is absent, pass
+`-m "$HOME/models/qwen38fn-best-native/target.gguf"` to the Rust executables.
 
 ```powershell
 .\ds4-n1x.ps1 prepare -Python <converter-python.exe>
@@ -319,6 +322,10 @@ The Rust CLI supports `--identify` and `--inventory` on the source checkpoint.
 The native backend uses three DFlash2 draft tokens by default. Context and KV
 storage are shared across slots. It uses the native server's prompt cache.
 The n1x-ai LMCache service and its existing cache volume are separate.
+
+The optional [Flash Next v3.1 loop adapter](docs/models/qwen38fn-loop.md)
+adds two to four passes and single-slot automatic routing
+to the N1X server. Stock remains the default. Full-model qualification is pending.
 
 On the N1X CUDA endpoint, `DS4_N1X_PREFILL_ROWS` sets the microbatch row
 ceiling (default 2048). Wider batches can reduce expert reads and require

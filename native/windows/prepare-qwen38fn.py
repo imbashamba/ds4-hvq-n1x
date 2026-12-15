@@ -1,5 +1,6 @@
 """Prepare qwen38fn-best for the pinned native N1X GGUF backend."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 import json
 import logging
@@ -16,6 +17,7 @@ import gguf
 from conversion.qwen4exp import Qwen4ExpTextModel
 
 EXPERT = re.compile(r"model.layers\.(\d+)\.mlp\.experts\.(\d+)\.(gate|up|down)_proj")
+PACK_BATCH = 32
 
 
 def array(t, dtype):
@@ -40,6 +42,11 @@ def pack_rows(weight, scales, bits, first=0, last=None):
     else:
         blocks[:, :, 2:] = packed ^ 128
     return blocks
+
+
+def pack_batch(pool, experts):
+    # Each callable maps independent read-only ranges. Preserve GGUF expert order.
+    return np.stack(list(pool.map(lambda load: load(), experts)))
 
 
 class Hybrid(Qwen4ExpTextModel):
@@ -92,7 +99,11 @@ class Hybrid(Qwen4ExpTextModel):
             count = self.hparams["num_experts"]
             if set(experts) != set(range(count)):
                 raise ValueError(f"incomplete expert stack at layer {layer}, {proj}")
-            raw = gguf.LazyChunkedTensor([experts[i] for i in range(count)],
+            ordered = [experts[i] for i in range(count)]
+            # Bound each output chunk to 28 MiB for the W4 target.
+            chunks = [partial(pack_batch, self.pack_pool, ordered[i:i+PACK_BATCH])
+                      for i in range(0, count, PACK_BATCH)]
+            raw = gguf.LazyChunkedTensor(chunks,
                                          (count, n_out, n_in // 32 * 18), "u1")
             self.gguf_writer.add_tensor(f"blk.{layer}.ffn_{proj}_exps.weight", raw,
                                         raw_dtype=gguf.GGMLQuantizationType.Q4_0)
@@ -133,7 +144,8 @@ def main():
     model.ple_dir = args.ple
     model.ple = json.loads((args.ple / "ple-manifest.json").read_text())
     model.gguf_writer.add_string("ds4.profile", "qwen38fn-best")
-    model.write()
+    with ThreadPoolExecutor(max_workers=8) as model.pack_pool:
+        model.write()
 
 
 if __name__ == "__main__":

@@ -1,0 +1,424 @@
+--- a/src/llama-model.h
++++ b/src/llama-model.h
+@@ -828,6 +828,8 @@
+ };
+
+ struct llama_model {
++    std::shared_ptr<struct qfn_loop> qfn_adapter;
++    bool qfn_auto = false;
+     llm_type type = LLM_TYPE_UNKNOWN;
+     llm_arch arch = LLM_ARCH_UNKNOWN;
+
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -1,6 +1,7 @@
+ #include "llama-model.h"
+
+ #include "ds41_cache_policy.hpp"
++#include "qwen38fn_loop.hpp"
+ #include "llama-arch.h"
+ #include "llama-ext.h"
+ #include "llama-hparams.h"
+@@ -1456,7 +1457,7 @@
+
+     // GGML schedules each routed lookup by tensor identity. Both visits
+     // read the same backing bytes, but their routed expert IDs can differ.
+-    std::vector<std::array<ggml_tensor, 3>> dsv41_experts;
++    std::vector<std::array<ggml_tensor, 4>> repeat_experts;
+
+     bool has_tensor_overrides;
+
+@@ -1825,6 +1826,27 @@
+
+     n1x_loop_window loop{};
+     int32_t extra_layers = 0;
++    float qfn_cd = 0;
++    if (arch == LLM_ARCH_QWEN4EXP) {
++        const int selected = n1x_qfn_depth(&qfn_cd);
++        if (!selected) throw std::runtime_error("invalid Flash Next loop configuration");
++        if (selected != 1) {
++            if (n_layer_all != 48 || hparams.n_layer_nextn || hparams.n_embd != 2560 ||
++                hparams.dsv4_hc_mult != 4 || hparams.n_expert != 512 || hparams.ssm_dt_rank != 48 ||
++                hparams.ssm_n_group != 16 || hparams.ssm_d_state != 128 ||
++                !hparams.is_ple(1) || hparams.is_ple_impl.count() != 1) {
++                throw std::runtime_error("loop requires the Flash Next 48-layer W4 target");
++            }
++            for (int i = 0; i < n_layer_all; ++i) {
++                if (hparams.is_recr(i) != (i % 4 != 3)) throw std::runtime_error("unexpected Flash Next attention pattern");
++            }
++            qfn_auto = selected < 0;
++            loop.first = qfn_loop::start;
++            loop.count = qfn_loop::end - loop.first;
++            extra_layers = loop.count * (std::abs(selected) - 1);
++            if (n_layer_all + extra_layers > LLAMA_MAX_LAYERS) throw std::runtime_error("Flash Next loop too deep");
++        }
++    }
+     if (arch == LLM_ARCH_DEEPSEEK41) {
+         loop = n1x_loop_range(hparams.n_layer());
+         if (loop.count < 0) {
+@@ -2324,6 +2346,12 @@
+     const auto apply_layer_loop = [&]() {
+         if (extra_layers == 0) {
+             return;
++        }
++        if (arch == LLM_ARCH_QWEN4EXP) {
++            const char * path = std::getenv("DS4_QFN_ADAPTER");
++            if (!path || !*path) throw std::runtime_error("missing DS4_QFN_ADAPTER");
++            qfn_adapter = std::make_shared<qfn_loop>(path, 1 + extra_layers / loop.count,
++                                                     qfn_cd, pimpl->dev_layer.at(loop.first).dev);
+         }
+         const auto old = hparams;
+         const int at = loop.first + loop.count;
+@@ -2343,13 +2371,14 @@
+             pimpl->dev_layer[il] = pimpl->dev_layer[src];
+         }
+
+-        pimpl->dsv41_experts.resize(extra_layers);
++        pimpl->repeat_experts.resize(extra_layers);
+         for (int j = 0; j < extra_layers; ++j) {
+             auto & layer = layers[at + j];
+-            auto & headers = pimpl->dsv41_experts[j];
++            auto & headers = pimpl->repeat_experts[j];
+             int k = 0;
+-            for (auto ** weight : { &layer.ffn_gate_exps, &layer.ffn_up_exps, &layer.ffn_down_exps }) {
++            for (auto ** weight : { &layer.ffn_gate_exps, &layer.ffn_up_exps, &layer.ffn_down_exps, &layer.ffn_gate_up_exps }) {
+                 ggml_tensor * source = *weight;
++                if (!source) continue;
+                 auto * alias = &headers[k++];
+                 *alias = *source;
+                 const auto alias_policy = [&](auto & map) {
+@@ -2373,8 +2402,12 @@
+             // Raw KV belongs to this visit. Compressed KV and top-k come from
+             // the latest visit to the checkpoint's designated source layer.
+             hparams.kv_source_impl[il] = il;
+-            hparams.dsv41_kv_src[il] = latest_visit(old.dsv41_kv_src[src]);
+-            hparams.dsv41_topk_src[il] = latest_visit(old.dsv41_topk_src[src]);
++            if (arch == LLM_ARCH_QWEN4EXP) {
++                hparams.is_recr_impl[il] = old.is_recr_impl[src];
++            } else {
++                hparams.dsv41_kv_src[il] = latest_visit(old.dsv41_kv_src[src]);
++                hparams.dsv41_topk_src[il] = latest_visit(old.dsv41_topk_src[src]);
++            }
+             hparams.dsv4_compress_ratios[il] = old.dsv4_compress_ratios[src];
+             hparams.is_swa_impl[il] = old.is_swa_impl[src];
+             hparams.rope_pattern[il] = old.rope_pattern[src];
+@@ -2387,6 +2420,11 @@
+             hparams.swiglu_clamp_shexp[il] = old.swiglu_clamp_shexp[src];
+             // One token hash and one table gather per physical Engram module.
+             hparams.is_ple_impl[il] = hparams.dsv41_first_visit(il) == il && old.is_ple_impl[src];
++        }
++        if (qfn_adapter) {
++            LLAMA_LOG_INFO("Flash Next v3.1: %d passes, auto=%d, LoopCD=%g, %u cache layers\n",
++                           qfn_adapter->passes, qfn_auto, qfn_cd, hparams.n_layer());
++            return;
+         }
+         if (old.dsv41_cand_src >= at) {
+             hparams.dsv41_cand_src += extra_layers;
+--- a/src/llama-cparams.h
++++ b/src/llama-cparams.h
+@@ -8,6 +8,7 @@
+ #define LLAMA_MAX_SEQ 256
+
+ struct llama_cparams {
++    bool qfn_direct = false;
+     uint32_t n_ctx;           // context size used during inference
+     uint32_t n_ctx_seq;       // context for a single sequence
+     uint32_t n_batch;
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -1199,6 +1199,7 @@
+     LLAMA_API float * llama_get_embeddings_nextn_ith(struct llama_context * ctx, int32_t i);
+
+     // Set whether the context outputs the input embeddings of a specific layer
++    LLAMA_API bool llama_n1x_qfn_route(struct llama_context * ctx, bool thinking);
+     LLAMA_API void llama_set_embeddings_layer_inp(struct llama_context * ctx, uint32_t lid, bool value);
+
+     // Get the input embeddings of a specific layer, mirroring llama_get_embeddings()
+--- a/src/llama-context.h
++++ b/src/llama-context.h
+@@ -122,6 +122,7 @@
+
+     void set_embeddings (bool value);
+     void set_embeddings_nextn(bool value, bool masked);
++    bool qfn_route(bool thinking);
+     void set_embeddings_layer_inp(uint32_t lid, bool enable);
+     void set_embeddings_layer_inp_dev(bool value);
+
+--- a/src/llama-context.cpp
++++ b/src/llama-context.cpp
+@@ -1435,6 +1435,20 @@
+         cparams.embeddings_nextn_dev = false;
+         h_nextn_dev_alloc();
+     }
++}
++
++bool llama_context::qfn_route(bool thinking) {
++    if (!model.qfn_auto || cparams.qfn_direct == !thinking) return false;
++    synchronize();
++    cparams.qfn_direct = !thinking;
++    gf_res_prev_active = nullptr;
++    sched_need_reserve = true;
++    LLAMA_LOG_INFO("Flash Next switched to %s depth\n", thinking ? "recurrent" : "stock");
++    return true;
++}
++
++bool llama_n1x_qfn_route(llama_context * ctx, bool thinking) {
++    return ctx->qfn_route(thinking);
+ }
+
+ void llama_context::set_embeddings_layer_inp(uint32_t lid, bool enable) {
+--- a/tools/server/server-task.h
++++ b/tools/server/server-task.h
+@@ -77,6 +77,7 @@
+ struct task_params {
+     bool stream          = false;
+     bool include_usage   = false;
++    bool qfn_thinking = false;
+     bool cache_prompt    = true; // remember the prompt to avoid reprocessing all prompt
+     bool return_tokens   = false;
+     bool return_progress = false;
+--- a/tools/server/server-common.cpp
++++ b/tools/server/server-common.cpp
+@@ -1671,6 +1671,7 @@
+     out_session = common_chat_session(opt.tmpls.get(), vocab, inputs, session_params);
+
+     llama_params["prompt"] = out_session.prompt().str();
++    llama_params["__n1x_qfn_thinking"] = inputs.enable_thinking;
+
+     // Reasoning budget: pass parameters through to sampling layer
+     {
+--- a/tools/server/server-schema.cpp
++++ b/tools/server/server-schema.cpp
+@@ -497,6 +497,7 @@
+     params.n_predict     = params_base.n_predict;
+     params.n_cache_reuse = params_base.n_cache_reuse;
+     params.cache_prompt  = params_base.cache_prompt;
++    params.qfn_thinking = json_value(data, "__n1x_qfn_thinking", false);
+     params.antiprompt    = params_base.antiprompt;
+     params.sse_ping_interval = params_base.sse_ping_interval;
+
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -1657,6 +1657,11 @@
+             params_base.cache_idle_slots = false;
+         }
+
++        const char * depth = std::getenv("DS4_QFN_PASSES");
++        if (depth && std::string(depth).find("auto") == 0) {
++            if (params_base.n_parallel != 1) throw std::runtime_error("automatic Flash Next depth needs one slot");
++            params_base.cache_ram_mib = 0;
++        }
+         if (params_base.cache_ram_mib != 0) {
+             if (params_base.cache_ram_mib < 0) {
+                 SRV_TRC("prompt cache is enabled, size limit: %s\n", "no limit");
+@@ -1965,6 +1970,8 @@
+     }
+
+     bool launch_slot_with_task(server_slot & slot, server_task && task) {
++        // Switching the graph invalidates both draft features and target history.
++        if (llama_n1x_qfn_route(ctx_tgt, task.params.qfn_thinking)) slot.prompt_clear();
+         auto task_loras = get_task_lora(task);
+
+         // the state can come from the prompt cache, so it is compared with its own lora config, not with the one of the last task
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -1,4 +1,5 @@
+ #include "models.h"
++#include "qwen38fn_loop.hpp"
+ #include "llama-impl.h"
+ #include "llama-memory-hybrid-idx.h"
+ #include "llama-memory-recurrent.h"
+@@ -496,11 +497,32 @@
+     // make sure hc_init is in the same graph split as the first layer (-sm tensor)
+     ggml_build_forward_expand(gf, res_hc);
+
++    const auto * loop = cparams.qfn_direct ? nullptr : model.qfn_adapter.get();
++    ggml_tensor * anchor = nullptr, * first = nullptr, * prev = nullptr;
+     for (int il = 0; il < n_layer; ++il) {
+-        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+-            res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+-            cb(res->t_layer_inp[il], "layer_inp", il);
+-            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
++        // Stock requests bypass every extra cache slot, including all adapted projections.
++        if (cparams.qfn_direct && il >= 32 && il < n_layer - 16) continue;
++        qfn_ops op{ctx0, model.qfn_adapter.get(), il};
++        if (loop && il == 16) anchor = res_hc;
++        if (loop && op.pass_id()) {
++            if (op.physical() == 16) {
++                prev = res_hc;
++                if (il == 32) first = prev;
++                res_hc = op.entry(anchor, prev);
++            }
++            res_hc = op.mix(res_hc, prev);
++        }
++        if (loop && il == n_layer - 16) res_hc = op.exit_cd(res_hc, first);
++
++        // DFlash2 consumes output taps 5/15/25/35/45 in physical order.
++        // Capture the final core visit before the next layer's mixer.
++        if (!loop) {
++            const int tap = op.physical();
++            if ((size_t) tap < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[tap]) {
++                res->t_layer_inp[tap] = hc_stream_mean(ctx0, res_hc);
++                cb(res->t_layer_inp[tap], "layer_inp", tap);
++                ggml_build_forward_expand(gf, res->t_layer_inp[tap]);
++            }
+         }
+
+         if (hparams.is_ple(il)) {
+@@ -550,6 +572,16 @@
+
+         res_hc = build_hc_combine(res_hc, cur, ffn_mix.inject, il);
+
++        const int tap = op.physical() + 1;
++        if (loop && (tap <= 16 || il >= n_layer - 32) &&
++            (size_t) tap < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[tap]) {
++            auto h = build_hc_mix(res_hc, model.hc_head_norm, model.hc_head_down,
++                                  model.hc_head_up, nullptr, nullptr, -1).cur;
++            res->t_layer_inp[tap] = op.draft(h, tap - 1);
++            cb(res->t_layer_inp[tap], "layer_inp", tap);
++            ggml_build_forward_expand(gf, res->t_layer_inp[tap]);
++        }
++
+         // "l_last" is the layer output name that build_cvec and imatrix look for
+         cb(res_hc, "l_last", il);
+     }
+@@ -676,9 +708,10 @@
+     const int64_t n_seqs       = ubatch.n_seqs;
+     const int64_t n_seq_tokens = ubatch.n_seq_tokens;
+
++    qfn_ops op{ctx0, cparams.qfn_direct ? nullptr : model.qfn_adapter.get(), il};
+     if (model.layers[il].wqkv_z) {
+         // qkv and z read the same input: one matmul, then the qkv rows and the z rows
+-        ggml_tensor * qkvz = build_lora_mm(model.layers[il].wqkv_z, input);
++        ggml_tensor * qkvz = op.adjust(build_lora_mm(model.layers[il].wqkv_z, input), input, "linear_attn.in_proj_qkv","linear_attn.in_proj_z");
+         cb(qkvz, "linear_attn_qkvz", il);
+
+         const int64_t n_z   = hparams.ssm_d_state * hparams.ssm_dt_rank;
+@@ -693,11 +726,11 @@
+         return { qkv_mixed, z };
+     }
+
+-    ggml_tensor * qkv_mixed = build_lora_mm(model.layers[il].wqkv, input, model.layers[il].wqkv_s);
++    ggml_tensor * qkv_mixed = op.adjust(build_lora_mm(model.layers[il].wqkv, input, model.layers[il].wqkv_s), input, "linear_attn.in_proj_qkv");
+     qkv_mixed = ggml_reshape_3d(ctx0, qkv_mixed, qkv_mixed->ne[0], n_seq_tokens, n_seqs);
+     cb(qkv_mixed, "linear_attn_qkv_mixed", il);
+
+-    ggml_tensor * z = build_lora_mm(model.layers[il].wqkv_gate, input, model.layers[il].wqkv_gate_s);
++    ggml_tensor * z = op.adjust(build_lora_mm(model.layers[il].wqkv_gate, input, model.layers[il].wqkv_gate_s), input, "linear_attn.in_proj_z");
+     cb(z, "z", il);
+
+     return { qkv_mixed, z };
+@@ -1026,7 +1059,8 @@
+     ggml_tensor * sel = qsa ? build_qsa_sel(mctx_hyb, inp_kpool, cur, inp_pos, il) : nullptr;
+
+     // Qwen3Next uses a single Q projection that outputs query + gate
+-    ggml_tensor * Qcur_full = build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s); // [ (n_embd_head * 2) * n_head, n_tokens ]
++    qfn_ops op{ctx0, cparams.qfn_direct ? nullptr : model.qfn_adapter.get(), il};
++    ggml_tensor * Qcur_full = op.adjust(build_lora_mm(model.layers[il].wq, cur, model.layers[il].wq_s), cur, "self_attn.q_proj"); // [ (n_embd_head * 2) * n_head, n_tokens ]
+     cb(Qcur_full, "Qcur_full", il);
+
+     ggml_tensor * Qcur = ggml_view_3d(ctx0, Qcur_full, n_embd_head, n_head, n_tokens,
+@@ -1037,10 +1071,10 @@
+     Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, nullptr, LLM_NORM_RMS, il);
+     cb(Qcur, "Qcur_normed", il);
+
+-    ggml_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur, model.layers[il].wk_s);
++    ggml_tensor * Kcur = op.adjust(build_lora_mm(model.layers[il].wk, cur, model.layers[il].wk_s), cur, "self_attn.k_proj");
+     cb(Kcur, "Kcur", il);
+
+-    ggml_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur, model.layers[il].wv_s);
++    ggml_tensor * Vcur = op.adjust(build_lora_mm(model.layers[il].wv, cur, model.layers[il].wv_s), cur, "self_attn.v_proj");
+     cb(Vcur, "Vcur", il);
+
+     Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
+@@ -1081,7 +1115,7 @@
+     cur = ggml_mul(ctx0, cur, gate_sigmoid);
+     cb(cur, "attn_gated", il);
+
+-    cur = build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s);
++    cur = op.adjust(build_lora_mm(model.layers[il].wo, cur, model.layers[il].wo_s), cur, "self_attn.o_proj");
+     cb(cur, "attn_output", il);
+
+     return cur;
+@@ -1110,11 +1144,12 @@
+     ggml_tensor * qkv_mixed = qkvz.first;
+     ggml_tensor * z         = qkvz.second;
+
++    qfn_ops op{ctx0, cparams.qfn_direct ? nullptr : model.qfn_adapter.get(), il};
+     ggml_tensor * beta  = nullptr;
+     ggml_tensor * alpha = nullptr;
+     if (model.layers[il].ssm_beta_alpha_cat) {
+         // beta and alpha read the same input: one matmul, then the beta rows and the alpha rows
+-        ggml_tensor * ba = build_lora_mm(model.layers[il].ssm_beta_alpha_cat, cur);
++        ggml_tensor * ba = op.adjust(build_lora_mm(model.layers[il].ssm_beta_alpha_cat, cur), cur, "linear_attn.in_proj_b","linear_attn.in_proj_a");
+         cb(ba, "beta_alpha", il);
+
+         beta  = ggml_view_4d(ctx0, ba, 1, num_v_heads, n_seq_tokens, n_seqs,
+@@ -1122,10 +1157,10 @@
+         alpha = ggml_view_3d(ctx0, ba, num_v_heads, n_seq_tokens, n_seqs,
+                 ba->nb[1], ba->nb[1] * n_seq_tokens, ggml_row_size(ba->type, num_v_heads));
+     } else {
+-        beta = build_lora_mm(model.layers[il].ssm_beta, cur, model.layers[il].ssm_beta_s);
++        beta = op.adjust(build_lora_mm(model.layers[il].ssm_beta, cur, model.layers[il].ssm_beta_s), cur, "linear_attn.in_proj_b");
+         beta = ggml_reshape_4d(ctx0, beta, 1, num_v_heads, n_seq_tokens, n_seqs);
+
+-        alpha = build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s);
++        alpha = op.adjust(build_lora_mm(model.layers[il].ssm_alpha, cur, model.layers[il].ssm_alpha_s), cur, "linear_attn.in_proj_a");
+         alpha = ggml_reshape_3d(ctx0, alpha, num_v_heads, n_seq_tokens, n_seqs);
+     }
+     cb(beta, "beta", il);
+@@ -1213,15 +1248,20 @@
+     ggml_tensor * final_output = ggml_reshape_2d(ctx0, attn_out_norm, head_v_dim * num_v_heads, n_seq_tokens * n_seqs);
+     cb(final_output, "final_output", il);
+
+-    cur = build_lora_mm(model.layers[il].ssm_out, final_output, model.layers[il].ssm_out_s);
++    cur = op.adjust(build_lora_mm(model.layers[il].ssm_out, final_output, model.layers[il].ssm_out_s), final_output, "linear_attn.out_proj");
+     cb(cur, "linear_attn_out", il);
+
+     return cur;
+ }
+
+ ggml_tensor * llama_model_qwen4exp::graph::build_layer_ffn(ggml_tensor * cur, const int il) {
++    qfn_ops op{ctx0, cparams.qfn_direct ? nullptr : model.qfn_adapter.get(), il};
+     GGML_ASSERT(model.layers[il].ffn_gate_inp != nullptr);
+
++    ggml_tensor * logits = nullptr;
++    if (op.adapted()) {
++        logits = op.adjust(build_lora_mm(model.layers[il].ffn_gate_inp, cur), cur, "mlp.gate.lora_proj");
++    }
+     ggml_tensor * moe_out =
+         build_moe_ffn(cur,
+             model.layers[il].ffn_gate_inp,
+@@ -1233,18 +1273,29 @@
+             LLM_FFN_SILU, true,
+             hparams.expert_weights_scale,
+             LLAMA_EXPERT_GATING_FUNC_TYPE_SOFTMAX, il,
+-            nullptr, model.layers[il].ffn_gate_up_exps);
++            logits, model.layers[il].ffn_gate_up_exps);
+     cb(moe_out, "ffn_moe_out", il);
+
+     // shared experts, as in the Qwen3Next reference
+     if (model.layers[il].ffn_up_shexp != nullptr) {
+-        ggml_tensor * ffn_shexp =
+-            build_ffn(cur,
++        ggml_tensor * ffn_shexp;
++        if (op.adapted()) {
++            const auto & l = model.layers[il];
++            auto * gate = op.adjust(build_lora_mm(l.ffn_gate_shexp, cur, l.ffn_gate_shexp_s), cur,
++                                    "mlp.shared_expert.gate_proj");
++            auto * up = op.adjust(build_lora_mm(l.ffn_up_shexp, cur, l.ffn_up_shexp_s), cur,
++                                  "mlp.shared_expert.up_proj");
++            auto * mid = ggml_mul(ctx0, ggml_silu(ctx0, gate), up);
++            ffn_shexp = op.adjust(build_lora_mm(l.ffn_down_shexp, mid, l.ffn_down_shexp_s), mid,
++                                  "mlp.shared_expert.down_proj");
++        } else {
++            ffn_shexp = build_ffn(cur,
+                 model.layers[il].ffn_up_shexp, NULL, model.layers[il].ffn_up_shexp_s,
+                 model.layers[il].ffn_gate_shexp, NULL, model.layers[il].ffn_gate_shexp_s,
+                 model.layers[il].ffn_down_shexp, NULL, model.layers[il].ffn_down_shexp_s,
+                 NULL,
+                 LLM_FFN_SILU, LLM_FFN_PAR, il);
++        }
+         cb(ffn_shexp, "ffn_shexp", il);
+
+         // shared expert has its own sigmoided gate (ffn_gate_inp_shexp, one value per token)
