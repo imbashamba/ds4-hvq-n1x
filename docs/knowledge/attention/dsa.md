@@ -27,6 +27,13 @@ The general indexed-row interface lost even with precomputed IDs.
 support direct lists for single-stream prefill with ≥256 queries and
 ≥32,768 compressed keys. Keep shorter inputs on the original path.
 
+The [1214 STC host](../../../native/windows/stc/layer.rs) already emits
+selected indices at every length. The [CUDA attention kernel](../../../native/windows/stc/batch.cuh)
+consumes a count and up to 128 window and 512 compressed positions.
+At 8,192 tokens the source layers have 4,096 or 8,192 compressed rows.
+Padding the cache to the 1017 dispatch threshold cannot shorten these
+lists. Compare sparse MMA against the existing indexed FP32 path directly.
+
 On N1X DeepSeek 1017 zero-output sweeps, stop a tile after the first
 attention whose entire FFN expires before the checkpoint. Keep its key
 writes. Later layers share compressed keys and their raw windows expire.

@@ -114,7 +114,19 @@ $model = (Get-ChildItem -LiteralPath $modelDir -Filter '*-00001-of-*.gguf').Full
 .\target\n1x\ds4.exe -m $model --cuda --ctx 512 --nothink --temp 0 -p 'What is two plus two? Reply with just the digit.' -n 8
 ```
 
-For a DeepSeek OpenCode session, select the DSv41F profile explicitly:
+The experimental [1214 STC profile](native/windows/stc/README.md) reads
+OhRats STC-1.5 shards directly and runs the embedded DSpark drafter. It
+supports one text sequence up to 16,384 positions. Use the 1017 profile
+for tool calls, multiple slots and longer contexts.
+
+```powershell
+.\ds4-n1x.ps1 build -Profile ds41f-1214
+.\ds4-n1x.ps1 start -Profile ds41f-1214
+.\ds4-n1x.ps1 status -Profile ds41f-1214
+.\ds4-n1x.ps1 stop -Profile ds41f-1214
+```
+
+For a DeepSeek OpenCode session, select `ds41f-1017` or its existing alias `ds41f`.
 
 ```powershell
 .\ds4-n1x.ps1 start -Profile ds41f

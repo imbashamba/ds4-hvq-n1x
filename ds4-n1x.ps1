@@ -6,7 +6,7 @@ param(
     [string]$Action = 'status',
     [Parameter(Position = 1)]
     [string]$Prompt,
-    [ValidateSet('ds41f', 'qwen38fn-best')]
+    [ValidateSet('ds41f','ds41f-1017','ds41f-1214', 'qwen38fn-best')]
     [string]$Profile = 'qwen38fn-best',
     [string]$Model = "$HOME/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/unsloth/UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
     [ValidateSet('cuda', 'cpu')]
@@ -31,6 +31,96 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Experimental 1214 STC profile. Keep the installed GGUF profiles independent.
+$stcExe = Join-Path $PSScriptRoot 'target/stc-test/ds4-stc.exe'
+$stcLog = Join-Path $PSScriptRoot 'target/stc-test/server.stderr.log'
+$stcUrl = 'http://127.0.0.1:8081'
+$stcResident = @(Get-Process -Name ds4-stc -ErrorAction SilentlyContinue)
+$requestedProfile = $Profile
+if ($Profile -eq 'ds41f-1017') { $Profile = 'ds41f' }
+if ($Profile -ne 'ds41f-1214' -and $stcResident -and $Action -in @('start','test','run')) {
+    throw 'Stop the 1214 process before loading a different model.'
+}
+if ($Profile -eq 'ds41f-1214' -and $Action -ne 'help') {
+    if (!$PSBoundParameters.ContainsKey('Model')) {
+        $Model = Join-Path $HOME 'models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant'
+    }
+    if (!$PSBoundParameters.ContainsKey('Context')) { $Context = 16384 }
+    if ($Backend -ne 'cuda' -or $Context -gt 16384 -or $MaxSeqs -gt 1 -or $DraftModel -or
+        (@('LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) })) {
+        throw '1214 STC supports CUDA, one sequence, up to 16384 positions and the embedded DSpark drafter.'
+    }
+    $modelId = 'DeepSeek-V4.1-Flash-1214-STC-1.5'
+    function Test-StcReady {
+        try {
+            return (Invoke-RestMethod "$stcUrl/v1/models" -TimeoutSec 2).data.id -contains $modelId
+        } catch { return $false }
+    }
+    $owner = @(Get-CimInstance Win32_Process -Filter "Name = 'ds4-stc.exe'" | Where-Object {
+        $_.ExecutablePath -eq $stcExe -and $_.CommandLine -match '\sserve\s'
+    })
+    switch ($Action) {
+        'status' {
+            [pscustomobject]@{
+                Profile=$Profile
+                Target=$Model
+                Executable=$stcExe
+                Built=(Test-Path -LiteralPath $stcExe)
+                ServerPid=$owner.ProcessId -join ', '
+                Endpoint="$stcUrl/v1"
+                Ready=($owner.Count -gt 0 -and (Test-StcReady))
+                ServerLog=$stcLog
+            }
+            return
+        }
+        'stop' {
+            foreach ($item in $owner) {
+                $proc = Get-Process -Id $item.ProcessId
+                if ($proc.Path -eq $stcExe) { Stop-Process -InputObject $proc; $proc.WaitForExit() }
+            }
+            return
+        }
+        'prepare' { throw 'No conversion needed. Use build for the native STC binaries.' }
+        'build' {
+            if ($stcResident) { throw 'Stop the 1214 process before rebuilding.' }
+            & pwsh -NoProfile -File "$PSScriptRoot/native/windows/stc/build.ps1"
+            if ($LASTEXITCODE) { throw 'STC build failed.' }
+            return
+        }
+    }
+    if ($Action -eq 'start' -and $owner.Count) {
+        if (@('Model','Context','MtpMode','MtpDraft','MaxTokens') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            throw 'Stop the running 1214 server before changing options.'
+        }
+        if (Test-StcReady) { "Ready: $stcUrl/v1/models"; return }
+        throw "Already starting. See $stcLog"
+    }
+    if ($stcResident -or (Get-Process -Name ds4,ds4-server,ds4-gguf-server -ErrorAction SilentlyContinue)) {
+        throw 'Stop the current model process before loading 1214.'
+    }
+    if (!(Test-Path -LiteralPath $stcExe)) { throw 'Run .\ds4-n1x.ps1 build -Profile ds41f-1214 first.' }
+    $Model = (Resolve-Path -LiteralPath $Model).Path
+    $depth = if ($MtpMode -eq 'off') { 0 } else { $MtpDraft }
+    $previousPath = $env:Path
+    try {
+        $env:Path = "$env:CUDA_PATH/bin/arm64;$previousPath"
+        if ($Action -eq 'start') {
+            if (Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue) { throw 'Port 8081 is in use.' }
+            $proc = Start-Process -FilePath $stcExe -ArgumentList @('serve',('"{0}"' -f $Model),$depth,$Context,$MaxTokens) -WindowStyle Hidden -PassThru -RedirectStandardError $stcLog
+            Write-Host "Starting $modelId (PID $($proc.Id), draft depth $depth). Log: $stcLog"
+            for ($attempt=0; $attempt -lt 180; $attempt++) {
+                if ($proc.HasExited) { throw "STC server exited. See $stcLog" }
+                if (Test-StcReady) { "Ready: $stcUrl/v1/models"; return }
+                Start-Sleep -Seconds 1
+            }
+            throw "Server still loading. See $stcLog"
+        }
+        if ($Action -eq 'run' -and !$Prompt) { throw 'Supply a prompt with -Prompt.' }
+        & $stcExe $Action $Model $depth $Context $MaxTokens $Prompt
+        if ($LASTEXITCODE) { throw "STC $Action failed ($LASTEXITCODE)." }
+        return
+    } finally { $env:Path = $previousPath }
+}
 if ($PSBoundParameters.ContainsKey('MaxSeqs') -and $Action -ne 'start') {
     throw 'Choose -MaxSeqs when starting the resident server.'
 }
@@ -142,6 +232,10 @@ switch ($Action) {
     }
     'help' {
         @'
+.\ds4-n1x.ps1 build -Profile ds41f-1214   Build the Windows ARM64 STC host
+.\ds4-n1x.ps1 start -Profile ds41f-1214   Experimental STC 1.5 text server with embedded DSpark
+.\ds4-n1x.ps1 test -Profile ds41f-1214    Run four greedy answer checks
+.\ds4-n1x.ps1 start -Profile ds41f-1017   Same GGUF profile as ds41f
 .\ds4-n1x.ps1 status                       Show the selected profile, target, and server readiness
 .\ds4-n1x.ps1 start                        Serve Qwen3.8 Flash Next on localhost:8081
 .\ds4-n1x.ps1 start -LoopPasses auto       Stock direct answers, two passes for thinking (one slot)
@@ -185,7 +279,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             $ready = Test-ProfileReady
         }
         [pscustomobject]@{
-            Profile = $Profile
+            Profile = $requestedProfile
             ServerPid = @($resident | Select-Object -ExpandProperty Id) -join ', '
             Endpoint = "$url/v1"
             Ready = $ready

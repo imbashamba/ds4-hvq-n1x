@@ -1,0 +1,226 @@
+use anyhow::{ensure, Result};
+use sha2::{Digest, Sha256};
+use tokenizers::{
+    normalizers::{StripAccents, NFD, NFKC},
+    NormalizedString, Normalizer, Tokenizer,
+};
+struct Inputs {
+    tok: Tokenizer,
+    template: String,
+    lookup: Vec<u64>,
+}
+impl Inputs {
+    fn load(root: &Path) -> Result<Self> {
+        let read = |k: &str, digest: &str| -> Result<Vec<u8>> {
+            let b = std::fs::read(root.join("base").join(k))?;
+            ensure!(
+                format!("{:x}", Sha256::digest(&b)) == digest,
+                "expected official 1214 {k}"
+            );
+            Ok(b)
+        };
+        read(
+            "config.json",
+            "8be45ce0476004a3f529fd896115a4a2e800a129ad2d3ec05b16050f52e21879",
+        )?;
+        let template = String::from_utf8(read(
+            "chat_template.jinja",
+            "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
+        )?)?;
+        let tok = Tokenizer::from_bytes(read(
+            "tokenizer.json",
+            "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+        )?)
+        .map_err(anyhow::Error::from_boxed)?;
+        let mut lookup = vec![];
+        let mut dict = HashMap::new();
+        let mut digest = Sha256::new();
+        for i in 0..VOCAB as u32 {
+            let text = tok.decode(&[i], false).map_err(anyhow::Error::from_boxed)?;
+            let key = if text.contains('�') {
+                tok.id_to_token(i).unwrap()
+            } else {
+                let mut s = NormalizedString::from(text.as_str());
+                for f in [&NFKC as &dyn Normalizer, &NFD, &StripAccents] {
+                    f.normalize(&mut s).map_err(anyhow::Error::from_boxed)?;
+                }
+                s.lowercase();
+                let mut key = String::new();
+                for c in s.get().chars() {
+                    if matches!(c, ' ' | '\t' | '\r' | '\n') {
+                        if !key.ends_with(' ') {
+                            key.push(' ')
+                        }
+                    } else {
+                        key.push(c)
+                    }
+                }
+                if key == " " {
+                    key
+                } else if key.trim().is_empty() {
+                    text
+                } else {
+                    key.trim().to_owned()
+                }
+            };
+            let next = dict.len() as u32;
+            let val = *dict.entry(key).or_insert(next);
+            digest.update(val.to_le_bytes());
+            lookup.push(val as u64);
+        }
+        ensure!(
+            format!("{:x}", digest.finalize())
+                == "c60a86322ec17b4142bfef3c57a8d81fb428550cdf487f88a4320cb59fe46481",
+            "unexpected Engram token map: {}",
+            dict.len()
+        );
+        Ok(Self {
+            tok,
+            template,
+            lookup,
+        })
+    }
+    fn render(&self, messages: &Value) -> Result<Vec<u32>> {
+        let mut env = minijinja::Environment::new();
+        env.set_trim_blocks(true);
+        env.set_lstrip_blocks(true);
+        env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
+        let text=env.render_str(&self.template,minijinja::context!{messages=>messages,bos_token=>self.tok.id_to_token(0),eos_token=>self.tok.id_to_token(1),thinking=>false,enable_thinking=>false,add_generation_prompt=>true})?;
+        let result = self
+            .tok
+            .encode(text, false)
+            .map_err(anyhow::Error::from_boxed)?;
+        ensure!(
+            result.get_ids().ends_with(&[128804, 128822]),
+            "unexpected assistant turn"
+        );
+        Ok(result.get_ids().to_vec())
+    }
+}
+struct Engram {
+    shard: Shard,
+    proj: Matrix,
+    qk: Row,
+    primes: Vec<usize>,
+    mult: [u64; 4],
+}
+impl Engram {
+    fn load(root: &Path, i: usize) -> Self {
+        let which = usize::from(i == 14);
+        let shard = Shard::open(root, 47 + which, format!("layers.{i}.engram."));
+        let mut qk = shard.plain("q_weight");
+        for (x, k) in qk.iter_mut().zip(shard.plain("k_weight")) {
+            *x *= k;
+        }
+        let raw = shard.data("wkv.weight");
+        let scales = shard.data("wkv.scale");
+        assert_eq!(raw.len(), 25600 * 6144);
+        let table: Row = (0..256usize)
+            .map(|v| {
+                let exp = (v >> 3) & 15;
+                (if v >= 128 { -1. } else { 1. })
+                    * 2f32.powi(exp.max(1) as i32 - 7)
+                    * (if exp == 0 { 0. } else { 1. } + (v & 7) as f32 / 8.)
+            })
+            .collect();
+        let mut data = vec![0.; raw.len()];
+        for (j, (a, b)) in raw
+            .chunks_exact(32)
+            .zip(data.chunks_exact_mut(32))
+            .enumerate()
+        {
+            let scale = 2f32.powi(scales[j / (192 * 32) * 192 + j % 192] as i32 - 127);
+            for (x, &v) in b.iter_mut().zip(a) {
+                *x = table[v as usize] * scale;
+            }
+        }
+        let proj = Matrix {
+            w: Dev::from(&data),
+            c: 6144,
+            r: 25600,
+        };
+        let primes = (16000001usize..)
+            .filter(|&n| (2..=n.isqrt()).all(|d| n % d != 0))
+            .skip(which * 24)
+            .take(24)
+            .collect();
+        // Official Engram multipliers for these two layers, verified against inference/engram.py.
+        let mult = [
+            [
+                76632096046245,
+                4839876093313,
+                35959672319349,
+                73987337458391,
+            ],
+            [
+                67716810739261,
+                51510806800915,
+                30921347202721,
+                82619226485591,
+            ],
+        ][which];
+        Self {
+            shard,
+            proj,
+            qk,
+            primes,
+            mult,
+        }
+    }
+    fn apply(&self, gpu: &Gpu, ids: &[u32], lookup: &[u64], hidden: &mut [f32]) {
+        let n = hidden.len() / (4 * H);
+        let mut values = vec![0.; 6144 * n];
+        let data = self.shard.data("embed.stc2_m");
+        let sc = self.shard.data("embed.stc2_scale");
+        let state = self.shard.data("embed.stc2_s0");
+        for (row, pos) in (ids.len() - n..ids.len()).enumerate() {
+            let mut hash = 0u64;
+            let mut offset = 0;
+            for j in 0..4 {
+                let id = pos.checked_sub(j).map_or(2, |t| ids[t]);
+                hash ^= lookup[id as usize] * self.mult[j];
+                if j == 0 {
+                    continue;
+                }
+                for a in 0..8 {
+                    let head = (j - 1) * 8 + a;
+                    let p = self.primes[head];
+                    let k = offset + hash as usize % p;
+                    offset += p;
+                    let scale =
+                        |i: usize| f16::from_le_bytes(sc[i..i + 2].try_into().unwrap()).to_f32();
+                    let scales = [scale(k * 4), scale(k * 4 + 2)];
+                    unsafe {
+                        ck(stc_rows(
+                            2,
+                            32,
+                            data[k * 64..k * 64 + 64].as_ptr(),
+                            scales.as_ptr(),
+                            state[k * 2..k * 2 + 2].as_ptr(),
+                            values[row * 6144 + head * 256..].as_mut_ptr(),
+                        ))
+                    }
+                }
+            }
+        }
+        let kv = gpu.run(&self.proj, &values, 1);
+        for (x, v) in hidden.chunks_exact_mut(4 * H).zip(kv.chunks_exact(5 * H)) {
+            for (i, h) in x.chunks_exact_mut(H).enumerate() {
+                let k = &v[i * H..(i + 1) * H];
+                let dot = h
+                    .iter()
+                    .zip(k)
+                    .zip(&self.qk[i * H..])
+                    .map(|((&x, &w), a)| x * w * a)
+                    .sum::<f32>()
+                    * rms(h)
+                    * rms(k)
+                    / (H as f32).sqrt();
+                let gate = sig(dot.abs().max(1e-6).sqrt().copysign(dot));
+                for (a, &b) in h.iter_mut().zip(&v[4 * H..]) {
+                    *a += gate * b
+                }
+            }
+        }
+    }
+}

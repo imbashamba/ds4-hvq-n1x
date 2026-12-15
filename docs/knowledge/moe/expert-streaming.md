@@ -10,6 +10,23 @@ A wide layer touches many experts. Fund two staging groups when possible, proces
 
 ## Validated and rejected techniques
 
+For the [1214 STC-1.5 N1X diagnostic](../../../native/windows/stc/README.md),
+mapped expert reads tripped the 2 GiB host guard. Direct overlapped reads
+of two spans per expert completed all four prompts with the expected answers.
+The fused expert output differed from expanded matvecs by 6.19e-7 relative
+RMS on one layer. Of 6,128 misses with 36 GiB LRU, 5,881 were first uses.
+Replay the selected routes before changing eviction policy. Protecting
+reused experts helped at 36 GiB and increased reads at 16 and 24 GiB.
+
+The [native 1214 prefill](../../../native/windows/stc/route.rs) groups
+selected rows within each 1,024-token chunk and reuses one expanded matrix.
+On the 8,192-token retrieval fixture with 48 GiB of packed slots, direct
+expert reads occupied 20.49 s of a 496.68 s prefill. These calls can
+overlap computation. Measure expansion and host transfers before tuning
+SSD throughput. A [1017 layer sweep](../../evidence/experiments/n1x-1017-ssd.md#sharing-expert-reads)
+would need to share unpacked expert work as well as reads. Recheck
+compressed frontiers and draft taps at chunk boundaries.
+
 For the seven N1X 1017 UD-IQ2_XXS banks, split a fixed budget by measured
 miss savings. Match all group sizes and expert strides before applying any
 shift. Retain the old slot threshold for batch admission so a larger bank
