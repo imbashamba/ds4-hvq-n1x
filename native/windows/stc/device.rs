@@ -283,8 +283,7 @@ struct Gpu {
 // Read diagnostic controls once, outside the measured layer loop.
 #[derive(Debug, Default, Clone, Copy)]
 struct Paths {
-    engram_ahead: bool,
-    engram_pipeline: bool,
+    engram: EngramMode,
     mix_overlap: bool,
     prune: bool,
     batch: bool,
@@ -308,7 +307,10 @@ struct Paths {
 }
 impl Paths {
     fn load(quant: Quant) -> Self {
+        let fixed = quant == Quant::Fixed;
         let enabled = |k| std::env::var(k).as_deref() != Ok("0");
+        let opt_in = |k| std::env::var(k).as_deref() == Ok("1");
+        let fixed_default = |k| std::env::var(k).map_or(fixed, |s| s == "1");
         // The fixed-width path crosses over to expanded SGEMM earlier.
         let cutoff = match quant {
             Quant::Rans => 16,
@@ -319,19 +321,18 @@ impl Paths {
         let resident = enabled("DS4_STC_RESIDENT");
         Self {
             small,
-            engram_ahead: quant == Quant::Fixed && enabled("DS4_STC_ENGRAM_AHEAD"),
-            engram_pipeline: quant == Quant::Fixed && enabled("DS4_STC_ENGRAM_PIPELINE"),
-            ffn_batch: quant == Quant::Fixed
-                && resident
-                && std::env::var("DS4_STC_FFN_BATCH").as_deref() == Ok("1"),
+            engram: EngramMode::configured(
+                quant,
+                std::env::var("DS4_STC_ENGRAM_AHEAD").ok().as_deref(),
+                std::env::var("DS4_STC_ENGRAM_PIPELINE").ok().as_deref(),
+            ),
+            ffn_batch: fixed && resident && opt_in("DS4_STC_FFN_BATCH"),
             // Qualified on STC2 only. Keep the rANS schedules unchanged.
-            mix_overlap: quant == Quant::Fixed && enabled("DS4_STC_MIX"),
-            prune: quant == Quant::Fixed && enabled("DS4_STC_PRUNE"),
-            batch: quant == Quant::Fixed && enabled("DS4_STC_BATCH"),
-            copy_draft: quant == Quant::Fixed
-                && std::env::var("DS4_STC_COPY").as_deref() == Ok("1"),
-            adaptive: quant == Quant::Fixed
-                && std::env::var("DS4_STC_ADAPTIVE").as_deref() == Ok("1"),
+            mix_overlap: fixed && enabled("DS4_STC_MIX"),
+            prune: fixed && enabled("DS4_STC_PRUNE"),
+            batch: fixed && enabled("DS4_STC_BATCH"),
+            copy_draft: fixed && opt_in("DS4_STC_COPY"),
+            adaptive: fixed && opt_in("DS4_STC_ADAPTIVE"),
             shortlist: enabled("DS4_STC_SHORTLIST"),
             greedy: enabled("DS4_STC_GREEDY"),
             #[cfg(test)]
@@ -339,19 +340,17 @@ impl Paths {
             heads: enabled("DS4_STC_HEADS"),
             // At 48 GiB only the larger fixed-width slots thrash on the
             // 8K tail. Avoid extra host activations for rANS by default.
-            sweep: std::env::var("DS4_STC_SWEEP")
-                .map_or(quant == Quant::Fixed, |value| value == "1"),
+            sweep: fixed_default("DS4_STC_SWEEP"),
             prefix_sweep: Prefix::configured(
                 quant,
                 std::env::var("DS4_STC_PREFIX_SWEEP").ok().as_deref(),
             ),
-            select: std::env::var("DS4_STC_SELECT")
-                .map_or(quant == Quant::Fixed, |value| value == "1"),
+            select: fixed_default("DS4_STC_SELECT"),
             defer_shared: enabled("DS4_STC_DEFER_SHARED"),
             resident,
             verify: enabled("DS4_STC_VERIFY"),
             // Faster in isolation, mixed across both 8K run orders.
-            parallel: std::env::var("DS4_STC_PARALLEL").as_deref() == Ok("1"),
+            parallel: opt_in("DS4_STC_PARALLEL"),
             forward: enabled("DS4_STC_FORWARD"),
         }
     }

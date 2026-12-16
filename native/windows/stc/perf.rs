@@ -331,8 +331,7 @@ fn code_fixture() -> Result<(Model, Vec<u32>)> {
     );
     let text = format!("Review the following Rust implementation.\n{code}\nHow does the expert cache handle a miss?");
     let mut ids = inputs.render(&json!([{"role":"user","content":text}]))?;
-    ensure!(ids.len() > PROMPT);
-    ids.drain(PROMPT / 2..ids.len() - PROMPT / 2);
+    ids.drain(middle_cut(ids.len(), PROMPT)?);
     Ok((Model::load(root, inputs, 48, 0, Quant::Fixed, 16384), ids))
 }
 
@@ -344,6 +343,7 @@ fn tool_fixture(inputs: &Inputs) -> Result<(Vec<u32>, Vec<u32>)> {
         include_str!("route.rs"),
         include_str!("device.rs"),
         include_str!("inputs.rs"),
+        include_str!("engram.rs"),
         include_str!("server.rs")
     );
     tool_turns(inputs, code, 16819)
@@ -363,8 +363,7 @@ fn tool_turns(inputs: &Inputs, code: &str, prompt: usize) -> Result<(Vec<u32>, V
     let tools = [json!({"type":"function","function":{"name":"read_bundle",
         "description":"Read the review bundle.","parameters":{"type":"object","properties":{}}}})];
     let mut ids = inputs.render_turns(&turns, Effort::Off, &tools)?;
-    ensure!(ids.len() > prompt);
-    let cut = prompt / 2..ids.len() - prompt.div_ceil(2);
+    let cut = middle_cut(ids.len(), prompt)?;
     turns.as_array_mut().unwrap().extend([
         json!({"role":"assistant","content":"72519"}),
         json!({"role":"user","content":"Write a detailed guide to handling expert cache misses in the supplied code."})
@@ -455,8 +454,7 @@ fn engram_pipeline() -> Result<()> {
         assert!(queues.iter().map(|q| q.jobs.len()).sum::<usize>() <= ENGRAM_AHEAD);
         pos += CHUNK;
         for (queue, eg) in queues.iter_mut().zip(&tables) {
-            let (end, values, _) = queue.jobs.pop_front().unwrap().join().unwrap();
-            assert_eq!(end, pos);
+            let (values, _) = queue.take(pos, CHUNK).unwrap();
             let expected = eg.table.gather(&ids[..pos], &inputs.lookup, CHUNK);
             assert_eq!(values.len(), expected.len());
             assert!(values
@@ -487,9 +485,9 @@ fn engram_tiles() -> Result<()> {
         for pos in (start..ids.len()).step_by(CHUNK) {
             ahead.fill(&eg, &ids, &inputs.lookup, pos);
             let end = (pos + CHUNK).min(ids.len());
-            let (at, got, _) = ahead.jobs.pop_front().unwrap().join().unwrap();
+            let (got, _) = ahead.take(end, end - pos).unwrap();
             let want = eg.table.gather(&ids[..end], &inputs.lookup, end - pos);
-            assert_eq!((at, got.len()), (end, want.len()));
+            assert_eq!(got.len(), want.len());
             assert!(got
                 .iter()
                 .zip(want)
@@ -537,21 +535,43 @@ fn prefix_scores() -> Result<()> {
     check_prefix(m, ids, "The cache looks up each requested expert. It loads missing weights from disk and reuses a slot when the pool is full.")
 }
 
-#[test]
-#[ignore = "requires STC_ROOT, DS4_STC_FFN_BATCH=1 and exclusive N1X GPU"]
-fn ffn_scores() -> Result<()> {
-    let root = std::env::var("STC_ROOT")?;
-    let root = Path::new(&root);
-    let inputs = Inputs::load(root)?;
+const FFN_PROMPT: usize = 9177;
+
+fn ffn_prompt(inputs: &Inputs) -> Result<Vec<u32>> {
     let code = [
         include_str!("inputs.rs"),
+        include_str!("engram.rs"),
         include_str!("tools.rs"),
         include_str!("server.rs"),
     ]
     .join("\n")
     .replace("\r\n", "\n");
     let text = format!("Review this Rust source.\n{code}\nWrite a detailed technical guide for maintainers with examples and tests. Focus on how requests turn into chat responses.");
-    let ids = inputs.render(&json!([{"role":"user","content":text}]))?;
+    let mut ids = inputs.render(&json!([{"role":"user","content":text}]))?;
+    ids.drain(middle_cut(ids.len(), FFN_PROMPT)?);
+    Ok(ids)
+}
+
+#[test]
+#[ignore = "needs the 1214 tokenizer and template under STC_ROOT"]
+fn ffn_prompt_shape() -> Result<()> {
+    let inputs = Inputs::load(Path::new(&std::env::var("STC_ROOT")?))?;
+    let ids = ffn_prompt(&inputs)?;
+    assert_eq!(ids.len(), FFN_PROMPT);
+    assert_eq!(
+        Prefix::Joined.step(0, ids.len(), SWEEP_TILES),
+        (FFN_PROMPT, Pass::Joined(6144))
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires STC_ROOT, DS4_STC_FFN_BATCH=1 and exclusive N1X GPU"]
+fn ffn_scores() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    let ids = ffn_prompt(&inputs)?;
     // Use the 128-token reply from the HTTP baseline in both arms.
     let answer = concat!(
         "# Maintainer's Guide: Request-to-Response Pipeline in the 1214 Chat Server\n",

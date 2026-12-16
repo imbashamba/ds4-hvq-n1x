@@ -2,6 +2,14 @@
 mod checks {
     use super::*;
     #[test]
+    fn fixture_boundaries() {
+        assert_eq!(middle_cut(10, 6).unwrap(), 3..7);
+        assert_eq!(middle_cut(10, 7).unwrap(), 3..6);
+        assert!(middle_cut(7, 7).unwrap().is_empty());
+        assert!(middle_cut(6, 7).is_err());
+    }
+
+    #[test]
     fn effort_values() {
         for (label, value) in [
             ("minimal", 50),
@@ -342,6 +350,22 @@ mod checks {
         ] {
             assert_eq!(Prefix::configured(Quant::Fixed, control), expected);
             assert_eq!(Prefix::configured(Quant::Rans, control), Prefix::Off);
+        }
+    }
+
+    #[test]
+    fn engram_controls() {
+        use EngramMode::*;
+        for (ahead, pipeline, mode) in [
+            (None, None, Pipeline),
+            (None, Some("0"), Layer),
+            (Some("0"), Some("1"), Inline),
+            (Some("0"), None, Inline),
+            (Some("1"), Some("0"), Layer),
+            (Some("1"), Some("1"), Pipeline),
+        ] {
+            assert_eq!(EngramMode::configured(Quant::Fixed, ahead, pipeline), mode);
+            assert_eq!(EngramMode::configured(Quant::Rans, ahead, pipeline), Inline);
         }
     }
 

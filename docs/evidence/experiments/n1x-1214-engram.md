@@ -9,7 +9,7 @@ An 8,192-token tool result spent 51.21 of 158.50 seconds gathering
 mapped Engram rows on the model thread. Unlike expert routes, the
 lookup addresses depend only on token IDs and three preceding IDs.
 [Model::target](../../../native/windows/stc/model.rs) starts at layers
-0 and 13. [EngramAhead](../../../native/windows/stc/inputs.rs) gathers
+0 and 13. [EngramAhead](../../../native/windows/stc/engram.rs) gathers
 for layers 1 and 14, respectively. Join in tile order, then project
 and mix on the owner as before. The worker queue refills after each
 tile. Four 1,024-row FP32 tiles of width 6,144 occupy at most 96 MiB
@@ -153,3 +153,12 @@ values at both layers for nine passes after 4,097 cached tokens and
 checks the empty queues before joining. `checks::engram_window`
 checks the budget and schedule for all prefix modes. Enable the
 pipeline for STC2 when ahead and prompt skipping are both active.
+
+## Cleanup parity
+
+Repeat the 8,520-token olive run after consolidating the queues from
+`df911bd4`. The same release test, weights and schedule on N1X matched
+all 56 logit hashes, three replies, reuse counts, expert misses and
+draft acceptance. Prefill took 131.07 s and guide decode took 26.54 s.
+Busy medians were 1,794 MHz. Mapped rows were warmer, with 2.26 s of
+worker time versus 26.46 s originally. Use this as a correctness check.

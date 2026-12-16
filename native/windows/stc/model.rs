@@ -230,7 +230,14 @@ impl Model {
         pass: Pass,
         sampler: &mut Sampler,
     ) -> (Vec<u32>, Row) {
-        self.target_pass(ids, pos, outputs, pass, sampler, None)
+        self.target_pass(
+            ids,
+            pos,
+            outputs,
+            pass,
+            sampler,
+            &mut EngramQueues::default(),
+        )
     }
     fn target_pass(
         &mut self,
@@ -239,7 +246,7 @@ impl Model {
         outputs: usize,
         pass: Pass,
         sampler: &mut Sampler,
-        mut pipeline: Option<&mut EngramQueues>,
+        queues: &mut EngramQueues,
     ) -> (Vec<u32>, Row) {
         let n = ids.len() - pos;
         let mut h = self.embed(&ids[pos..]);
@@ -262,15 +269,17 @@ impl Model {
             vec![0.; tail * 3 * H]
         };
         let mut first = 0;
-        let ahead = pipeline.is_none() && self.g.paths.engram_ahead && n >= CHUNK;
-        let mut pending = EngramAhead::default();
+        let ahead = self.g.paths.engram != EngramMode::Inline && n >= CHUNK;
         for index in 0..TARGET_LAYERS {
             // Engram depends on token IDs alone. Start its CPU lookup
             // while the preceding layer runs on the GPU.
             if ahead {
                 if let Some(eg) = self.layers.get(index + 1).and_then(|l| l.eg.as_ref()) {
-                    assert!(pending.jobs.is_empty());
-                    pending.fill(eg, ids, &self.inputs.lookup, pos);
+                    // A cross-pass queue may already cover this layer.
+                    let queue = &mut queues[eg.slot];
+                    if queue.jobs.is_empty() {
+                        queue.fill(eg, ids, &self.inputs.lookup, pos);
+                    }
                 }
             }
             if index == LAST_SOURCE && cut > pos {
@@ -314,13 +323,7 @@ impl Model {
                 let hidden = &mut h[row * HC..until * HC];
                 let mix = &mut pre[row * 4..until * 4];
                 if let Some(eg) = &l.eg {
-                    let queue = match &mut pipeline {
-                        Some(queues) => {
-                            let slot = ENGRAM_LAYERS.iter().position(|&i| i == index).unwrap();
-                            &mut queues[slot]
-                        }
-                        None => &mut pending,
-                    };
+                    let queue = &mut queues[eg.slot];
                     eg.apply(
                         &self.g,
                         &ids[..end],
@@ -329,8 +332,8 @@ impl Model {
                         self.pool.work.as_mut(),
                         queue,
                     );
-                    if ahead {
-                        pending.fill(eg, ids, &self.inputs.lookup, end);
+                    if ahead && end < ids.len() {
+                        queue.fill(eg, ids, &self.inputs.lookup, end);
                     }
                 }
                 // 1214 DSpark consumes the HC mean before attention at layers 37..39.

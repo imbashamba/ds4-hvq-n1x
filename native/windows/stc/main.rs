@@ -1,6 +1,7 @@
 include!("device.rs");
 include!("weights.rs");
 include!("inputs.rs");
+include!("engram.rs");
 fn rms(x: &[f32]) -> f32 {
     (x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32 + 1e-20)
         .sqrt()

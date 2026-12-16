@@ -1,3 +1,14 @@
+// Keep the opening context and final question at a fixed token budget,
+// even when a source file embedded in a benchmark changes length.
+#[cfg(test)]
+fn middle_cut(len: usize, keep: usize) -> Result<std::ops::Range<usize>> {
+    ensure!(
+        len >= keep,
+        "fixture has {len} tokens, expected at least {keep}"
+    );
+    Ok(keep / 2..len - keep.div_ceil(2))
+}
+
 fn smoke(m: &mut Model, depth: usize) -> Result<()> {
     let cases = [
         ("2+2=", "4"),

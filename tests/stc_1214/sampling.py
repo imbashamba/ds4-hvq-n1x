@@ -11,6 +11,11 @@ BASE = "http://127.0.0.1:8081/v1"
 MODEL = "DeepSeek-V4.1-Flash-1214-STC2-2.19"
 LIMIT = 384
 RETRY_LIMIT = 1024
+RUST_QUESTION = (
+    'For each JSON value in ["max","xhigh",90,"90",0,"none"], call Effort::parse '
+    "directly and then Effort::value on success. Use null for errors. "
+    "Return only the resulting JSON array, in that order."
+)
 TOOL = {
     "type": "function",
     "function": {
@@ -40,13 +45,8 @@ def prompts():
     )
     root = Path(__file__).resolve().parents[2] / "native/windows/stc"
     source = "\n".join((root / f).read_text(encoding="utf8")
-                       for f in ("inputs.rs", "tools.rs", "server.rs"))
-    yield "rust", (
-        f"Review this Rust source.\n{source}\n"
-        'For each JSON value in ["max","xhigh",90,"90",0,"none"], call Effort::parse '
-        "directly and then Effort::value on success. Use null for errors. "
-        "Return only the resulting JSON array, in that order."
-    )
+                       for f in ("inputs.rs", "engram.rs", "tools.rs", "server.rs"))
+    yield "rust", f"Review this Rust source.\n{source}\n{RUST_QUESTION}"
 
 
 def score(task, choice):

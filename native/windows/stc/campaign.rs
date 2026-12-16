@@ -6,12 +6,12 @@ fn edit(inputs: &Inputs) -> Result<Vec<u32>> {
         include_str!("tools.rs"),
         include_str!("replay.rs"),
         include_str!("server.rs"),
-        include_str!("inputs.rs")
+        include_str!("inputs.rs"),
+        include_str!("engram.rs")
     );
     let text = format!("Review this module.\n{source}\nRewrite the complete impl Effort block exactly, changing only the HIGH budget from 75 to 80. Start with impl Effort and return Rust code only.");
     let mut ids = inputs.render(&json!([{"role":"user","content":text}]))?;
-    ensure!(ids.len() > 8192);
-    ids.drain(4096..ids.len() - 4096);
+    ids.drain(middle_cut(ids.len(), 8192)?);
     Ok(ids)
 }
 

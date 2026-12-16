@@ -163,6 +163,14 @@ and `long_rank` serially on an idle GPU. The
 measured 630 to 72 MiB of index readback and 2.68 to 2.12 s for ranking
 and selection on the 8K ledger. Total prefill varied more than this saving.
 
+## Source-based tests
+
+Run `perf::ffn_prompt_shape` with `STC_ROOT` before `perf::ffn_scores`.
+The tokenizer check needs no GPU. The fixture trims the middle of the
+source to retain 9,177 tokens and a 6,144-token compressed prefix.
+Rebuild both timing arms from the same source. Source edits can change
+the token IDs even when the dimensions match.
+
 ## Execution
 
 The [publisher's packer](https://github.com/OhRats-Technologies/stcquant/blob/d9540abddae17736971b36685ff13ce941e14b71/scripts/hf_job_dsv41_pack_stc2.py)

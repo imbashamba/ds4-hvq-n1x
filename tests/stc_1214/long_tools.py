@@ -20,10 +20,9 @@ def bundle():
 
 def requests():
     prefix = bundle()
-    rust = dict(sampling.prompts())["rust"].split("For each JSON value", 1)[1]
     for seed in (17, 42):
         for task, suffix in (
-            ("rust", "For each JSON value" + rust),
+            ("rust", sampling.RUST_QUESTION),
             ("parallel", "Call get_stock for the two stock lookup cases at the start of the bundle. "
              "Make both calls in parallel in this turn, one per case, no prose."),
         ):
