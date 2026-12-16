@@ -12,20 +12,19 @@ Compare frontier KL, teacher-forced NLL and top-1 with the local chunk-size
 noise floor when arithmetic changes. Check actual answers and tool results.
 Qualify 1.5 separately. External speedups are workload-specific.
 
-1. [ ] **Sweep the compressed prefix by layer** ([first trial](../native/windows/stc/README.md#compressed-prefix-trial), opt-in only). Follow
-   [ds4](https://github.com/antirez/ds4/blob/main/docs/SSD_STREAMING.md).
-   Group up to four 1,024-row tiles through layers 0–19. Compress each
-   tile at layer 20 in order. Preserve causal selections, odd offsets, the
-   2,668-row dependency bound, draft taps and rewind floor. The 16,819-token
-   session took 252.81 s to prefill. Its first 13 tiles took 165.15 s with
-   44,012 misses. Four sweeps × 20 layers × 384 experts gives at most
-   30,720 loads if each expert loads once per sweep. Time the whole request.
-   [Sushi](https://github.com/beamivalice/sushi/blob/main/docs/dsv41-memory.md)
-   saw lower reads without a throughput gain.
-   The 8K ledger fit the cache. On 8K Rust code, a four-tile group followed
-   by a single tile raised prefix misses from 8,052 to 8,797. Next test
-   one five-tile group against single tiles at matched page warmth. Track
-   mapped Engram lookup separately and rerun the aligned width control.
+1. [x] **Sweep the compressed prefix by layer.** [Join the tail](evidence/experiments/n1x-1214-prefix.md)
+   through layers 0–19 when five or six compressed tiles remain and the
+   full tail fits one pass. On 9,177 Rust tokens both orders improved.
+   Mean prefill fell 7.6% and misses fell 60.4%. All 25 forced top tokens
+   matched. Keep separate sweeps diagnostic.
+   - [x] Test [split tails at 16K](evidence/experiments/n1x-1214-prefix.md#wide-sweep).
+     Opt-in mode 3 cut 44,952 expert loads to 13,368. Prefill saved
+     37.54 and 29.62 s in two pairs and lost 6.02 s on the first.
+     All 128 forced guide positions matched the reference top token.
+   - [ ] Measure first-touch Engram lookups on previously unseen tool
+     results. Correlate page reads and GPU idle time with layers 1 and
+     14. Test more prompts and low-memory conditions before widening
+     the default. Profile repeated expert unpacking across adjacent tiles.
 2. [ ] **Round-trip tool calls.** Compare streamed and complete messages
    against [the 1214 encoder](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
    and [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe).

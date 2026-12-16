@@ -245,9 +245,8 @@ but both final runs matched all 59 hashes from the sweep-only change
 on top of GPU attention. Peak sampled GPU use stayed at 82.13 GiB
 for 1.5 and 84.77 GiB for 2.19, within 0.05 GiB of the original peaks.
 
-Set a control below to `0` to disable it or `1` to enable it before
-launch. Both profiles use the same code for these controls. Only
-2.19 enables the sweep by default.
+Set controls before launch. Use `0` to disable a path. Only 2.19
+enables layer sweeps by default.
 
 ### What changed
 
@@ -260,21 +259,33 @@ launch. Both profiles use the same code for these controls. Only
   time from 49.86 to 35.48 s and prefill to 99.64 s. All 59 target
   logit hashes matched.
 * `DS4_STC_SWEEP` visits the last two or three 1,024-row tiles one
-  layer at a time. It controls only the full-layer tail.
+  layer at a time. Disabling it also prevents a joined prefix.
   Each tile retains its own causal selection. The full tail needs up
   to 280 MiB extra host storage for hidden states and draft taps, plus
   selection lists. The expert pool and CUDA batch width stay fixed.
   On 2.19 the first sweep took 96.11 s. Misses fell from 17,957 to
   7,828 and direct reads from 25.77 to 11.77 s. Reads overlap GPU
   work. The saving in elapsed time is smaller than the read delta.
-* `DS4_STC_PREFIX_SWEEP=1` separately tests up to four 1,024-row
-  compressed tiles per layer on 2.19. Off by default. Requires prompt
-  skipping. The last compressor writes each tile in order. Four tiles
-  add up to 240 MiB for hidden states plus selections and window history.
-  The CUDA tile, expert budget and minimum full tail are unchanged.
+* `DS4_STC_PREFIX_SWEEP=2` is the 2.19 default. When five or six
+  compressed tiles remain and the full tail fits one pass, the
+  [joined schedule](../../../docs/evidence/experiments/n1x-1214-prefix.md)
+  shares experts across both parts through layer 19. It needs prompt
+  skipping and the tail sweep. Allow up to 480 MiB of extra host
+  activations plus selections and window history. The CUDA tile, expert
+  budget and minimum full tail are unchanged. Use `0` for single prefix
+  tiles or `1` to test a separate sweep of up to six tiles.
   With an idle GPU and `STC_ROOT` set to the checkpoint directory, run
   the ignored `perf::prefix_scores` test to compare an 8K code prompt
   against single tiles and a 512-row control with cold expert slots.
+* Set `$env:DS4_STC_PREFIX_SWEEP = '3'` before starting 2.19 to try
+  the [wider sweep](../../../docs/evidence/experiments/n1x-1214-prefix.md#wide-sweep).
+  With at least five compressed tiles and up to 17 total remaining,
+  it also joins a tail that spans four tiles. The full pass holds up to
+  1.33 GiB of host activations plus selections and history. It cut 16K
+  expert loads by 70%. Timing varied, particularly on the first run.
+  Remove the override with `Remove-Item Env:DS4_STC_PREFIX_SWEEP`
+  before the next start to restore the default. For the GPU checks,
+  use `perf::wide_session` and `perf::wide_scores` on an idle device.
 * `DS4_STC_SHORTLIST` uses one warp per row to select seven candidates
   from 384 experts at 32 or more rows. Rust recomputes the scores and
   six weights, fetching a full row when the cutoff is close. Layer 0
@@ -351,6 +362,10 @@ disable a path. STC 1.5 keeps its existing schedule.
   Copying is off by default. It can change the number of random draws.
 
 ### Compressed prefix trial
+
+These results describe the earlier four-tile test. See the
+[joined schedule](../../../docs/evidence/experiments/n1x-1214-prefix.md)
+for the current default.
 
 2026-12-15, N1X CUDA 13.5, base `f68286bc` plus the 1214 changes.
 Two fresh STC2 2.19 processes ran `bench` at 262,144 context with 48 GiB

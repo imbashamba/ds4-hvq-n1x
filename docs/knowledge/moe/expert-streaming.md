@@ -32,8 +32,26 @@ slots on N1X, sweeping four tiles left a fifth tile that reloaded 2,345
 experts versus 647 in the single-tile schedule. The 8K ledger saw no
 change in reads. Use `perf::prefix_profile` in fresh processes, check
 the final short group and measure mapped Engram work separately. Use
-`perf::prefix_scores` for numerical drift. Keep the switch off by default.
+`perf::prefix_scores` for numerical drift.
 [Compressed prefix trial](../../../native/windows/stc/README.md#compressed-prefix-trial)
+
+When five or six prefix tiles remain and the full tail fits one sweep,
+[join them through layer 19](../../evidence/experiments/n1x-1214-prefix.md).
+Keep per-tile selectors. Publish the skipped rows at layer 20 before
+running the full tail. Offset DSpark taps by the skipped length. On 9,177
+Rust tokens this cut misses from 32,514 to 12,866 and mean prefill by
+7.6% with unchanged replies and reuse counts. The separate prefix sweep
+can increase misses, so it stays diagnostic. Compare with
+`DS4_STC_PREFIX_SWEEP=0` before launch.
+
+For a fourth partial tail tile on N1X STC2, try the
+[17-tile sweep](../../evidence/experiments/n1x-1214-prefix.md#wide-sweep)
+with `DS4_STC_PREFIX_SWEEP=3`. Keep the full dependency boundary and
+cap the total host activation count. The 16,819-token tool session
+needed 70% fewer expert loads, with about 1.5 GiB less host headroom.
+The first run stalled and finished slower. Use fresh processes in
+both orders and track mapped lookups separately from expert reads.
+Run `perf::wide_session` and `perf::wide_scores` on the same source.
 
 For the [1214 STC2 comparison](../../../native/windows/stc/README.md#stc2-versus-stc-15-on-n1x)
 on Windows ARM64 N1X (CUDA 13.5, base `f68286bc`), keep the two shape

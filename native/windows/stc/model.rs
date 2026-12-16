@@ -19,6 +19,7 @@ const FULL_TAIL: usize = (TARGET_LAYERS - LAST_SOURCE) * (WINDOW - 1) + WINDOW;
 enum Pass {
     Full,
     Compress,
+    Joined(usize),
 }
 fn prompt_pass(end: usize, len: usize) -> Pass {
     if len - end > FULL_TAIL {
@@ -27,17 +28,71 @@ fn prompt_pass(end: usize, len: usize) -> Pass {
         Pass::Full
     }
 }
-// Never combine the prefix and full tail. The last compressed tile must
-// leave strictly more than FULL_TAIL rows, including the pending token.
-const PREFIX_TILES: usize = 4;
+// Each additional tile holds 80 MiB of host activations through layer 19.
+// The long sweep bounds the entire pass, including a partial fourth tail tile.
+const PREFIX_TILES: usize = 6;
+const MIN_JOIN_TILES: usize = 5;
 const SWEEP_TILES: usize = 3;
+const MAX_TILES: usize = 17;
+
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
+enum Prefix {
+    #[default]
+    Off,
+    Separate,
+    Joined,
+    Wide,
+}
+impl Prefix {
+    fn configured(quant: Quant, control: Option<&str>) -> Self {
+        match (quant, control) {
+            (Quant::Fixed, Some("1")) => Self::Separate,
+            (Quant::Fixed, Some("2") | None) => Self::Joined,
+            (Quant::Fixed, Some("3")) => Self::Wide,
+            _ => Self::Off,
+        }
+    }
+
+    fn step(self, pos: usize, len: usize, tail_tiles: usize) -> (usize, Pass) {
+        let cut = prefix_stop(pos, len);
+        let tiles = (cut - pos) / CHUNK;
+        // A split tail revisits all 40 layers and can evict the prefix's
+        // experts. Keep the same per-tile work and visit each layer once.
+        if self == Self::Wide
+            && tail_tiles == SWEEP_TILES
+            && tiles >= MIN_JOIN_TILES
+            && len - pos <= MAX_TILES * CHUNK
+        {
+            return (len, Pass::Joined(cut));
+        }
+        if self == Self::Joined
+            && (MIN_JOIN_TILES..=PREFIX_TILES).contains(&tiles)
+            && len - cut <= tail_tiles * CHUNK
+        {
+            return (len, Pass::Joined(cut));
+        }
+        if self == Self::Separate && tiles != 0 {
+            return (prefix_end(pos, len), Pass::Compress);
+        }
+        let end = prefill_end(pos, len, tail_tiles);
+        (end, prompt_pass(end, len))
+    }
+}
+// Leave strictly more than FULL_TAIL rows, including the pending token.
 fn prefix_stop(pos: usize, len: usize) -> usize {
     let rows = (len - pos).saturating_sub(FULL_TAIL + 1);
     pos + rows / CHUNK * CHUNK
 }
 
 fn prefix_end(pos: usize, len: usize) -> usize {
-    prefix_stop(pos, len).min(pos + PREFIX_TILES * CHUNK)
+    let tiles = (prefix_stop(pos, len) - pos) / CHUNK;
+    // A lone last tile would refill every layer just before the full tail.
+    let width = if tiles == PREFIX_TILES + 1 {
+        PREFIX_TILES - 1
+    } else {
+        tiles.min(PREFIX_TILES)
+    };
+    pos + width * CHUNK
 }
 
 fn prefill_end(pos: usize, len: usize, tiles: usize) -> usize {
@@ -165,33 +220,62 @@ impl Model {
         let n = ids.len() - pos;
         let mut h = self.embed(&ids[pos..]);
         let mut pre = identity(n);
-        let mut shared: [Shared; PREFIX_TILES] = std::array::from_fn(|_| Shared::default());
+        let mut shared: [Shared; MAX_TILES] = std::array::from_fn(|_| Shared::default());
         assert!(n <= shared.len() * CHUNK);
-        let mut taps = vec![];
-        let stop = match pass {
-            Pass::Full => {
-                if !self.draft.is_empty() {
-                    taps.resize(n * 3 * H, 0.)
-                }
-                TARGET_LAYERS
+        let cut = match pass {
+            Pass::Full => pos,
+            Pass::Compress => ids.len(),
+            Pass::Joined(end) => {
+                assert_eq!(end, prefix_stop(pos, ids.len()));
+                end
             }
-            Pass::Compress => LAST_SOURCE,
         };
-        // Never drop a requested logit row, even in a teacher-forced probe.
-        let floor = self.reuse_floor.min(ids.len() - outputs);
-        for index in 0..stop {
+        let tail = ids.len() - cut;
+        assert!(outputs <= tail);
+        let mut taps = if self.draft.is_empty() {
+            vec![]
+        } else {
+            vec![0.; tail * 3 * H]
+        };
+        let mut first = 0;
+        for index in 0..TARGET_LAYERS {
+            if index == LAST_SOURCE && cut > pos {
+                // Publish the skipped rows before the tail reads their keys.
+                // Keep one causal selection and one CUDA tile per step.
+                first = cut - pos;
+                let source = &mut self.layers[LAST_SOURCE];
+                for (tile, (hidden, mix)) in h[..first * HC]
+                    .chunks(CHUNK * HC)
+                    .zip(pre[..first * 4].chunks(CHUNK * 4))
+                    .enumerate()
+                {
+                    let mut x = Mix::split(hidden, mix);
+                    normalize(&mut x, &source.att.norm);
+                    source.compress(&self.g, &x, pos + tile * CHUNK, &mut shared[tile]);
+                }
+                for layer in self.layers[LAST_SOURCE..].iter_mut().chain(&mut self.draft) {
+                    layer.state.skip_to(cut);
+                }
+                self.reuse_floor = cut + FULL_TAIL;
+                if tail == 0 {
+                    return (vec![], taps);
+                }
+            }
+            // Keep requested logits, including teacher-forced rows.
+            let floor = self.reuse_floor.min(ids.len() - outputs);
             let l = &mut self.layers[index];
             // Keep this layer's experts hot across tiles. Each tile has its
             // own causal selection and sees only its own prefix of Engram IDs.
-            for (tile, (hidden, mix)) in h
+            for (tile, (hidden, mix)) in h[first * HC..]
                 .chunks_mut(CHUNK * HC)
-                .zip(pre.chunks_mut(CHUNK * 4))
+                .zip(pre[first * 4..].chunks_mut(CHUNK * 4))
                 .enumerate()
             {
                 let offset = tile * CHUNK;
                 // Keep the original GEMM shape for every live tile. Raw
                 // windows may start late only outside the dependency cone.
-                let end = pos + offset + hidden.len() / HC;
+                let at = pos + first + offset;
+                let end = at + hidden.len() / HC;
                 if self.g.paths.prune && end <= decoder_start(index, floor) {
                     l.state.skip_to(end);
                     continue;
@@ -219,13 +303,14 @@ impl Model {
                     &mut self.pool,
                     hidden,
                     mix,
-                    &mut shared[tile],
-                    pos + offset,
+                    &mut shared[first / CHUNK + tile],
+                    at,
                 );
             }
             if n >= 32 && (l.id + 1).is_multiple_of(10) {
                 eprintln!(
-                    "positions {pos}..{} layer {} misses {}",
+                    "positions {}..{} layer {} misses {}",
+                    pos + first,
                     ids.len(),
                     l.id + 1,
                     self.pool.miss
@@ -264,25 +349,6 @@ impl Model {
                     }
                 }
             }
-        }
-        if pass == Pass::Compress {
-            assert_eq!(outputs, 0);
-            // The last compressor consumes the input to attention. Its shared
-            // keys survive even when the source layer's own output is unused.
-            let source = &mut self.layers[LAST_SOURCE];
-            // Keep the compressor within its single-tile CUDA scratch.
-            // Publish in order so each write starts at the previous frontier.
-            for (tile, (hidden, mix)) in h.chunks(CHUNK * HC).zip(pre.chunks(CHUNK * 4)).enumerate()
-            {
-                let mut x = Mix::split(hidden, mix);
-                normalize(&mut x, &source.att.norm);
-                source.compress(&self.g, &x, pos + tile * CHUNK, &mut shared[tile]);
-            }
-            for layer in self.layers[LAST_SOURCE..].iter_mut().chain(&mut self.draft) {
-                layer.state.skip_to(ids.len());
-            }
-            self.reuse_floor = ids.len() + FULL_TAIL;
-            return (vec![], taps);
         }
         let mut x = Mix::split(&h[(n - outputs) * HC..], &pre[(n - outputs) * 4..]);
         normalize(&mut x, &self.norm);

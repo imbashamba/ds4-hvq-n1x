@@ -293,36 +293,34 @@ impl Model {
         let mut pos = cached;
         let mut pending = 0;
         let sweep = self.g.paths.sweep;
-        let prefix = skip && self.g.paths.prefix_sweep;
+        let prefix = self.g.paths.prefix_sweep;
         #[cfg(test)]
         let (sweep, prefix) = (
             sweep && self.replay.is_none(),
-            prefix && self.replay.is_none(),
+            if self.replay.is_none() {
+                prefix
+            } else {
+                Prefix::Off
+            },
         );
+        let tail_tiles = if sweep { SWEEP_TILES } else { 1 };
         while pos < prompt.len() {
-            let compressed = if prefix {
-                prefix_end(pos, prompt.len())
+            let (end, pass) = if skip {
+                prefix.step(pos, prompt.len(), tail_tiles)
             } else {
-                pos
-            };
-            let end = if compressed > pos {
-                compressed
-            } else {
-                prefill_end(pos, prompt.len(), if sweep { SWEEP_TILES } else { 1 })
+                (prefill_end(pos, prompt.len(), tail_tiles), Pass::Full)
             };
             let (tokens, taps) = self.target(
                 &prompt[..end],
                 pos,
                 usize::from(end == prompt.len()),
-                if skip {
-                    prompt_pass(end, prompt.len())
-                } else {
-                    Pass::Full
-                },
+                pass,
                 sampler,
             );
+            // Joined prefill returns draft taps only for the full tail.
+            let tap_start = end - taps.len() / (3 * H);
             for (tile, rows) in taps.chunks(CHUNK * 3 * H).enumerate() {
-                let at = pos + tile * CHUNK;
+                let at = tap_start + tile * CHUNK;
                 let until = at + rows.len() / (3 * H);
                 if self.g.paths.prune && until <= self.reuse_floor.saturating_sub(WINDOW) {
                     for l in &mut self.draft {

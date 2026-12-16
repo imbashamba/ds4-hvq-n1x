@@ -290,7 +290,7 @@ struct Paths {
     #[cfg(test)]
     test_tf32: bool,
     sweep: bool,
-    prefix_sweep: bool,
+    prefix_sweep: Prefix,
     select: bool,
     heads: bool,
     small: i32,
@@ -328,8 +328,10 @@ impl Paths {
             // 8K tail. Avoid extra host activations for rANS by default.
             sweep: std::env::var("DS4_STC_SWEEP")
                 .map_or(quant == Quant::Fixed, |value| value == "1"),
-            prefix_sweep: quant == Quant::Fixed
-                && std::env::var("DS4_STC_PREFIX_SWEEP").as_deref() == Ok("1"),
+            prefix_sweep: Prefix::configured(
+                quant,
+                std::env::var("DS4_STC_PREFIX_SWEEP").ok().as_deref(),
+            ),
             select: std::env::var("DS4_STC_SELECT")
                 .map_or(quant == Quant::Fixed, |value| value == "1"),
             defer_shared: enabled("DS4_STC_DEFER_SHARED"),

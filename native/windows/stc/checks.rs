@@ -305,10 +305,117 @@ mod checks {
                 }
             }
         }
-        assert_eq!(prefix_end(2, 16819), 4098);
+        assert_eq!(prefix_end(2, 16819), 6146);
         assert_eq!(prefix_end(12290, 16819), 13314);
         assert_eq!(prefix_end(13314, 16819), 13314);
         assert_eq!(prefix_stop(0, 8192), 5120);
+        assert_eq!(prefix_end(0, 8192), 5120);
+        assert_eq!(prefix_end(0, 9177), 6144);
+    }
+
+    #[test]
+    fn prefix_no_orphan() {
+        for tiles in 2..=3 * PREFIX_TILES {
+            let mut pos = 13;
+            let stop = pos + tiles * CHUNK;
+            let len = stop + FULL_TAIL + 1;
+            let mut groups = 0;
+            while pos < stop {
+                let end = prefix_end(pos, len);
+                assert!((2..=PREFIX_TILES).contains(&((end - pos) / CHUNK)));
+                pos = end;
+                groups += 1;
+            }
+            assert_eq!(pos, stop);
+            assert_eq!(groups, tiles.div_ceil(PREFIX_TILES));
+        }
+    }
+
+    #[test]
+    fn prefix_controls() {
+        for (control, expected) in [
+            (None, Prefix::Joined),
+            (Some("0"), Prefix::Off),
+            (Some("1"), Prefix::Separate),
+            (Some("2"), Prefix::Joined),
+            (Some("3"), Prefix::Wide),
+        ] {
+            assert_eq!(Prefix::configured(Quant::Fixed, control), expected);
+            assert_eq!(Prefix::configured(Quant::Rans, control), Prefix::Off);
+        }
+    }
+
+    #[test]
+    fn wide_tail() {
+        for start in [0, 1, CHUNK - 1, 8193] {
+            for rows in 1..=MAX_TILES * CHUNK + CHUNK {
+                let len = start + rows;
+                let step = Prefix::Wide.step(start, len, SWEEP_TILES);
+                let cut = prefix_stop(start, len);
+                if cut - start >= MIN_JOIN_TILES * CHUNK && rows <= MAX_TILES * CHUNK {
+                    assert_eq!(step, (len, Pass::Joined(cut)));
+                    assert!((FULL_TAIL + 1..=FULL_TAIL + CHUNK).contains(&(len - cut)));
+                    assert_eq!(prompt_pass(cut, len), Pass::Compress);
+                    assert_eq!(prompt_pass(cut + CHUNK, len), Pass::Full);
+                } else {
+                    assert_eq!(step, Prefix::Off.step(start, len, SWEEP_TILES));
+                }
+                assert_eq!(
+                    Prefix::Wide.step(start, len, 1),
+                    Prefix::Off.step(start, len, 1)
+                );
+            }
+        }
+        assert_eq!(
+            Prefix::Wide.step(0, 16819, SWEEP_TILES),
+            (16819, Pass::Joined(13312))
+        );
+        assert_eq!(
+            Prefix::Wide.step(0, 16384, SWEEP_TILES),
+            (16384, Pass::Joined(13312))
+        );
+    }
+
+    #[test]
+    fn joined_tiles() {
+        for pos in [0, 1, CHUNK - 1, 8193] {
+            for len in pos + 1..=pos + (MAX_TILES + 1) * CHUNK {
+                let (end, pass) = Prefix::Joined.step(pos, len, SWEEP_TILES);
+                if let Pass::Joined(cut) = pass {
+                    assert_eq!(
+                        (cut, Pass::Compress),
+                        Prefix::Separate.step(pos, len, SWEEP_TILES)
+                    );
+                    assert!((MIN_JOIN_TILES..=PREFIX_TILES).contains(&((cut - pos) / CHUNK)));
+                    assert_eq!(cut, prefix_stop(pos, len));
+                    assert_eq!(end, len);
+                    assert_eq!(prefill_end(cut, len, SWEEP_TILES), len);
+                    assert!(end - pos <= MAX_TILES * CHUNK);
+                } else {
+                    assert_eq!((end, pass), Prefix::Off.step(pos, len, SWEEP_TILES));
+                }
+                assert_eq!(
+                    Prefix::Joined.step(pos, len, 1),
+                    Prefix::Off.step(pos, len, 1)
+                );
+            }
+        }
+        assert_eq!(
+            Prefix::Joined.step(0, 8192, SWEEP_TILES),
+            (8192, Pass::Joined(5120))
+        );
+        assert_eq!(
+            Prefix::Joined.step(0, 9177, SWEEP_TILES),
+            (9177, Pass::Joined(6144))
+        );
+        assert_eq!(
+            Prefix::Joined.step(0, 9217, SWEEP_TILES),
+            (CHUNK, Pass::Compress)
+        );
+        assert_eq!(
+            Prefix::Off.step(0, 9177, SWEEP_TILES),
+            (CHUNK, Pass::Compress)
+        );
     }
 
     #[test]

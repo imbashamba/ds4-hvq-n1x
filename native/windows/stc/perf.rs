@@ -336,6 +336,72 @@ fn code_fixture() -> Result<(Model, Vec<u32>)> {
     Ok((Model::load(root, inputs, 48, 0, Quant::Fixed, 16384), ids))
 }
 
+// Put the tracking number before the code and the question after it. The
+// final 3,507 rows cross the three-tile tail boundary in the old schedule.
+fn tool_fixture(inputs: &Inputs) -> Result<(Vec<u32>, Vec<u32>)> {
+    const PROMPT: usize = 16819;
+    let code = concat!(
+        include_str!("layer.rs"),
+        include_str!("route.rs"),
+        include_str!("device.rs"),
+        include_str!("inputs.rs"),
+        include_str!("server.rs")
+    );
+    let mut turns = json!([
+        {"role":"user","content":"Read the attached review bundle."},
+        {"role":"assistant","content":"","tool_calls":[{"id":"bundle","type":"function",
+            "function":{"name":"read_bundle","arguments":"{}"}}]},
+        {"role":"tool","tool_call_id":"bundle",
+         "content":format!("The sapphire parcel tracking number is 72519.\n{code}")},
+        {"role":"assistant","content":"I have the bundle."},
+        {"role":"user","content":"What is the sapphire parcel tracking number? Reply with just the number."}
+    ]);
+    prepare_turns(&mut turns)?;
+    let tools = [json!({"type":"function","function":{"name":"read_bundle",
+        "description":"Read the review bundle.","parameters":{"type":"object","properties":{}}}})];
+    let mut ids = inputs.render_turns(&turns, Effort::Off, &tools)?;
+    ensure!(ids.len() > PROMPT);
+    let cut = PROMPT / 2..ids.len() - PROMPT.div_ceil(2);
+    turns.as_array_mut().unwrap().extend([
+        json!({"role":"assistant","content":"72519"}),
+        json!({"role":"user","content":"Write a detailed guide to handling expert cache misses in the supplied code."})
+    ]);
+    let mut follow = inputs.render_turns(&turns, Effort::Off, &tools)?;
+    ids.drain(cut.clone());
+    follow.drain(cut);
+    ensure!(follow.starts_with(&ids));
+    Ok((ids, follow))
+}
+
+#[test]
+#[ignore = "requires STC_ROOT and exclusive N1X GPU"]
+fn wide_session() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    let (ids, follow) = tool_fixture(&inputs)?;
+    let mut m = Model::load(root, inputs, 48, 3, Quant::Fixed, LIMIT);
+    let prompt = ids.len();
+    let mut ask = |ids: &[u32], max| {
+        let start = Instant::now();
+        let out = m.generate(ids, max, 3, &mut Sampler::greedy(), |_| true);
+        let text = m.inputs.tok.decode(&out.tokens, true).unwrap();
+        println!(
+            "wall={:.3}s cached={} {text:?}",
+            start.elapsed().as_secs_f64(),
+            out.cached
+        );
+        (out, text)
+    };
+    let (answer, text) = ask(&ids, 10);
+    ensure!(text == "72519" && answer.finished && answer.cached == 0);
+    let (repeat, _) = ask(&ids, 10);
+    ensure!(repeat.cached == prompt - 1 && repeat.finished && repeat.tokens == answer.tokens);
+    let (more, _) = ask(&follow, 128);
+    ensure!(more.cached == prompt + answer.tokens.len() && more.tokens.len() == 128);
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires STC_ROOT and exclusive N1X GPU"]
 fn prefix_profile() -> Result<()> {
@@ -345,7 +411,7 @@ fn prefix_profile() -> Result<()> {
     let mut pos = 0;
     let start = Instant::now();
     while pos < prefix_stop(0, ids.len()) {
-        let end = if m.g.paths.prefix_sweep {
+        let end = if m.g.paths.prefix_sweep != Prefix::Off {
             prefix_end(pos, ids.len())
         } else {
             pos + CHUNK
@@ -355,7 +421,7 @@ fn prefix_profile() -> Result<()> {
     }
     unsafe { ck(cudaDeviceSynchronize()) };
     println!(
-        "sweep={} rows={pos} elapsed={:.2}s misses={} read={:.2}s staging={:.2}s {:?}",
+        "sweep={:?} rows={pos} elapsed={:.2}s misses={} read={:.2}s staging={:.2}s {:?}",
         m.g.paths.prefix_sweep,
         start.elapsed().as_secs_f64(),
         m.pool.miss,
@@ -369,13 +435,46 @@ fn prefix_profile() -> Result<()> {
 #[test]
 #[ignore = "requires STC_ROOT and exclusive N1X GPU"]
 fn prefix_scores() -> Result<()> {
-    let (mut m, mut ids) = code_fixture()?;
+    let (m, ids) = code_fixture()?;
+    check_prefix(m, ids, "The cache looks up each requested expert. It loads missing weights from disk and reuses a slot when the pool is full.")
+}
+
+#[test]
+#[ignore = "requires STC_ROOT and exclusive N1X GPU"]
+fn wide_scores() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    let (_, follow) = tool_fixture(&inputs)?;
+    let mut m = Model::load(root, inputs, 48, 0, Quant::Fixed, LIMIT);
+    m.g.paths.prefix_sweep = Prefix::Wide;
+    // Score the greedy answer from the control run at the matching turn.
+    let guide = concat!(
+        "# Guide to Handling Expert Cache Misses in the Supplied Code\n",
+        "\n",
+        "## 1. What an \"expert cache miss\" means here\n",
+        "\n",
+        "The code is a Rust inference engine for a sparse mixture-of-experts model. Each layer has:\n",
+        "\n",
+        "- a router (`ffn.gate`) that scores all experts and selects `k` of them;\n",
+        "- a `Source` that owns the expert weights, stored in quantized blocks;\n",
+        "- a `Gpu` with fixed-size scratch buffers (`x`, `y`, `tmp`) and a `bad` flag;\n",
+        "- optional paths (`shortlist`, `greedy`, `batch",
+    );
+    check_prefix(m, follow, guide)
+}
+
+fn check_prefix(mut m: Model, mut ids: Vec<u32>, answer: &str) -> Result<()> {
     let prompt = ids.len();
-    let reply = m.inputs.tok.encode("The cache looks up each requested expert. It loads missing weights from disk and reuses a slot when the pool is full.", false)
+    let reply = m
+        .inputs
+        .tok
+        .encode(answer, false)
         .map_err(anyhow::Error::from_boxed)?;
     ids.extend_from_slice(reply.get_ids());
 
-    let mut run = |chunk: usize| {
+    let candidate = m.g.paths.prefix_sweep;
+    let mut run = |chunk: usize, schedule: Prefix| {
         // Start cold so the previous arm's LRU cannot change sum order.
         unsafe { ck(cudaDeviceSynchronize()) };
         m.pool.slots.clear();
@@ -388,11 +487,19 @@ fn prefix_scores() -> Result<()> {
         m.trace = Some(Default::default());
         // Fix the boundary before splitting into half-tiles for the control.
         let stop = prefix_stop(0, prompt);
+        m.reuse_floor = 0;
+        if matches!(schedule, Prefix::Joined | Prefix::Wide) {
+            let (end, pass) = schedule.step(pos, prompt, SWEEP_TILES);
+            assert_eq!(pass, Pass::Joined(stop));
+            m.target(&ids[..end], pos, 1, pass, &mut sampler);
+            pos = end;
+        }
         while pos < stop {
             let end = stop.min(pos + chunk);
             m.target(&ids[..end], pos, 0, Pass::Compress, &mut sampler);
             pos = end;
         }
+        assert_eq!(m.reuse_floor, stop + FULL_TAIL);
         while pos < prompt {
             let end = prefill_end(pos, prompt, SWEEP_TILES);
             m.target(
@@ -405,17 +512,21 @@ fn prefix_scores() -> Result<()> {
             pos = end;
         }
         println!(
-            "prefix chunk={chunk} prefill={:.2}s misses={} read={:.2}s",
+            "prefix {schedule:?} chunk={chunk} prefill={:.2}s misses={} read={:.2}s",
             started.elapsed().as_secs_f64(),
             m.pool.miss - misses,
             m.pool.read - read
         );
         score_suffix(&mut m, &ids, prompt, 4)
     };
-    let base = run(CHUNK);
-    let swept = run(PREFIX_TILES * CHUNK);
+    let base = run(CHUNK, Prefix::Off);
+    let swept = if matches!(candidate, Prefix::Joined | Prefix::Wide) {
+        run(prompt, candidate)
+    } else {
+        run(PREFIX_TILES * CHUNK, Prefix::Separate)
+    };
     report("prefix", &base, &swept, &ids[prompt..]);
-    let floor = run(CHUNK / 2);
+    let floor = run(CHUNK / 2, Prefix::Off);
     report("width", &base, &floor, &ids[prompt..]);
     Ok(())
 }
