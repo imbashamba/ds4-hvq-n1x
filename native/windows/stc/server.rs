@@ -81,6 +81,7 @@ struct Chat {
 fn parse_chat(
     req: &mut Request,
     tok: &Inputs,
+    history: &CallHistory,
     ctx: usize,
     default_max: Option<usize>,
     quant: Quant,
@@ -95,6 +96,7 @@ fn parse_chat(
     let mut v: Value = serde_json::from_slice(&body)?;
     ensure!(v.is_object(), "expected request object");
     prepare_turns(&mut v["messages"])?;
+    history.restore(v["messages"].as_array_mut().unwrap());
     for key in v.as_object().unwrap().keys() {
         ensure!(
             matches!(
@@ -165,6 +167,7 @@ fn serve(
     let server = Server::http("127.0.0.1:8081").map_err(anyhow::Error::from_boxed)?;
     let model = m.pool.quant.model();
     let mut seq = 0u64;
+    let mut history = CallHistory::default();
     for mut req in server.incoming_requests() {
         match (req.method(), req.url()) {
             (&Method::Get, "/health") => {
@@ -195,7 +198,15 @@ fn serve(
             mut sampler,
             delivery,
             tools,
-        } = match parse_chat(&mut req, &m.inputs, ctx, max, m.pool.quant, default_effort) {
+        } = match parse_chat(
+            &mut req,
+            &m.inputs,
+            &history,
+            ctx,
+            max,
+            m.pool.quant,
+            default_effort,
+        ) {
             Ok(x) => x,
             Err(e) => {
                 reply(
@@ -249,7 +260,7 @@ fn serve(
                 };
                 tx.send(chunk(delta, Value::Null)).is_ok()
             });
-            match buffer.finish(&tools, &id, &out) {
+            match buffer.finish(&tools, &id, &out, &mut history) {
                 Ok((tail, mut calls, reason)) => {
                     if !tail.is_empty() {
                         let _ = tx.send(chunk(json!({"content":tail}), Value::Null));
@@ -286,7 +297,7 @@ fn serve(
                 }
                 true
             });
-            let (tail, calls, reason) = match buffer.finish(&tools, &id, &out) {
+            let (tail, calls, reason) = match buffer.finish(&tools, &id, &out, &mut history) {
                 Ok(parts) => parts,
                 Err(e) => {
                     reply(

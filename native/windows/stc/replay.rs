@@ -286,7 +286,14 @@ fn layer_sweep() -> Result<()> {
         let step = |m: &mut Model, i: usize, h: &mut Row, pre: &mut Row, sh: &mut Shared| {
             let l = &mut m.layers[i];
             if let Some(eg) = &l.eg {
-                eg.apply(&m.g, &ids, &m.inputs.lookup, h, None);
+                eg.apply(
+                    &m.g,
+                    &ids,
+                    &m.inputs.lookup,
+                    h,
+                    None,
+                    &mut EngramAhead::default(),
+                );
             }
             l.step(&m.g, &mut m.pool, h, pre, sh, 0);
         };
@@ -371,7 +378,12 @@ fn loop_sampling() -> Result<()> {
         });
         let visits = model.replay.as_ref().unwrap().visits - before;
         ensure!(visits > 0, "replay was inactive");
-        let choice = match buffer.finish(tools, &format!("loop_{i}"), &out) {
+        let choice = match buffer.finish(
+            tools,
+            &format!("loop_{i}"),
+            &out,
+            &mut CallHistory::default(),
+        ) {
             Ok((tail, calls, reason)) => {
                 text.push_str(&tail);
                 json!({"finish_reason":reason,"message":{"content":text,"tool_calls":calls}})

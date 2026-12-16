@@ -304,18 +304,34 @@ impl Model {
             },
         );
         let tail_tiles = if sweep { SWEEP_TILES } else { 1 };
+        let mut queues = EngramQueues::default();
+        let pipeline = skip && self.g.paths.engram_ahead && self.g.paths.engram_pipeline;
         while pos < prompt.len() {
             let (end, pass) = if skip {
                 prefix.step(pos, prompt.len(), tail_tiles)
             } else {
                 (prefill_end(pos, prompt.len(), tail_tiles), Pass::Full)
             };
-            let (tokens, taps) = self.target(
+            // Earlier passes can hide mapped reads for the next tile.
+            // Keep queues request-local so an edit cannot consume stale jobs.
+            let window = if pipeline && pass == Pass::Compress && end == pos + CHUNK {
+                let stop = prefix.engram_end(pos, prompt.len(), tail_tiles);
+                for (queue, index) in queues.iter_mut().zip(ENGRAM_LAYERS) {
+                    let eg = self.layers[index].eg.as_ref().unwrap();
+                    queue.fill(eg, &prompt[..stop], &self.inputs.lookup, pos);
+                }
+                Some(&mut queues)
+            } else {
+                debug_assert!(queues.iter().all(|queue| queue.jobs.is_empty()));
+                None
+            };
+            let (tokens, taps) = self.target_pass(
                 &prompt[..end],
                 pos,
                 usize::from(end == prompt.len()),
                 pass,
                 sampler,
+                window,
             );
             // Joined prefill returns draft taps only for the full tail.
             let tap_start = end - taps.len() / (3 * H);

@@ -53,6 +53,16 @@ The first run stalled and finished slower. Use fresh processes in
 both orders and track mapped lookups separately from expert reads.
 Run `perf::wide_session` and `perf::wide_scores` on the same source.
 
+On N1X 1214 STC2, [gather mapped Engram rows ahead of use](../../evidence/experiments/n1x-1214-engram.md).
+Token IDs determine these rows before expert routing. Start one layer
+early for passes of at least 1,024 tokens. Carry three prior IDs and
+consume in token order. Four tiles take up to 96 MiB of host memory.
+Across four new 8K manifests, mean prefill fell 17.9%. Expert read
+time barely changed. Check rows with `perf::engram_tiles` and compare
+logit hashes on the same `perf::engram_session` seed. For one-tile
+compression passes, [queue across passes](../memory/ssd-engram.md)
+within the same budget. Disable both with `DS4_STC_ENGRAM_AHEAD=0`.
+
 Resident compressed weights can still be unpacked once per tile.
 For N1X STC2 with device gathering, [batch the routed FFN](../../evidence/experiments/n1x-1214-ffn.md)
 after attention advances each tile in order. Three tiles fit the
@@ -62,6 +72,12 @@ request needed 13,525 full expansions instead of 22,005. Warm prefill
 fell 21.8%. Keep this opt-in because mean KL exceeded the width
 control and a 16K guide changed. Test `perf::ffn_tiles` for split
 groups and `perf::ffn_scores` for target scores.
+
+In [sampled 1214 sessions](../../evidence/experiments/n1x-1214-tool-replay.md),
+grouping reduced wide-sweep prefill from 166.20 to 137.77 s at
+16,392 tokens. With a split 9,231-token prompt it saved only 1,622
+expansions and the first, colder grouped visit took 2.59 s longer.
+Check both the number of eligible multi-tile passes and mapped waits.
 
 For the [1214 STC2 comparison](../../../native/windows/stc/README.md#stc2-versus-stc-15-on-n1x)
 on Windows ARM64 N1X (CUDA 13.5, base `f68286bc`), keep the two shape

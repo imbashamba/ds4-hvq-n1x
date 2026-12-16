@@ -346,6 +346,30 @@ mod checks {
     }
 
     #[test]
+    fn engram_window() {
+        for prefix in [Prefix::Off, Prefix::Joined, Prefix::Separate, Prefix::Wide] {
+            for tiles in [1, SWEEP_TILES] {
+                for len in 1..=MAX_TILES * CHUNK + CHUNK {
+                    let pos = 4097;
+                    let end = prefix.engram_end(pos, pos + len, tiles);
+                    assert!(end <= pos + len);
+                    assert!((end - pos) / CHUNK * ENGRAM_LAYERS.len() <= ENGRAM_AHEAD);
+                    for at in (pos..end).step_by(CHUNK) {
+                        assert_eq!(
+                            prefix.step(at, pos + len, tiles),
+                            (at + CHUNK, Pass::Compress)
+                        );
+                    }
+                }
+            }
+        }
+        let prefix = Prefix::Joined;
+        assert_eq!(prefix.engram_end(0, 18074, SWEEP_TILES), 2 * CHUNK);
+        assert_eq!(prefix.engram_end(8192, 18074, SWEEP_TILES), 9216);
+        assert_eq!(prefix.engram_end(9216, 18074, SWEEP_TILES), 9216);
+    }
+
+    #[test]
     fn wide_tail() {
         for start in [0, 1, CHUNK - 1, 8193] {
             for rows in 1..=MAX_TILES * CHUNK + CHUNK {

@@ -17,9 +17,13 @@ def chat(messages, stream):
     body = dict(messages=messages, tools=[TOOL], stream=stream, temperature=0, max_tokens=256)
     if stream:
         body["stream_options"] = {"include_usage": True}
+    return send(body)
+
+
+def send(body):
     request = Request(URL, json.dumps(body).encode(), {"Content-Type": "application/json"})
     with urlopen(request, timeout=600) as response:
-        if not stream:
+        if not body.get("stream"):
             data = json.load(response)
             choice = data["choices"][0]
             return choice["message"], choice["finish_reason"], data["usage"]

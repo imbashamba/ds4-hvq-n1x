@@ -3,6 +3,7 @@ import json
 import unittest
 
 from sampling import score, summarize
+from long_tools import stock_matches
 
 
 def call(identifier, warehouse, sku):
@@ -18,6 +19,11 @@ def parallel(*calls):
 
 
 class SamplingTest(unittest.TestCase):
+    def test_stock_assignment(self):
+        self.assertTrue(stock_matches("South/SKU 704: 82. North/SKU 407: 31."))
+        self.assertFalse(stock_matches("North 82, South 31"))
+        self.assertFalse(stock_matches("North 312, South 82"))
+
     def test_tool_order_and_identity(self):
         north = call("n", "North", 407)
         south = call("s", "South", 704)

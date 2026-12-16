@@ -216,8 +216,9 @@ struct Work {
     copy_hits: usize,
     experts_us: u64,
     decoder_us: u64,
-    // Mapped Engram reads and CPU unpacking are outside expert staging.
+    // Lookup measures the exposed wait. Worker time sums overlapping jobs.
     engram_lookup_us: u64,
+    engram_worker_us: u64,
     engram_mix_us: u64,
     // Nested in attention. Ranking includes score production and readback.
     rank_us: u64,

@@ -10,6 +10,15 @@ Deduplicate reads across prompt rows and submit aligned I/O at depth. At a fresh
 
 ## Validated and rejected techniques
 
+On N1X 1214 STC2, hash the current token and up to three prior IDs.
+For a multi-tile pass, start one layer ahead. For single-tile compression
+passes, prepare layers 1 and 14 for two consecutive tiles at once.
+Drain both queues before a joined pass. The same 96 MiB host budget
+covers either schedule. [Two fresh-manifest comparisons](../../evidence/experiments/n1x-1214-engram.md#across-single-tile-passes)
+saved 15.68 and 28.87 seconds. Run `perf::engram_pipeline` for exact
+rows across a cached boundary. Disable just the cross-pass schedule
+with `DS4_STC_ENGRAM_PIPELINE=0`.
+
 Four isolated Hy4 tables needed 373–390 ms for 2,048-token batches. Reading each table at its layer improved appends but hurt cold prefill in both initial pairs. The final schedule restored cold throughput and improved 2K append by 13.9% vs bulk on the final binary. Four rings on four threads did not improve one table's full-queue time (104 vs 100 ms).
 
 On Windows N1X, DeepSeek 1017 UD-IQ2_XXS already merges page ranges across both Engram layers before prefetch. Repeated IDs accounted for 30.5–35.3% of lookups on two 8K+ prompts. The entire CPU gather took 0.10–0.15% of prefill time. Just one of 391 decode batches had any repeats with DSpark width three and cutoff 0.55. Keep the existing layout. [N1X measurements and output checks](../../evidence/experiments/n1x-1017-ssd.md#engram-row-reuse)

@@ -77,6 +77,19 @@ impl Prefix {
         let end = prefill_end(pos, len, tail_tiles);
         (end, prompt_pass(end, len))
     }
+
+    // Only queue whole, single-tile compression passes. Drain both layers
+    // before a wider pass takes the entire four-tile budget.
+    fn engram_end(self, start: usize, len: usize, tail_tiles: usize) -> usize {
+        let mut pos = start;
+        for _ in 0..ENGRAM_AHEAD / ENGRAM_LAYERS.len() {
+            if self.step(pos, len, tail_tiles) != (pos + CHUNK, Pass::Compress) {
+                break;
+            }
+            pos += CHUNK;
+        }
+        pos
+    }
 }
 // Leave strictly more than FULL_TAIL rows, including the pending token.
 fn prefix_stop(pos: usize, len: usize) -> usize {
@@ -217,6 +230,17 @@ impl Model {
         pass: Pass,
         sampler: &mut Sampler,
     ) -> (Vec<u32>, Row) {
+        self.target_pass(ids, pos, outputs, pass, sampler, None)
+    }
+    fn target_pass(
+        &mut self,
+        ids: &[u32],
+        pos: usize,
+        outputs: usize,
+        pass: Pass,
+        sampler: &mut Sampler,
+        mut pipeline: Option<&mut EngramQueues>,
+    ) -> (Vec<u32>, Row) {
         let n = ids.len() - pos;
         let mut h = self.embed(&ids[pos..]);
         let mut pre = identity(n);
@@ -238,7 +262,17 @@ impl Model {
             vec![0.; tail * 3 * H]
         };
         let mut first = 0;
+        let ahead = pipeline.is_none() && self.g.paths.engram_ahead && n >= CHUNK;
+        let mut pending = EngramAhead::default();
         for index in 0..TARGET_LAYERS {
+            // Engram depends on token IDs alone. Start its CPU lookup
+            // while the preceding layer runs on the GPU.
+            if ahead {
+                if let Some(eg) = self.layers.get(index + 1).and_then(|l| l.eg.as_ref()) {
+                    assert!(pending.jobs.is_empty());
+                    pending.fill(eg, ids, &self.inputs.lookup, pos);
+                }
+            }
             if index == LAST_SOURCE && cut > pos {
                 // Publish the skipped rows before the tail reads their keys.
                 // Keep one causal selection and one CUDA tile per step.
@@ -280,13 +314,24 @@ impl Model {
                 let hidden = &mut h[row * HC..until * HC];
                 let mix = &mut pre[row * 4..until * 4];
                 if let Some(eg) = &l.eg {
+                    let queue = match &mut pipeline {
+                        Some(queues) => {
+                            let slot = ENGRAM_LAYERS.iter().position(|&i| i == index).unwrap();
+                            &mut queues[slot]
+                        }
+                        None => &mut pending,
+                    };
                     eg.apply(
                         &self.g,
                         &ids[..end],
                         &self.inputs.lookup,
                         hidden,
                         self.pool.work.as_mut(),
+                        queue,
                     );
+                    if ahead {
+                        pending.fill(eg, ids, &self.inputs.lookup, end);
+                    }
                 }
                 // 1214 DSpark consumes the HC mean before attention at layers 37..39.
                 if l.id >= 37 && !taps.is_empty() {

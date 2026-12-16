@@ -1,5 +1,6 @@
 use anyhow::{ensure, Result};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 use tokenizers::{
     normalizers::{StripAccents, NFD, NFKC},
     NormalizedString, Normalizer, Tokenizer,
@@ -41,7 +42,7 @@ impl Effort {
 struct Inputs {
     tok: Tokenizer,
     template: String,
-    lookup: Vec<u64>,
+    lookup: Arc<[u64]>,
 }
 impl Inputs {
     fn load(root: &Path) -> Result<Self> {
@@ -113,7 +114,7 @@ impl Inputs {
         Ok(Self {
             tok,
             template,
-            lookup,
+            lookup: lookup.into(),
         })
     }
     fn render(&self, messages: &Value) -> Result<Vec<u32>> {
@@ -184,16 +185,25 @@ fn check_attention(cfg: &Value) -> Result<()> {
     }
     Ok(())
 }
+const ENGRAM_HISTORY: usize = 3;
+const ENGRAM_LAYERS: [usize; 2] = [1, 14];
+const ENGRAM_HEADS: usize = ENGRAM_HISTORY * 8;
+const ENGRAM_WIDTH: usize = ENGRAM_HEADS * 256;
+
 struct Engram {
-    shard: Shard,
+    table: Arc<EngramTable>,
     proj: Matrix,
     qk: Row,
+}
+// Workers share immutable CPU data. The CUDA owner keeps the projection.
+struct EngramTable {
+    shard: Shard,
     primes: Vec<usize>,
-    mult: [u64; 4],
+    mult: [u64; ENGRAM_HISTORY + 1],
 }
 impl Engram {
     fn load(root: &Path, i: usize) -> Self {
-        let which = usize::from(i == 14);
+        let which = ENGRAM_LAYERS.iter().position(|&l| l == i).unwrap();
         let shard = Shard::open(
             root,
             47 + which,
@@ -204,11 +214,11 @@ impl Engram {
         for (x, k) in qk.iter_mut().zip(shard.plain("k_weight")) {
             *x *= k;
         }
-        let proj = shard.fp8("wkv", 25600, 6144);
+        let proj = shard.fp8("wkv", 25600, ENGRAM_WIDTH);
         let primes = (16000001usize..)
             .filter(|&n| (2..=n.isqrt()).all(|d| n % d != 0))
-            .skip(which * 24)
-            .take(24)
+            .skip(which * ENGRAM_HEADS)
+            .take(ENGRAM_HEADS)
             .collect();
         // Official Engram multipliers for these two layers, verified against inference/engram.py.
         let mult = [
@@ -226,31 +236,26 @@ impl Engram {
             ],
         ][which];
         Self {
-            shard,
+            table: Arc::new(EngramTable {
+                shard,
+                primes,
+                mult,
+            }),
             proj,
             qk,
-            primes,
-            mult,
         }
     }
-    fn apply(
-        &self,
-        gpu: &Gpu,
-        ids: &[u32],
-        lookup: &[u64],
-        hidden: &mut [f32],
-        mut work: Option<&mut Work>,
-    ) {
-        let start = work.as_ref().map(|_| Instant::now());
-        let n = hidden.len() / (4 * H);
-        let mut values = vec![0.; 6144 * n];
+}
+impl EngramTable {
+    fn gather(&self, ids: &[u32], lookup: &[u64], n: usize) -> Row {
+        let mut values = vec![0.; ENGRAM_WIDTH * n];
         let data = self.shard.data("embed.stc2_m");
         let sc = self.shard.data("embed.stc2_scale");
         let state = self.shard.data("embed.stc2_s0");
         for (row, pos) in (ids.len() - n..ids.len()).enumerate() {
             let mut hash = 0u64;
             let mut offset = 0;
-            for j in 0..4 {
+            for j in 0..=ENGRAM_HISTORY {
                 let id = pos.checked_sub(j).map_or(2, |t| ids[t]);
                 hash ^= lookup[id as usize] * self.mult[j];
                 if j == 0 {
@@ -271,12 +276,79 @@ impl Engram {
                             data[k * 64..k * 64 + 64].as_ptr(),
                             scales.as_ptr(),
                             state[k * 2..k * 2 + 2].as_ptr(),
-                            values[row * 6144 + head * 256..].as_mut_ptr(),
+                            values[row * ENGRAM_WIDTH + head * 256..].as_mut_ptr(),
                         ))
                     }
                 }
             }
         }
+        values
+    }
+}
+
+// Each worker owns one tile, at most 24 MiB. Consume in token order
+// even when the OS services mapped-page faults out of order.
+const ENGRAM_AHEAD: usize = 4;
+type EngramQueues = [EngramAhead; ENGRAM_LAYERS.len()];
+#[derive(Default)]
+struct EngramAhead {
+    jobs: std::collections::VecDeque<std::thread::JoinHandle<(usize, Row, u64)>>,
+}
+impl EngramAhead {
+    fn fill(&mut self, eg: &Engram, ids: &[u32], lookup: &Arc<[u64]>, start: usize) {
+        for tile in self.jobs.len()..ENGRAM_AHEAD {
+            let pos = start + tile * CHUNK;
+            if pos >= ids.len() {
+                break;
+            }
+            let end = (pos + CHUNK).min(ids.len());
+            // The longest n-gram needs three prior IDs, including those
+            // before a cached prefix. Never copy the entire conversation.
+            let history = ids[pos.saturating_sub(ENGRAM_HISTORY)..end].to_vec();
+            let lookup = Arc::clone(lookup);
+            let table = Arc::clone(&eg.table);
+            let task = std::thread::Builder::new().spawn(move || {
+                let t = Instant::now();
+                let values = table.gather(&history, &lookup, end - pos);
+                (end, values, t.elapsed().as_micros() as u64)
+            });
+            // Fall back to synchronous lookup if workers are unavailable.
+            let Ok(job) = task else { break };
+            self.jobs.push_back(job);
+        }
+    }
+}
+impl Drop for EngramAhead {
+    fn drop(&mut self) {
+        // No mapped reads may outlive a failed or cancelled pass.
+        for job in self.jobs.drain(..) {
+            let _ = job.join();
+        }
+    }
+}
+
+impl Engram {
+    fn apply(
+        &self,
+        gpu: &Gpu,
+        ids: &[u32],
+        lookup: &[u64],
+        hidden: &mut [f32],
+        mut work: Option<&mut Work>,
+        pending: &mut EngramAhead,
+    ) {
+        let start = work.as_ref().map(|_| Instant::now());
+        let n = hidden.len() / HC;
+        let values = if let Some(job) = pending.jobs.pop_front() {
+            let (end, values, elapsed) = job.join().unwrap();
+            assert_eq!((end, values.len()), (ids.len(), ENGRAM_WIDTH * n));
+            if let Some(w) = work.as_deref_mut() {
+                w.engram_worker_us += elapsed;
+            }
+            values
+        } else {
+            self.table.gather(ids, lookup, n)
+        };
         let mix = work.as_deref_mut().zip(start).map(|(w, t)| {
             let now = Instant::now();
             w.engram_lookup_us += (now - t).as_micros() as u64;

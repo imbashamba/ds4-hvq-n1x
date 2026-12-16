@@ -283,6 +283,8 @@ struct Gpu {
 // Read diagnostic controls once, outside the measured layer loop.
 #[derive(Debug, Default, Clone, Copy)]
 struct Paths {
+    engram_ahead: bool,
+    engram_pipeline: bool,
     mix_overlap: bool,
     prune: bool,
     batch: bool,
@@ -317,6 +319,8 @@ impl Paths {
         let resident = enabled("DS4_STC_RESIDENT");
         Self {
             small,
+            engram_ahead: quant == Quant::Fixed && enabled("DS4_STC_ENGRAM_AHEAD"),
+            engram_pipeline: quant == Quant::Fixed && enabled("DS4_STC_ENGRAM_PIPELINE"),
             ffn_batch: quant == Quant::Fixed
                 && resident
                 && std::env::var("DS4_STC_FFN_BATCH").as_deref() == Ok("1"),

@@ -91,25 +91,30 @@ fn parse_calls(raw: &str, tools: &[Value], id: &str) -> Result<Vec<Value>> {
             .ok_or_else(|| anyhow::anyhow!("model requested an undeclared tool"))?;
         let schema = &tool["function"]["parameters"];
         body = rest.trim_start();
-        let mut args = serde_json::Map::new();
+        let mut keys = BTreeSet::new();
+        let mut args = Vec::new();
         while let Some(param) = body.strip_prefix(PARAM_OPEN) {
             let (key, param) = param.split_once("\" string=\"").ok_or_else(invalid)?;
             let (kind, param) = param.split_once("\">").ok_or_else(invalid)?;
             let (value, rest) = param.split_once(PARAM_CLOSE).ok_or_else(invalid)?;
             ensure!(
-                !key.is_empty() && !key.contains('"') && !args.contains_key(key),
+                !key.is_empty() && !key.contains('"') && keys.insert(key),
                 "invalid or duplicate tool parameter"
             );
             ensure!(
                 schema["additionalProperties"] != false || schema["properties"].get(key).is_some(),
                 "undeclared tool parameter"
             );
+            // encoding.py:156-176 preserves parameter order and nested JSON.
             let value = match kind {
-                "true" => Value::String(value.to_owned()),
-                "false" => serde_json::from_str(value).map_err(|_| invalid())?,
+                "true" => serde_json::to_string(value)?,
+                "false" => {
+                    serde_json::from_str::<Value>(value).map_err(|_| invalid())?;
+                    value.to_owned()
+                }
                 _ => return Err(invalid()),
             };
-            args.insert(key.to_owned(), value);
+            args.push(format!("{}: {value}", serde_json::to_string(key)?));
             body = rest.trim_start();
         }
         body = body
@@ -120,13 +125,13 @@ fn parse_calls(raw: &str, tools: &[Value], id: &str) -> Result<Vec<Value>> {
             ensure!(
                 required
                     .iter()
-                    .all(|k| k.as_str().is_some_and(|k| args.contains_key(k))),
+                    .all(|k| k.as_str().is_some_and(|k| keys.contains(k))),
                 "missing required tool parameter"
             );
         }
         calls.push(
             json!({"id":format!("call_{id}_{}", calls.len()),"type":"function",
-            "function":{"name":name,"arguments":Value::Object(args).to_string()}}),
+            "function":{"name":name,"arguments":format!("{{{}}}", args.join(", "))}}),
         );
     }
     ensure!(!calls.is_empty(), "empty tool block");
@@ -136,6 +141,85 @@ fn parse_calls(raw: &str, tools: &[Value], id: &str) -> Result<Vec<Value>> {
 // The 1214 template (line 258) adds the separator back on replay.
 // Match tests/ds41_ref/oracle/encoding.py:956–967 even across SSE chunks.
 const CALL_SEPARATOR: &str = "\n\n";
+
+// Keep the model's DSML spelling for unchanged calls. JSON object order,
+// spaces and escaping can change when a client returns typed arguments.
+#[derive(Default)]
+struct CallHistory {
+    entries: std::collections::VecDeque<([u8; 32], String)>,
+    bytes: usize,
+}
+impl CallHistory {
+    const MAX_BYTES: usize = 1024 * 1024;
+
+    // Hash only the ordered identities and typed arguments. Ignore SSE indices.
+    fn key(calls: &[Value]) -> Option<[u8; 32]> {
+        let mut hash = Sha256::new();
+        for call in calls {
+            let f = &call["function"];
+            if !call["namespace"].is_null() || !f["namespace"].is_null() {
+                return None;
+            }
+            let mut args = &f["arguments"];
+            let parsed;
+            if let Some(raw) = args.as_str() {
+                parsed = serde_json::from_str::<Value>(raw).ok()?;
+                args = &parsed;
+            }
+            hash.update(serde_json::to_vec(&[&call["id"], &f["name"], args]).ok()?);
+        }
+        Some(hash.finalize().into())
+    }
+
+    fn remember(&mut self, calls: &[Value], raw: String) {
+        if raw.len() > Self::MAX_BYTES {
+            return;
+        }
+        let Some(key) = Self::key(calls) else { return };
+        while self.bytes + raw.len() > Self::MAX_BYTES {
+            self.bytes -= self.entries.pop_front().unwrap().1.len();
+        }
+        self.bytes += raw.len();
+        self.entries.push_back((key, raw));
+    }
+
+    // prepare_turns already verified one adjacent result per call. Mirror
+    // chat_template.jinja:130-164 before replacing just the call block.
+    fn restore(&self, turns: &mut [Value]) {
+        if self.entries.is_empty() {
+            return;
+        }
+        let mut used = BTreeSet::new();
+        for i in 0..turns.len() {
+            let Some(calls) = turns[i]["tool_calls"].as_array() else {
+                continue;
+            };
+            let Some(key) = Self::key(calls) else {
+                continue;
+            };
+            let Some((_, raw)) = self.entries.iter().rev().find(|(k, _)| k == &key) else {
+                continue;
+            };
+            // A repeated client ID must not multiply a saved block.
+            if !used.insert(key) {
+                continue;
+            }
+            let (left, right) = turns.split_at_mut(i + 1);
+            let msg = &mut left[i];
+            let calls = msg["tool_calls"].take();
+            let order: HashMap<_, _> = calls
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .map(|(n, c)| (c["id"].as_str().unwrap(), n))
+                .collect();
+            right[..order.len()].sort_by_key(|m| order[m["tool_call_id"].as_str().unwrap()]);
+            let prose = msg["content"].as_str().unwrap_or_default();
+            msg["content"] = Value::String(format!("{prose}{CALL_SEPARATOR}{raw}"));
+        }
+    }
+}
 
 #[derive(Default)]
 struct CallBuffer {
@@ -176,6 +260,7 @@ impl CallBuffer {
         tools: &[Value],
         id: &str,
         out: &Answer,
+        history: &mut CallHistory,
     ) -> Result<(String, Vec<Value>, &'static str)> {
         if !self.pending.starts_with(CALLS_OPEN) {
             return Ok((
@@ -187,11 +272,9 @@ impl CallBuffer {
         if !out.finished {
             return Ok((String::new(), vec![], "length"));
         }
-        Ok((
-            String::new(),
-            parse_calls(&self.pending, tools, id)?,
-            "tool_calls",
-        ))
+        let calls = parse_calls(&self.pending, tools, id)?;
+        history.remember(&calls, self.pending);
+        Ok((String::new(), calls, "tool_calls"))
     }
 }
 
@@ -223,7 +306,7 @@ mod tool_checks {
             assert_eq!(calls[0]["function"]["name"], "search");
             assert_eq!(
                 calls[0]["function"]["arguments"],
-                r#"{"query":"shell command terminal"}"#
+                r#"{"query": "shell command terminal"}"#
             );
         }
         let mut buf = CallBuffer::default();
@@ -286,6 +369,101 @@ mod tool_checks {
         assert_eq!(turns[1]["tool_calls"][1]["function"]["arguments"], args);
         turns[3]["tool_call_id"] = calls[1]["id"].clone();
         assert!(prepare_turns(&mut turns).is_err());
+        Ok(())
+    }
+
+    // tests/ds41_ref/oracle/encoding.py:156-176 keeps this JSON spelling.
+    const PARALLEL: &str = r#"<｜DSML｜ calls>
+<｜DSML｜ invoke name="search">
+<｜DSML｜ parameter name="query" string="true">first & "quoted"</｜DSML｜ parameter>
+<｜DSML｜ parameter name="filters" string="false">[ false, {"z":2, "a":1} ]</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+<｜DSML｜ invoke name="search">
+<｜DSML｜ parameter name="query" string="true">second</｜DSML｜ parameter>
+</｜DSML｜ invoke>
+</｜DSML｜ calls>"#;
+
+    #[test]
+    fn ordered_arguments() -> Result<()> {
+        let calls = parse_calls(PARALLEL, &[search()], "ab")?;
+        assert_eq!(
+            calls[0]["function"]["arguments"],
+            r#"{"query": "first & \"quoted\"", "filters": [ false, {"z":2, "a":1} ]}"#
+        );
+        assert_eq!(calls[1]["function"]["arguments"], r#"{"query": "second"}"#);
+        let mut history = CallHistory::default();
+        history.remember(&calls, PARALLEL.to_owned());
+        history.remember(&calls, "x".repeat(CallHistory::MAX_BYTES));
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.bytes, CallHistory::MAX_BYTES);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs the 1214 tokenizer and template under STC_ROOT"]
+    fn parallel_replay() -> Result<()> {
+        let inputs = Inputs::load(Path::new(&std::env::var("STC_ROOT")?))?;
+        let tools = [search()];
+        let user = json!({"role":"user","content":"check"});
+        let out = Answer {
+            finished: true,
+            tokens: vec![],
+            accepted: 0,
+            proposed: 0,
+            cached: 0,
+            reasoning_tokens: 0,
+        };
+        let raw = format!("Checking.\n\n{PARALLEL}");
+        for chunk in [1, raw.chars().count()] {
+            let mut history = CallHistory::default();
+            let mut buffer = CallBuffer::default();
+            let mut prose = String::new();
+            for part in raw.chars().collect::<Vec<_>>().chunks(chunk) {
+                prose.push_str(&buffer.push(&part.iter().collect::<String>()));
+            }
+            let (tail, calls, reason) = buffer.finish(&tools, "ab", &out, &mut history)?;
+            assert_eq!(
+                (tail.as_str(), prose.as_str(), reason),
+                ("", "Checking.", "tool_calls")
+            );
+            let mut turns = json!([user,
+                {"role":"assistant","content":prose,"reasoning_content":"note","tool_calls":calls},
+                {"role":"tool","tool_call_id":calls[1]["id"],"content":"two"},
+                {"role":"tool","tool_call_id":calls[0]["id"],"content":"one"}]);
+            // A client may reserialize the JSON, reorder the keys and include SSE indices.
+            turns[1]["tool_calls"][0]["function"]["arguments"] =
+                json!(r#"{"filters":[false,{"a":1,"z":2}],"query":"first & \"quoted\""}"#);
+            turns[1]["tool_calls"][0]["index"] = json!(0);
+            prepare_turns(&mut turns)?;
+            let mut restored = turns.clone();
+            history.restore(restored.as_array_mut().unwrap());
+            for effort in [Effort::Off, Effort::Budget(90)] {
+                let prompt = inputs.render_turns(&json!([user]), effort, &tools)?;
+                let prefix = if effort == Effort::Off {
+                    ""
+                } else {
+                    "note</think>"
+                };
+                let generated = inputs.tok.encode(format!("{prefix}{raw}"), false).unwrap();
+                let ids = [prompt.as_slice(), generated.get_ids()].concat();
+                let original = inputs.render_turns(&turns, effort, &tools)?;
+                let first = ids.iter().zip(&original).position(|(x, y)| x != y).unwrap();
+                eprintln!(
+                    "template first mismatch {first}/{} at {effort:?}",
+                    ids.len()
+                );
+                assert!(first > prompt.len());
+                let replay = inputs.render_turns(&restored, effort, &tools)?;
+                assert!(replay.starts_with(&ids));
+                let text = inputs.tok.decode(&replay, false).unwrap();
+                assert!(text
+                    .contains("<tool_result>one</tool_result>\n\n<tool_result>two</tool_result>"));
+            }
+            turns[1]["tool_calls"][0]["function"]["arguments"]["filters"][1]["a"] = json!(3);
+            let edited = turns.clone();
+            history.restore(turns.as_array_mut().unwrap());
+            assert_eq!(turns, edited);
+        }
         Ok(())
     }
 

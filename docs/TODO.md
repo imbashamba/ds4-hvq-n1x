@@ -21,17 +21,24 @@ Qualify 1.5 separately. External speedups are workload-specific.
      Opt-in mode 3 cut 44,952 expert loads to 13,368. Prefill saved
      37.54 and 29.62 s in two pairs and lost 6.02 s on the first.
      All 128 forced guide positions matched the reference top token.
-   - [ ] Measure first-touch Engram lookups on previously unseen tool
-     results. Correlate page reads and GPU idle time with layers 1 and
-     14. Test more prompts and low-memory conditions before widening
-     the default.
+   - [x] [Overlap Engram lookups at layers 1 and 14](evidence/experiments/n1x-1214-engram.md).
+     Mean prefill fell 17.9% across four fresh 8K manifests. Both
+     repeated prompts matched all logged logits and replies.
+   - [x] [Queue across single-tile passes](evidence/experiments/n1x-1214-engram.md#across-single-tile-passes).
+     Two tiles per layer cut prefill 10.4% at 8,520 and 13.0% at
+     16,384 tokens. Low GPU samples fell from 50 to five. Enabled on
+     STC2 within the original four-tile budget.
+   - [ ] Qualify wider sweeps under low host headroom. The 54 GiB
+     expert run still had over 15 GiB available. Keep mode 3 opt-in.
    - [x] [Batch expert work across three tiles](evidence/experiments/n1x-1214-ffn.md).
      Warm 9,177-token prefill fell 21.8% for 232 MiB extra GPU scratch.
      All six HTTP runs matched. Keep `DS4_STC_FFN_BATCH=1` opt-in.
-   - [ ] Compare longer sampled code and tool answers before enabling
-     batching by default. Both forced prompts had more mean KL drift
-     than the width control. The 16K guide changed wording.
-2. [ ] **Round-trip tool calls.** Compare streamed and complete messages
+   - [x] [Compare sampled code and tools](evidence/experiments/n1x-1214-tool-replay.md).
+     Grouping matched both 9,231-token code answers but missed both
+     mixed-context code questions. Keep grouping opt-in.
+   - [ ] Isolate the 16K question failures by varying tool availability
+     and unrelated records independently at matched prompt lengths.
+2. [x] **Round-trip tool calls.** Compare streamed and complete messages
    against [the 1214 encoder](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
    and [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe).
    Check the first differing token on replay. Three follow-ups lost 52
@@ -39,7 +46,9 @@ Qualify 1.5 separately. External speedups are workload-specific.
    reasoning and edited arguments. Preserve genuine prose and client edits.
    The separator fix passes the pinned tokenizer round trip at effort 90.
    The live 2.19 time check reused all 323 prior tokens on tool return.
-   Verify noncanonical JSON and parallel calls against the publisher.
+   [Replay unchanged parallel calls](evidence/experiments/n1x-1214-tool-replay.md)
+   with up to 1 MiB of sampled DSML. All six result turns reused
+   every prior token. Typed edits fall back to the pinned template.
 3. [x] **Select attention keys on CUDA.** Profile score readback and CPU
    selection at 8K, 64K and 262K. Adapt [DeepSelect](https://github.com/deepseek-ai/DeepSelect)
    for FP32 top-512, newest-block retention and stable ties. Compare ordered

@@ -9,6 +9,8 @@ and [model contracts](../models/README.md) for the artifact and serving defaults
 
 ### 2026-12
 
+- 2026-12-16 · [N1X 1214 tool replay and sampled code](experiments/n1x-1214-tool-replay.md)
+- 2026-12-16 · [N1X 1214 Engram lookup during prefill](experiments/n1x-1214-engram.md)
 - 2026-12-16 · [N1X 1214 expert computation across tiles](experiments/n1x-1214-ffn.md)
 - 2026-12-15 · [N1X 1214 expert reuse across the prefill boundary](experiments/n1x-1214-prefix.md)
 - 2026-12-15 · [N1X 1017 and 1214 with one and three clients](experiments/n1x-1017-vs-1214.md)

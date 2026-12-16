@@ -65,6 +65,12 @@ JSON argument strings and a `tool_calls` finish reason. Partial calls
 are never dispatched. A malformed block or unknown function returns
 an error.
 
+The server keeps up to 1 MiB of recent sampled call text in memory.
+Replay matches the ordered IDs, names and typed arguments, even if the
+client reorders JSON keys. Results follow call order. Edited calls,
+unrecognized IDs and evictions use the pinned template. Restarting
+clears the history. See the [parallel replay checks](../../../docs/evidence/experiments/n1x-1214-tool-replay.md).
+
 The client validates arguments, handles permissions and runs the tool.
 Send the assistant message back with one `role: tool` text result per
 call, matching its `tool_call_id`. Preserve `reasoning_content` when
@@ -173,9 +179,18 @@ avoid a host copy. A fixed slot occupies 9,676,816 bytes including those
 16 bytes. An rANS slot occupies 8,156,160 bytes. Cache pressure and
 admission use the active format. Set `DS4_STC_PROFILE=1` to log payload
 bytes and direct-read time per phase. Payload excludes page alignment.
-In the same profile, `engram_lookup_us` measures CPU lookup and unpacking
-of mapped rows, including any page faults. `engram_mix_us` measures the
-projection and residual update. Neither counter measures SSD time alone.
+STC2 passes of at least 1,024 tokens [prepare Engram rows ahead](../../../docs/evidence/experiments/n1x-1214-engram.md)
+at layers 0 and 13 for use at layers 1 and 14. Up to four CPU workers
+hold at most 96 MiB of row data. For single-tile compression passes,
+the same workers [prepare both layers for two tiles](../../../docs/evidence/experiments/n1x-1214-engram.md#across-single-tile-passes).
+Set `DS4_STC_ENGRAM_PIPELINE=0` before launch for the one-layer
+lead only or `DS4_STC_ENGRAM_AHEAD=0` for synchronous lookup.
+Short appends, decode and STC 1.5 stay synchronous.
+
+With profiling, `engram_lookup_us` measures the wait on the model thread,
+including inline gathers. `engram_worker_us` sums overlapping worker
+times, including page faults. Do not add these counters to estimate wall
+time. `engram_mix_us` measures the projection and residual update.
 
 * [Official inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/main/inference).
   Check the base files and normalized Engram lookup by SHA-256. Dense

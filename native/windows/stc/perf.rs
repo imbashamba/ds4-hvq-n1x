@@ -339,7 +339,6 @@ fn code_fixture() -> Result<(Model, Vec<u32>)> {
 // Put the tracking number before the code and the question after it. The
 // final 3,507 rows cross the three-tile tail boundary in the old schedule.
 fn tool_fixture(inputs: &Inputs) -> Result<(Vec<u32>, Vec<u32>)> {
-    const PROMPT: usize = 16819;
     let code = concat!(
         include_str!("layer.rs"),
         include_str!("route.rs"),
@@ -347,6 +346,10 @@ fn tool_fixture(inputs: &Inputs) -> Result<(Vec<u32>, Vec<u32>)> {
         include_str!("inputs.rs"),
         include_str!("server.rs")
     );
+    tool_turns(inputs, code, 16819)
+}
+
+fn tool_turns(inputs: &Inputs, code: &str, prompt: usize) -> Result<(Vec<u32>, Vec<u32>)> {
     let mut turns = json!([
         {"role":"user","content":"Read the attached review bundle."},
         {"role":"assistant","content":"","tool_calls":[{"id":"bundle","type":"function",
@@ -360,8 +363,8 @@ fn tool_fixture(inputs: &Inputs) -> Result<(Vec<u32>, Vec<u32>)> {
     let tools = [json!({"type":"function","function":{"name":"read_bundle",
         "description":"Read the review bundle.","parameters":{"type":"object","properties":{}}}})];
     let mut ids = inputs.render_turns(&turns, Effort::Off, &tools)?;
-    ensure!(ids.len() > PROMPT);
-    let cut = PROMPT / 2..ids.len() - PROMPT.div_ceil(2);
+    ensure!(ids.len() > prompt);
+    let cut = prompt / 2..ids.len() - prompt.div_ceil(2);
     turns.as_array_mut().unwrap().extend([
         json!({"role":"assistant","content":"72519"}),
         json!({"role":"user","content":"Write a detailed guide to handling expert cache misses in the supplied code."})
@@ -380,6 +383,31 @@ fn wide_session() -> Result<()> {
     let root = Path::new(&root);
     let inputs = Inputs::load(root)?;
     let (ids, follow) = tool_fixture(&inputs)?;
+    tool_session(root, inputs, ids, follow)
+}
+
+#[test]
+#[ignore = "requires STC_ROOT and exclusive N1X GPU"]
+fn engram_session() -> Result<()> {
+    // Vary the manifest to touch new n-grams without flushing the OS cache.
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    let seed = std::env::var("STC_MANIFEST_SEED")?;
+    let mut code = String::new();
+    let rows = std::env::var("STC_MANIFEST_ROWS").map_or(Ok(8192), |s| s.parse::<usize>())?;
+    ensure!((8192..=32768).contains(&rows));
+    for i in 0..160 * rows.div_ceil(8192) {
+        let hash = Sha256::digest(format!("{seed}/{i}"));
+        code.push_str(&format!("{hash:x}  part-{i}.bin\n"));
+    }
+    code.push_str(include_str!("route.rs"));
+    code.push_str(include_str!("weights.rs"));
+    let (ids, follow) = tool_turns(&inputs, &code, rows)?;
+    tool_session(root, inputs, ids, follow)
+}
+
+fn tool_session(root: &Path, inputs: Inputs, ids: Vec<u32>, follow: Vec<u32>) -> Result<()> {
     let mut m = Model::load(root, inputs, 48, 3, Quant::Fixed, LIMIT);
     let prompt = ids.len();
     let mut ask = |ids: &[u32], max| {
@@ -399,6 +427,76 @@ fn wide_session() -> Result<()> {
     ensure!(repeat.cached == prompt - 1 && repeat.finished && repeat.tokens == answer.tokens);
     let (more, _) = ask(&follow, 128);
     ensure!(more.cached == prompt + answer.tokens.len() && more.tokens.len() == 128);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires STC_ROOT and exclusive N1X GPU"]
+fn engram_pipeline() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    let _gpu = Gpu::new(Quant::Fixed);
+    let tables = ENGRAM_LAYERS.map(|layer| Engram::load(root, layer));
+    let start = 4097;
+    let ids: Vec<_> = (0..start + 18074)
+        .map(|i| (i % 1723 + 5000) as u32)
+        .collect();
+    let mut queues = EngramQueues::default();
+    let mut pos = start;
+    loop {
+        let stop = Prefix::Joined.engram_end(pos, ids.len(), SWEEP_TILES);
+        if stop == pos {
+            break;
+        }
+        for (queue, eg) in queues.iter_mut().zip(&tables) {
+            queue.fill(eg, &ids[..stop], &inputs.lookup, pos);
+        }
+        assert!(queues.iter().map(|q| q.jobs.len()).sum::<usize>() <= ENGRAM_AHEAD);
+        pos += CHUNK;
+        for (queue, eg) in queues.iter_mut().zip(&tables) {
+            let (end, values, _) = queue.jobs.pop_front().unwrap().join().unwrap();
+            assert_eq!(end, pos);
+            let expected = eg.table.gather(&ids[..pos], &inputs.lookup, CHUNK);
+            assert_eq!(values.len(), expected.len());
+            assert!(values
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+    assert_eq!(pos, start + 9 * CHUNK);
+    assert!(queues.iter().all(|q| q.jobs.is_empty()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires STC_ROOT and exclusive N1X GPU"]
+fn engram_tiles() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    // Loading the projection needs initialized CUDA tables.
+    let _gpu = Gpu::new(Quant::Fixed);
+    for (layer, start) in [(1, 0), (14, 4097)] {
+        let eg = Engram::load(root, layer);
+        let ids: Vec<_> = (0..start + ENGRAM_AHEAD * CHUNK + 71)
+            .map(|i| (i % 191 + 5000) as u32)
+            .collect();
+        let mut ahead = EngramAhead::default();
+        for pos in (start..ids.len()).step_by(CHUNK) {
+            ahead.fill(&eg, &ids, &inputs.lookup, pos);
+            let end = (pos + CHUNK).min(ids.len());
+            let (at, got, _) = ahead.jobs.pop_front().unwrap().join().unwrap();
+            let want = eg.table.gather(&ids[..end], &inputs.lookup, end - pos);
+            assert_eq!((at, got.len()), (end, want.len()));
+            assert!(got
+                .iter()
+                .zip(want)
+                .all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+        assert!(ahead.jobs.is_empty());
+    }
     Ok(())
 }
 

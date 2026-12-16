@@ -395,7 +395,7 @@ impl Layer {
         }
         assert_eq!(w.contains_key("attn.compressor.wkv"), SOURCES.contains(&id));
         let src = Source::open(root, i, &s, if draft { 128 } else { 384 }, quant);
-        let eg = matches!(id, 1 | 14).then(|| Engram::load(root, id));
+        let eg = ENGRAM_LAYERS.contains(&id).then(|| Engram::load(root, id));
         Self {
             id,
             ratio,
