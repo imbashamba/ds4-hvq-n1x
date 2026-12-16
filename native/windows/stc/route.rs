@@ -143,7 +143,17 @@ impl Layer {
     }
     fn ffn(&self, g: &Gpu, x: &[f32], pool: &mut Pool) -> Row {
         pool.pressure();
-        let k = if self.id < 40 { 6 } else { 3 };
+        // The cache trace records one header per fetch sequence, even
+        // when multiple attention tiles feed a single routed batch.
+        #[cfg(test)]
+        if let Some(log) = &mut pool.audit {
+            log.extend([0, self.id as u16, (x.len() / H) as u16]);
+        }
+        let k = if self.id < TARGET_LAYERS {
+            PREFILL_TOP
+        } else {
+            3
+        };
         #[cfg(test)]
         let guesses = if let Some(forecast) = &mut pool.forecast {
             forecast.predict(self, g, x)
@@ -304,6 +314,16 @@ impl Layer {
             for &j in &used {
                 let bin = work[j].len().next_power_of_two().ilog2() as usize;
                 profile.groups[bin.min(profile.groups.len() - 1)] += 1;
+                profile.tile_groups += 1 + work[j]
+                    .windows(2)
+                    .filter(|pair| pair[0].0 / CHUNK != pair[1].0 / CHUNK)
+                    .count();
+                if pool.quant == Quant::Fixed {
+                    profile.expansions += work[j]
+                        .chunks(CHUNK)
+                        .filter(|rows| rows.len() > g.paths.small as usize)
+                        .count();
+                }
             }
         }
         used.sort_by_key(|&j| !pool.slots.contains_key(&(self.id * 384 + j)));
@@ -322,32 +342,37 @@ impl Layer {
         for group in used.chunks(6) {
             let ptrs = pool.fetch(&self.src, self.id, group);
             for (&j, p) in group.iter().zip(ptrs) {
-                let dst = unsafe { g.y.0.add(cursor * 4) };
                 if !g.paths.resident {
+                    assert!(work[j].len() <= CHUNK);
                     let mut input = Vec::with_capacity(work[j].len() * H);
                     for &(i, _) in &work[j] {
                         input.extend_from_slice(&x[i * H..(i + 1) * H]);
                     }
                     g.x.put(&input);
                 }
-                unsafe {
-                    let launch = match pool.quant {
-                        Quant::Fixed => fixed_group,
-                        Quant::Rans => expert_group,
-                    };
-                    ck(launch(
-                        g.h,
-                        p,
-                        if g.paths.resident { dst } else { g.x.0 },
-                        dst,
-                        g.tmp.0,
-                        work[j].len() as i32,
-                        g.bad.0,
-                        g.paths.small,
-                        g.paths.forward as i32,
-                    ))
+                let launch = match pool.quant {
+                    Quant::Fixed => fixed_group,
+                    Quant::Rans => expert_group,
+                };
+                // A popular expert can receive a row from every token.
+                // Keep the native expansion scratch bounded to one tile.
+                for part in work[j].chunks(CHUNK) {
+                    unsafe {
+                        let dst = g.y.0.add(cursor * 4);
+                        ck(launch(
+                            g.h,
+                            p,
+                            if g.paths.resident { dst } else { g.x.0 },
+                            dst,
+                            g.tmp.0,
+                            part.len() as i32,
+                            g.bad.0,
+                            g.paths.small,
+                            g.paths.forward as i32,
+                        ))
+                    }
+                    cursor += part.len() * H;
                 }
-                cursor += work[j].len() * H;
             }
         }
         if g.paths.resident {
@@ -371,6 +396,25 @@ impl Layer {
         out
     }
 
+    fn prepare_ffn(
+        &mut self,
+        g: &Gpu,
+        pool: &mut Pool,
+        h: &mut [f32],
+        pre: &mut [f32],
+        sh: &mut Shared,
+        pos: usize,
+    ) -> (Row, Row) {
+        let start = pool.work.as_ref().map(|_| Instant::now());
+        let (x, m) = self.att.before(g, h, pre, pool.work.as_mut());
+        let y = self.attention(g, &x, pos, sh, pool.work.as_mut());
+        Mix::after(h, &m, &y);
+        if let (Some(t), Some(profile)) = (start, &mut pool.work) {
+            profile.attention_us += t.elapsed().as_micros() as u64;
+        }
+        self.ff.before(g, h, pre, pool.work.as_mut())
+    }
+
     fn step(
         &mut self,
         g: &Gpu,
@@ -381,17 +425,7 @@ impl Layer {
         pos: usize,
     ) {
         let start = pool.work.as_ref().map(|_| Instant::now());
-        #[cfg(test)]
-        if let Some(log) = &mut pool.audit {
-            log.extend([0, self.id as u16, (h.len() / HC) as u16]);
-        }
-        let (x, m) = self.att.before(g, h, pre, pool.work.as_mut());
-        let y = self.attention(g, &x, pos, sh, pool.work.as_mut());
-        Mix::after(h, &m, &y);
-        if let (Some(t), Some(profile)) = (start, &mut pool.work) {
-            profile.attention_us += t.elapsed().as_micros() as u64;
-        }
-        let (x, m) = self.ff.before(g, h, pre, pool.work.as_mut());
+        let (x, m) = self.prepare_ffn(g, pool, h, pre, sh, pos);
         let y = self.ffn(g, &x, pool);
         Mix::after(h, &m, &y);
         if (LAST_SOURCE..TARGET_LAYERS).contains(&self.id) {

@@ -440,6 +440,40 @@ fn prefix_scores() -> Result<()> {
 }
 
 #[test]
+#[ignore = "requires STC_ROOT, DS4_STC_FFN_BATCH=1 and exclusive N1X GPU"]
+fn ffn_scores() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let inputs = Inputs::load(root)?;
+    let code = [
+        include_str!("inputs.rs"),
+        include_str!("tools.rs"),
+        include_str!("server.rs"),
+    ]
+    .join("\n")
+    .replace("\r\n", "\n");
+    let text = format!("Review this Rust source.\n{code}\nWrite a detailed technical guide for maintainers with examples and tests. Focus on how requests turn into chat responses.");
+    let ids = inputs.render(&json!([{"role":"user","content":text}]))?;
+    // Use the 128-token reply from the HTTP baseline in both arms.
+    let answer = concat!(
+        "# Maintainer's Guide: Request-to-Response Pipeline in the 1214 Chat Server\n",
+        "\n",
+        "This document walks through how an HTTP request becomes a chat completion response in this codebase. It is organized around the actual data flow: **request parsing → prompt rendering → generation → buffering/parsing → delivery**. Each stage is explained with the invariants it enforces, the failure modes it guards against, and concrete examples/tests you can run.\n",
+        "\n",
+        "---\n",
+        "\n",
+        "## 1. High-Level Architecture\n",
+        "\n",
+        "The server is a single-threaded HTTP loop (`serve`) backed by a `Model` (`m`) that owns:\n",
+        "\n",
+        "- `m",
+    );
+    let m = Model::load(root, inputs, 48, 0, Quant::Fixed, LIMIT);
+    ensure!(m.g.paths.ffn_batch);
+    check_prefix(m, ids, answer)
+}
+
+#[test]
 #[ignore = "requires STC_ROOT and exclusive N1X GPU"]
 fn wide_scores() -> Result<()> {
     let root = std::env::var("STC_ROOT")?;
@@ -473,8 +507,14 @@ fn check_prefix(mut m: Model, mut ids: Vec<u32>, answer: &str) -> Result<()> {
         .map_err(anyhow::Error::from_boxed)?;
     ids.extend_from_slice(reply.get_ids());
 
-    let candidate = m.g.paths.prefix_sweep;
-    let mut run = |chunk: usize, schedule: Prefix| {
+    let paths = m.g.paths;
+    let candidate = paths.prefix_sweep;
+    let single = Paths {
+        ffn_batch: false,
+        ..paths
+    };
+    let mut run = |chunk: usize, schedule: Prefix, config: Paths| {
+        m.g.paths = config;
         // Start cold so the previous arm's LRU cannot change sum order.
         unsafe { ck(cudaDeviceSynchronize()) };
         m.pool.slots.clear();
@@ -512,21 +552,34 @@ fn check_prefix(mut m: Model, mut ids: Vec<u32>, answer: &str) -> Result<()> {
             pos = end;
         }
         println!(
-            "prefix {schedule:?} chunk={chunk} prefill={:.2}s misses={} read={:.2}s",
+            "prefix {schedule:?} chunk={chunk} batch={} prefill={:.2}s misses={} read={:.2}s",
+            config.ffn_batch,
             started.elapsed().as_secs_f64(),
             m.pool.miss - misses,
             m.pool.read - read
         );
         score_suffix(&mut m, &ids, prompt, 4)
     };
-    let base = run(CHUNK, Prefix::Off);
-    let swept = if matches!(candidate, Prefix::Joined | Prefix::Wide) {
-        run(prompt, candidate)
+    // Compare FFN grouping at the same prefix boundary. Keep the
+    // 512-row reference free of both cross-tile scheduling changes.
+    let base = if paths.ffn_batch {
+        ensure!(matches!(candidate, Prefix::Joined | Prefix::Wide));
+        run(prompt, candidate, single)
     } else {
-        run(PREFIX_TILES * CHUNK, Prefix::Separate)
+        run(CHUNK, Prefix::Off, single)
     };
-    report("prefix", &base, &swept, &ids[prompt..]);
-    let floor = run(CHUNK / 2, Prefix::Off);
+    let swept = if matches!(candidate, Prefix::Joined | Prefix::Wide) {
+        run(prompt, candidate, paths)
+    } else {
+        run(PREFIX_TILES * CHUNK, Prefix::Separate, paths)
+    };
+    report(
+        if paths.ffn_batch { "ffn" } else { "prefix" },
+        &base,
+        &swept,
+        &ids[prompt..],
+    );
+    let floor = run(CHUNK / 2, Prefix::Off, single);
     report("width", &base, &floor, &ids[prompt..]);
     Ok(())
 }
@@ -550,6 +603,53 @@ fn forced_scores() -> Result<()> {
     m.g.paths = candidate;
     let test = teacher(&mut m, &ids, prompt, CHUNK, 4);
     report("candidate", &base, &test, &ids[prompt..]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires STC_ROOT, DS4_STC_FFN_BATCH=1 and exclusive N1X GPU"]
+fn ffn_tiles() -> Result<()> {
+    let root = std::env::var("STC_ROOT")?;
+    let g = Gpu::new(Quant::Fixed);
+    ensure!(g.paths.ffn_batch);
+    let layer = Layer::load(Path::new(&root), &g, 0, Quant::Fixed);
+    let mut pool = Pool::new(4, Quant::Fixed);
+    let input = rows(FFN_TILES * CHUNK * H);
+    let mut run = |width: usize| {
+        let misses = pool.miss;
+        pool.work = Some(Work::default());
+        let start = Instant::now();
+        let mut output = Vec::with_capacity(input.len());
+        for tile in input.chunks(width * H) {
+            output.extend(layer.ffn(&g, tile, &mut pool));
+        }
+        let work = pool.work.take().unwrap();
+        println!(
+            "width={width} elapsed={:.3}s misses={} groups={} expansions={}",
+            start.elapsed().as_secs_f64(),
+            pool.miss - misses,
+            work.groups.iter().sum::<usize>(),
+            work.expansions
+        );
+        output
+    };
+    run(CHUNK);
+    let reference = run(CHUNK);
+    for width in [FFN_TILES * CHUNK, 2 * CHUNK, CHUNK] {
+        let actual = run(width);
+        println!("relative L2 {:.3e}", compare(&reference, &actual));
+    }
+    // A collapsed route must split at 1,024 rows even with a partial tail.
+    let row = &input[..H];
+    let repeated = row.repeat(CHUNK + 1);
+    let reference = layer.ffn(&g, &repeated[..CHUNK * H], &mut pool);
+    pool.audit = Some(Vec::new());
+    let actual = layer.ffn(&g, &repeated, &mut pool);
+    let trace = pool.audit.as_ref().unwrap();
+    assert_eq!(&trace[..3], &[0, 0, (CHUNK + 1) as u16]);
+    assert_eq!(trace[3], PREFILL_TOP as u16);
+    compare(&reference, &actual[..CHUNK * H]);
+    compare(&reference[..H], &actual[CHUNK * H..]);
     Ok(())
 }
 

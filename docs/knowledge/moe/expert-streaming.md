@@ -53,6 +53,16 @@ The first run stalled and finished slower. Use fresh processes in
 both orders and track mapped lookups separately from expert reads.
 Run `perf::wide_session` and `perf::wide_scores` on the same source.
 
+Resident compressed weights can still be unpacked once per tile.
+For N1X STC2 with device gathering, [batch the routed FFN](../../evidence/experiments/n1x-1214-ffn.md)
+after attention advances each tile in order. Three tiles fit the
+existing input and shared-output buffer. Add 232 MiB of gathered
+rows and split individual experts above 1,024 rows. The 9,177-token
+request needed 13,525 full expansions instead of 22,005. Warm prefill
+fell 21.8%. Keep this opt-in because mean KL exceeded the width
+control and a 16K guide changed. Test `perf::ffn_tiles` for split
+groups and `perf::ffn_scores` for target scores.
+
 For the [1214 STC2 comparison](../../../native/windows/stc/README.md#stc2-versus-stc-15-on-n1x)
 on Windows ARM64 N1X (CUDA 13.5, base `f68286bc`), keep the two shape
 gaps in the first of three direct reads per expert. A 48 GiB cache

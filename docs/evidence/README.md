@@ -9,6 +9,7 @@ and [model contracts](../models/README.md) for the artifact and serving defaults
 
 ### 2026-12
 
+- 2026-12-16 · [N1X 1214 expert computation across tiles](experiments/n1x-1214-ffn.md)
 - 2026-12-15 · [N1X 1214 expert reuse across the prefill boundary](experiments/n1x-1214-prefix.md)
 - 2026-12-15 · [N1X 1017 and 1214 with one and three clients](experiments/n1x-1017-vs-1214.md)
 - 2026-12-15 · [N1X 1214 sampling at effort 90](experiments/n1x-1214-sampling.md)

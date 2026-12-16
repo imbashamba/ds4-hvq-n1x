@@ -6,6 +6,10 @@ const H: usize = 5120;
 const VOCAB: usize = 129280;
 const GIB: usize = 1 << 30;
 const CHUNK: usize = 1024;
+// Three tiles fit the input, shared result and route map in 128 MiB.
+const FFN_TILES: usize = 3;
+const PREFILL_TOP: usize = 6;
+const PROJECTION_BYTES: usize = CHUNK * 32768 * 4;
 const WINDOW: usize = 128;
 const RAW_ROWS: usize = WINDOW + CHUNK;
 // 1214 publishes one set of compressed rows per source. Consumers share
@@ -291,6 +295,7 @@ struct Paths {
     test_tf32: bool,
     sweep: bool,
     prefix_sweep: Prefix,
+    ffn_batch: bool,
     select: bool,
     heads: bool,
     small: i32,
@@ -309,8 +314,12 @@ impl Paths {
         };
         let small = std::env::var("DS4_STC_SMALL").map_or(cutoff, |s| s.parse().unwrap());
         assert!((0..=24).contains(&small));
+        let resident = enabled("DS4_STC_RESIDENT");
         Self {
             small,
+            ffn_batch: quant == Quant::Fixed
+                && resident
+                && std::env::var("DS4_STC_FFN_BATCH").as_deref() == Ok("1"),
             // Qualified on STC2 only. Keep the rANS schedules unchanged.
             mix_overlap: quant == Quant::Fixed && enabled("DS4_STC_MIX"),
             prune: quant == Quant::Fixed && enabled("DS4_STC_PRUNE"),
@@ -335,7 +344,7 @@ impl Paths {
             select: std::env::var("DS4_STC_SELECT")
                 .map_or(quant == Quant::Fixed, |value| value == "1"),
             defer_shared: enabled("DS4_STC_DEFER_SHARED"),
-            resident: enabled("DS4_STC_RESIDENT"),
+            resident,
             verify: enabled("DS4_STC_VERIFY"),
             // Faster in isolation, mixed across both 8K run orders.
             parallel: std::env::var("DS4_STC_PARALLEL").as_deref() == Ok("1"),
@@ -365,11 +374,17 @@ impl Gpu {
             ck(configure(t.as_ptr(), signs.as_ptr()));
             ck(cublasCreate_v2(&mut h));
         }
+        let paths = Paths::load(quant);
+        let gathered = if paths.ffn_batch {
+            FFN_TILES * CHUNK * PREFILL_TOP * H * 4
+        } else {
+            PROJECTION_BYTES
+        };
         Self {
-            paths: Paths::load(quant),
+            paths,
             h,
-            x: Dev::new(CHUNK * 32768 * 4),
-            y: Dev::new(CHUNK * 32768 * 4),
+            x: Dev::new(PROJECTION_BYTES),
+            y: Dev::new(gathered),
             tmp: Dev::new((BLOCK * 256 + 2 * CHUNK * 2304) * 4),
             bad: Dev::from(&[0i32]),
             banks: SOURCES.map(|id| Bank::new(id, ctx)),
@@ -386,7 +401,10 @@ impl Gpu {
         let n = x.len() / (g * w.c);
         assert!(
             n > 0
-                && n <= CHUNK
+                && (n <= CHUNK
+                    || (self.paths.ffn_batch
+                        && n <= FFN_TILES * CHUNK
+                        && (w.c, w.r, g) == (H, 384, 1)))
                 && n * g * w.c == x.len()
                 && w.r.is_multiple_of(g)
                 && n * w.r * 4 <= self.y.1

@@ -286,6 +286,15 @@ enables layer sweeps by default.
   Remove the override with `Remove-Item Env:DS4_STC_PREFIX_SWEEP`
   before the next start to restore the default. For the GPU checks,
   use `perf::wide_session` and `perf::wide_scores` on an idle device.
+* Set `$env:DS4_STC_FFN_BATCH = '1'` before launching 2.19 to
+  [share expert expansion across up to three tiles](../../../docs/evidence/experiments/n1x-1214-ffn.md).
+  This works with the default prefix schedule and requires device
+  gathering. It adds 232 MiB of GPU scratch. Warm prefill took 21.8%
+  less time on a 9,177-token request. A 16K guide changed wording.
+  Leave it unset or set it to `0` to use the original execution order.
+  In profiles, compare `tile_groups` with the sum of `groups` to see
+  how many expert groups merged. `expansions` counts full STC2 expert
+  expansions for SGEMM, excluding small packed groups.
 * `DS4_STC_SHORTLIST` uses one warp per row to select seven candidates
   from 384 experts at 32 or more rows. Rust recomputes the scores and
   six weights, fetching a full row when the cutoff is close. Layer 0

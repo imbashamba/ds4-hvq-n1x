@@ -266,20 +266,19 @@ impl Model {
             let l = &mut self.layers[index];
             // Keep this layer's experts hot across tiles. Each tile has its
             // own causal selection and sees only its own prefix of Engram IDs.
-            for (tile, (hidden, mix)) in h[first * HC..]
-                .chunks_mut(CHUNK * HC)
-                .zip(pre[first * 4..].chunks_mut(CHUNK * 4))
-                .enumerate()
-            {
-                let offset = tile * CHUNK;
-                // Keep the original GEMM shape for every live tile. Raw
-                // windows may start late only outside the dependency cone.
-                let at = pos + first + offset;
-                let end = at + hidden.len() / HC;
+            let mut inputs = Row::new();
+            let mut mixes = Row::new();
+            for row in (first..n).step_by(CHUNK) {
+                let offset = row - first;
+                let at = pos + row;
+                let until = (row + CHUNK).min(n);
+                let end = pos + until;
                 if self.g.paths.prune && end <= decoder_start(index, floor) {
                     l.state.skip_to(end);
                     continue;
                 }
+                let hidden = &mut h[row * HC..until * HC];
+                let mix = &mut pre[row * 4..until * 4];
                 if let Some(eg) = &l.eg {
                     eg.apply(
                         &self.g,
@@ -298,14 +297,32 @@ impl Model {
                         }
                     }
                 }
-                l.step(
-                    &self.g,
-                    &mut self.pool,
-                    hidden,
-                    mix,
-                    &mut shared[first / CHUNK + tile],
-                    at,
-                );
+                let sh = &mut shared[row / CHUNK];
+                if !self.g.paths.ffn_batch || (inputs.is_empty() && until == n) {
+                    l.step(&self.g, &mut self.pool, hidden, mix, sh, at);
+                    continue;
+                }
+                // Only attention advances this layer's KV. Defer the row-local
+                // FFN until adjacent tiles can share each expert expansion.
+                let start = self.pool.work.as_ref().map(|_| Instant::now());
+                let (x, m) = l.prepare_ffn(&self.g, &mut self.pool, hidden, mix, sh, at);
+                if inputs.is_empty() {
+                    inputs.reserve((n - row).min(FFN_TILES * CHUNK) * H);
+                }
+                inputs.extend_from_slice(&x);
+                mixes.extend_from_slice(&m);
+                if until == n || inputs.len() == FFN_TILES * CHUNK * H {
+                    let begin = until - inputs.len() / H;
+                    let y = l.ffn(&self.g, &inputs, &mut self.pool);
+                    Mix::after(&mut h[begin * HC..until * HC], &mixes, &y);
+                    inputs.clear();
+                    mixes.clear();
+                }
+                if let (Some(t), Some(work)) = (start, &mut self.pool.work) {
+                    if index >= LAST_SOURCE {
+                        work.decoder_us += t.elapsed().as_micros() as u64;
+                    }
+                }
             }
             if n >= 32 && (l.id + 1).is_multiple_of(10) {
                 eprintln!(

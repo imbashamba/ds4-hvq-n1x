@@ -24,7 +24,13 @@ Qualify 1.5 separately. External speedups are workload-specific.
    - [ ] Measure first-touch Engram lookups on previously unseen tool
      results. Correlate page reads and GPU idle time with layers 1 and
      14. Test more prompts and low-memory conditions before widening
-     the default. Profile repeated expert unpacking across adjacent tiles.
+     the default.
+   - [x] [Batch expert work across three tiles](evidence/experiments/n1x-1214-ffn.md).
+     Warm 9,177-token prefill fell 21.8% for 232 MiB extra GPU scratch.
+     All six HTTP runs matched. Keep `DS4_STC_FFN_BATCH=1` opt-in.
+   - [ ] Compare longer sampled code and tool answers before enabling
+     batching by default. Both forced prompts had more mean KL drift
+     than the width control. The 16K guide changed wording.
 2. [ ] **Round-trip tool calls.** Compare streamed and complete messages
    against [the 1214 encoder](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
    and [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe).

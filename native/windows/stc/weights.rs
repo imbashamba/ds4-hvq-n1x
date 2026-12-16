@@ -224,6 +224,9 @@ struct Work {
     select_us: u64,
     index_bytes: usize,
     groups: [usize; 7],
+    // Count repeated expert visits within a batch and full SGEMM expansions.
+    tile_groups: usize,
+    expansions: usize,
     routes: usize,
     duplicates: usize,
 }

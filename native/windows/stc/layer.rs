@@ -497,7 +497,7 @@ impl Layer {
         let w = g.run(&self.w["attn.indexer.weights_proj"], x, 1);
         // Bound scores to existing projection scratch even at 256K.
         let cols = if filtered { CANDIDATE_KEYS } else { c };
-        let tile = g.y.1 / (4 * cols);
+        let tile = PROJECTION_BYTES / (4 * cols);
         for begin in (0..n).step_by(tile) {
             let end = (begin + tile).min(n);
             let blocks = if filtered {
