@@ -128,6 +128,18 @@ extern "C" {
         k: i32,
         n: i32,
     ) -> i32;
+    fn fixed_split(
+        p: *const Ptr,
+        weights: *const f32,
+        x: Ptr,
+        tmp: Ptr,
+        out: Ptr,
+        bad: Ptr,
+        k: i32,
+        n: i32,
+        ready: u64,
+        finish: i32,
+    ) -> i32;
     fn fixed_group(
         h: Ptr,
         p: Ptr,
@@ -310,6 +322,7 @@ struct Paths {
     shortlist: bool,
     greedy: bool,
     defer_shared: bool,
+    ready: bool,
     #[cfg(test)]
     test_tf32: bool,
     sweep: bool,
@@ -364,6 +377,7 @@ impl Paths {
                 std::env::var("DS4_STC_PREFIX_SWEEP").ok().as_deref(),
             ),
             select: fixed_default("DS4_STC_SELECT"),
+            ready: fixed && enabled("DS4_STC_READY"),
             defer_shared: enabled("DS4_STC_DEFER_SHARED"),
             resident,
             verify: enabled("DS4_STC_VERIFY"),

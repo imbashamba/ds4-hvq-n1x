@@ -97,18 +97,24 @@ __global__ void expand(const uint8_t *p, int matrix, float *out, int *bad) {
 
 // A single expert may serve several rows during prefill. During verify,
 // each slot gets one row and the batch shares its rotated inputs.
-template <int Rows, bool Down>
-__global__ void dot(const Routes routes, const float *x, float *out, int *bad) {
-    int slot = blockIdx.y;
+struct Subset : Routes {
+    uint8_t slot[Verify * K];
+};
+__device__ inline int route_slot(const Routes &) { return blockIdx.y; }
+__device__ inline int route_slot(const Subset &r) { return r.slot[blockIdx.y]; }
+
+template <int Rows, bool Down, class Batch>
+__global__ void dot(const Batch routes, const float *x, float *out, int *bad) {
+    int slot = route_slot(routes);
     x += Down ? slot * M : slot / routes.top * H;
     out += Down ? slot * Blocks : (2 * slot + blockIdx.z) * Rows * Blocks;
     decode<Rows>(routes.ptr[slot], Down ? 1 : 2 * blockIdx.z, x, out,
                  (Down ? M : H) / Width, bad);
 }
 
-template <int Rows>
-__global__ void gate(const Routes routes, const float *tmp, float *hidden) {
-    int slot = blockIdx.y;
+template <int Rows, class Batch>
+__global__ void gate(const Batch routes, const float *tmp, float *hidden) {
+    int slot = route_slot(routes);
     apply_gate<Rows, Width>(tmp + slot * 2 * Rows * Blocks, routes.weight[slot],
                             hidden + slot * Rows * M);
 }
@@ -170,6 +176,36 @@ API fixed_routes(const uint8_t *const *experts, const float *weights, const floa
         routes.weight[i] = weights[i];
     }
     return stc2::fused<1>(routes, x, out, buf, rows, bad);
+}
+
+// The two passes share the rotated input and original route slots. Keep
+// completed down projections separate from the next pass's gate scratch.
+API fixed_split(const uint8_t *const *experts, const float *weights, const float *x, float *buf,
+                float *out, int *bad, int top, int rows, uint64_t ready, int finish) {
+    using namespace stc2;
+    if ((top != 3 && top != K) || rows < 1 || rows > Verify)
+        return cudaErrorInvalidValue;
+    const int items = rows * top;
+    Subset routes{};
+    routes.top = top;
+    int count = 0;
+    for (int i = 0; i < items; ++i) {
+        if (((ready >> i) & 1) == finish) continue;
+        if (!experts[i]) return cudaErrorInvalidValue;
+        routes.slot[count++] = i;
+        routes.ptr[i] = experts[i];
+        routes.weight[i] = weights[i];
+    }
+    if (!count || count == items) return cudaErrorInvalidValue;
+    float *hidden = buf + rows * H;
+    float *tmp = hidden + items * M;
+    float *down = tmp + 2 * items * Blocks;
+    if (!finish) rotate<false, Width><<<rows * H / Width, Width>>>(x, buf);
+    dot<1, false><<<dim3(Blocks / 128, count, 2), 128>>>(routes, buf, tmp, bad);
+    gate<1><<<dim3(M / Width, count), Width>>>(routes, tmp, hidden);
+    dot<1, true><<<dim3(Blocks / 128, count), 128>>>(routes, hidden, down, bad);
+    if (finish) combine<Width><<<dim3(H / D, rows), D>>>(down, out, top);
+    return cudaGetLastError();
 }
 
 API fixed_group(cublasHandle_t h, const uint8_t *p, float *x, float *y, float *tmp, int count,

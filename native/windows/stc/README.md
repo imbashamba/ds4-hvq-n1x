@@ -54,6 +54,12 @@ rejects requests that exceed the available context or 16 MiB body limit.
 
 ## Function calls
 
+Both formats follow the [1214 encoder](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/1589ebaad349c28fa53ee02584ff0b48c1728522/encoding/encoding.py#L143-L187)
+for literal text. Quoting a reasoning or DSML marker in a user message,
+tool result or schema leaves it as text. The template and validated replay
+supply control tokens. Assistant text also permits eight grounding markers.
+The template still rejects image placeholders in text.
+
 Send OpenAI function definitions in `tools`. Omit `tool_choice` or use
 `auto` to allow calls. Use `none` to disable them. Forced choices are
 unsupported. The official 1214 template renders the definitions and
@@ -382,6 +388,13 @@ cover STC2 2.19 only. Batching, overlap and pruning are on by default.
 Set the corresponding variable to `0` before starting the server to
 disable a path. STC 1.5 keeps its existing schedule.
 
+* `DS4_STC_READY` starts cached experts during reads for missing ones
+  on mixed STC2 verification batches. It needs resident inputs and batched
+  verification. `DS4_STC_OVERLAP` adds a second pinned upload buffer
+  (about 56 MiB). Both default on for 2.19. The
+  [8,520-token comparison](../../../docs/evidence/experiments/n1x-1214-ready.md)
+  measured 26.53 to 22.42 s for a 128-token continuation with unchanged
+  expert payload.
 * `DS4_STC_BATCH` groups confirmed verification misses into reads of
   up to six experts, keeping shared LRU and the original route order.
 * `DS4_STC_MIX` overlaps shifted mHC input preparation and coefficient
@@ -589,7 +602,7 @@ cargo test --locked --release --manifest-path native/windows/stc/Cargo.toml --ta
 
 ### How work is scheduled
 
-For this earlier comparison, disable the five
+For this earlier comparison, disable the
 [later controls](#what-changed) before launching a new process.
 Use `0` for all six controls below to
 reproduce the previous paths. For the combined experiment use `16`
@@ -603,7 +616,7 @@ variables to restore normal dispatch.
 | `DS4_STC_VERIFY` | 1 | Batch one to six routed rows and reuse duplicate lookups |
 | `DS4_STC_PARALLEL` | 0 | Opt in to reducing the attention softmax across warps |
 | `DS4_STC_FORWARD` | 1 | Move Hadamard transforms to activations in the expanded expert path |
-| `DS4_STC_OVERLAP` | 0 | Opt in to two alternating event-protected upload stages |
+| `DS4_STC_OVERLAP` | 0 for 1.5, 1 for 2.19 | Alternate two event-protected upload stages |
 
 * For small groups, decode one STC block per thread and accumulate
   multiple FP32 dot products before discarding its 256 signed codes.
@@ -621,8 +634,9 @@ variables to restore normal dispatch.
 * Each 512-thread attention block reduces maxima and sums across 16 warps.
   Count the sink once and leave the chronological value accumulation alone.
 * With overlapping transfers, a second pinned stage costs 46.77 MiB of
-  host RAM. Each stage's event follows its last upload on the default
-  stream. The CPU may read into the other stage while GPU work is pending.
+  host RAM on 1.5 and about 56 MiB on 2.19. Each stage's event follows
+  its last upload on the default stream. The CPU may read into the other
+  stage while GPU work is pending.
   Slot overwrites and consumers stay on the same stream. The staging
   timer measures CPU waiting and submission, excluding queued GPU work.
 
@@ -719,7 +733,7 @@ changes had the largest prefill effects. Batched verification improved
 decode in both orders. Parallel softmax had a mixed effect on this
 shorter prefill.
 
-### Two opt-in paths
+### Earlier softmax and staging trials
 
 * With the other five changes enabled, 8K prefill took 124.20, 123.18,
   122.61 and 121.37 s with parallel softmax on, off, off and on. Attention
@@ -730,7 +744,7 @@ shorter prefill.
   125.72 and 121.96 s for cold prefill. The surrounding double-stage
   runs took 123.93 and 124.20 s. The host staging timer through retrieval
   fell from about 42 to 23 s, but most of that time overlaps GPU work.
-  Save the extra pinned stage by default.
+  STC 1.5 still uses one stage by default.
 * The 124.20 s run also took 49.769 s for the identical 128-token
   answer, versus 43.241–43.512 s in the original optimized pair.
   Sampled clocks were lower during decode. The full difference remains

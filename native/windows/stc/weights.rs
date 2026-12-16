@@ -233,6 +233,8 @@ struct Work {
     expansions: usize,
     routes: usize,
     duplicates: usize,
+    split_calls: usize,
+    ready_routes: usize,
 }
 
 struct Stage {
@@ -292,8 +294,9 @@ impl Drop for Pool {
 impl Pool {
     fn new(gib: usize, quant: Quant) -> Self {
         assert!((1..=54).contains(&gib));
-        // Reserve the second pinned stage only when testing overlap.
-        let overlap = std::env::var("DS4_STC_OVERLAP").as_deref() == Ok("1");
+        // A second event-protected stage lets STC2 issue the next group
+        // before the previous upload completes. Keep rANS single-stage.
+        let overlap = std::env::var("DS4_STC_OVERLAP").map_or(quant == Quant::Fixed, |s| s == "1");
         let stages = (0..if overlap { 2 } else { 1 })
             .map(|_| Stage::new(quant.stage_bytes()))
             .collect();

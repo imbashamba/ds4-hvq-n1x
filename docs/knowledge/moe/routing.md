@@ -10,6 +10,12 @@ At prefill width, GEMM forms many logit rows. Compute IDs and weights on device 
 
 ## Validated and rejected techniques
 
+For N1X 1214 STC2, predicting two experts from the previous layer's
+streams with the next attention mixing coefficients found 31 more
+misses than reusing the old input. The predictor cost 1.08 s per
+128-token guide. Keep demand reads until a cheaper predictor shows
+a wall-time gain in a [matched run](../../evidence/experiments/n1x-1214-ready.md#other-experiments).
+
 For 384 experts and six selections on N1X 1214, `gate_shortlist` returns
 seven original logits with IDs. Rust reorders and weights them, falling
 back to the full row for a close sixth place. At 1,024 rows `router_screen`

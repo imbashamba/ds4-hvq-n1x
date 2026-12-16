@@ -96,7 +96,6 @@ fn parse_chat(
     let mut v: Value = serde_json::from_slice(&body)?;
     ensure!(v.is_object(), "expected request object");
     prepare_turns(&mut v["messages"])?;
-    history.restore(v["messages"].as_array_mut().unwrap());
     for key in v.as_object().unwrap().keys() {
         ensure!(
             matches!(
@@ -141,7 +140,9 @@ fn parse_chat(
             .map(std::mem::take)
             .unwrap_or_default()
     };
-    let ids = tok.render_turns(&v["messages"], effort, &tools)?;
+    let tag = prompt_tag(&v["messages"], &tools)?;
+    history.restore(v["messages"].as_array_mut().unwrap(), tag);
+    let ids = tok.render_tagged(&v["messages"], effort, &tools, tag)?;
     let max = v
         .get("max_completion_tokens")
         .or(v.get("max_tokens"))

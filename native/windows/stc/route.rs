@@ -23,6 +23,37 @@ fn routing_map(order: &[(usize, f32)], n: usize, top: usize) -> Vec<Contribution
 type Route = (Vec<usize>, Row);
 const GROUP_MIN: usize = 32;
 const VERIFY_MAX: usize = 6;
+
+#[repr(i32)]
+enum RoutePass {
+    Cached,
+    Fetched,
+}
+
+impl Gpu {
+    fn split_routes(&self, ptrs: &[Ptr], weights: &[f32], k: usize, ready: u64, pass: RoutePass) {
+        let rows = ptrs.len() / k;
+        assert_eq!(ptrs.len(), weights.len());
+        assert_eq!(ptrs.len(), rows * k);
+        let scratch = rows * H + ptrs.len() * (2304 + 3 * FIXED_BLOCKS);
+        assert!(scratch * size_of::<f32>() <= self.tmp.1);
+        unsafe {
+            ck(fixed_split(
+                ptrs.as_ptr(),
+                weights.as_ptr(),
+                self.x.0,
+                self.tmp.0,
+                self.y.0,
+                self.bad.0,
+                k as i32,
+                rows as i32,
+                ready,
+                pass as i32,
+            ));
+        }
+    }
+}
+
 enum Destination {
     Host,
     Device,
@@ -203,6 +234,28 @@ impl Layer {
             work.routes += indices.len();
             work.duplicates += indices.len() - unique.len();
         }
+        // Queue resident work before fetch waits for the SSD. The shared
+        // FFN result in y remains live until the original readback below.
+        let mut ready = 0u64;
+        if g.paths.ready && g.paths.resident && pool.quant == Quant::Fixed {
+            let mut hot = [std::ptr::null_mut(); VERIFY_MAX * PREFILL_TOP];
+            for (slot, &i) in indices.iter().enumerate() {
+                if let Some((_, dev)) = pool.slots.get(&(self.id * 384 + unique[i])) {
+                    hot[slot] = dev.0;
+                    ready |= 1 << slot;
+                }
+            }
+            if ready.count_ones() as usize == indices.len() {
+                ready = 0;
+            }
+            if ready != 0 {
+                if let Some(work) = &mut pool.work {
+                    work.split_calls += 1;
+                    work.ready_routes += ready.count_ones() as usize;
+                }
+                g.split_routes(&hot[..indices.len()], &weights, k, ready, RoutePass::Cached);
+            }
+        }
         let slots = if g.paths.batch && unique.len() > READ_GROUP {
             // Touch resident slots before any eviction. Each slot stays
             // newer than every possible victim until this launch.
@@ -235,21 +288,25 @@ impl Layer {
         if !g.paths.resident {
             g.x.put(x);
         }
-        unsafe {
-            let launch = match pool.quant {
-                Quant::Fixed => fixed_routes,
-                Quant::Rans => verify_routes,
-            };
-            ck(launch(
-                ptrs.as_ptr(),
-                weights.as_ptr(),
-                g.x.0,
-                g.tmp.0,
-                g.y.0,
-                g.bad.0,
-                k as i32,
-                routes.len() as i32,
-            ));
+        if ready != 0 {
+            g.split_routes(&ptrs, &weights, k, ready, RoutePass::Fetched);
+        } else {
+            unsafe {
+                let launch = match pool.quant {
+                    Quant::Fixed => fixed_routes,
+                    Quant::Rans => verify_routes,
+                };
+                ck(launch(
+                    ptrs.as_ptr(),
+                    weights.as_ptr(),
+                    g.x.0,
+                    g.tmp.0,
+                    g.y.0,
+                    g.bad.0,
+                    k as i32,
+                    routes.len() as i32,
+                ));
+            }
         }
         for (a, v) in out.iter_mut().zip(g.y.get(x.len())) {
             *a += v;

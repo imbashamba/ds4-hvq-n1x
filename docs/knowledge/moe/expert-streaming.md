@@ -13,9 +13,18 @@ A wide layer touches many experts. Fund two staging groups when possible, proces
 For N1X 1214 STC2 at 48 GiB, [cache replay](../../evidence/experiments/n1x-1214-battery.md#expert-cache)
 favored shared LRU over fixed layer budgets and a protected half on
 both 8K decodes. In verification, touch resident slots before loading
-confirmed misses in groups of six. Restore route order before launching
-the kernel. The ledger needed 1,633 read batches versus 2,695, with
+confirmed misses in groups of six. Preserve original route slots through the final
+reduction. The ledger needed 1,633 read batches versus 2,695, with
 five more misses. This requires enough slots for all verified rows.
+
+On Windows N1X 1214 STC2 with resident inputs and enough slots for
+verification, queue cached experts before reading confirmed misses.
+`fixed_split` shares rotated inputs and keeps down projections separate
+from gate scratch. All-hit and all-miss groups still use one launch
+sequence. `perf::fixed_parity` checks the original FP32 reduction.
+[Two run orders](../../evidence/experiments/n1x-1214-ready.md)
+cut 128-token decode time 15.3% and 15.9% at equal payload. A separate
+second pinned stage helped prefill for about 56 MiB of host memory.
 
 For the last three full-layer tiles of a 1214 STC2 prompt, `prefill_end`
 lets each layer serve all tiles before advancing. Keep one selector per

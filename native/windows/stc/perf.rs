@@ -111,7 +111,15 @@ fn fixed_parity() -> Result<()> {
             let us = time_us(20, || run(0, n as i32));
             println!("fixed verify n={n} top={top} us={us:.1}");
             g.check();
-            compare(&reference, &g.y.get(n * H));
+            let full = g.y.get(n * H);
+            compare(&reference, &full);
+            let all = (1u64 << (n * top)) - 1;
+            for mask in [1, all - 1, all & 0x555555555] {
+                g.split_routes(&ptrs, &weights, top, mask, RoutePass::Cached);
+                g.split_routes(&ptrs, &weights, top, mask, RoutePass::Fetched);
+                g.check();
+                assert_eq!(g.y.get(n * H), full, "split {n}x{top} mask={mask:x}");
+            }
         }
     }
     Ok(())

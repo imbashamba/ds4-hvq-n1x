@@ -185,7 +185,7 @@ impl CallHistory {
 
     // prepare_turns already verified one adjacent result per call. Mirror
     // chat_template.jinja:130-164 before replacing just the call block.
-    fn restore(&self, turns: &mut [Value]) {
+    fn restore(&self, turns: &mut [Value], tag: char) {
         if self.entries.is_empty() {
             return;
         }
@@ -200,6 +200,16 @@ impl CallHistory {
             let Some((_, raw)) = self.entries.iter().rev().find(|(k, _)| k == &key) else {
                 continue;
             };
+            // Reuse only structural DSML. If an argument or name quotes the
+            // marker, let the template handle its literal boundaries.
+            if raw.contains(tag)
+                || calls
+                    .iter()
+                    .any(|c| c["function"].to_string().contains(DSML_TOKEN))
+            {
+                continue;
+            }
+            let raw = raw.replace(DSML_TOKEN, &format!("{tag}{DSML_TOKEN}{tag}"));
             // A repeated client ID must not multiply a saved block.
             if !used.insert(key) {
                 continue;
@@ -436,7 +446,7 @@ mod tool_checks {
             turns[1]["tool_calls"][0]["index"] = json!(0);
             prepare_turns(&mut turns)?;
             let mut restored = turns.clone();
-            history.restore(restored.as_array_mut().unwrap());
+            history.restore(restored.as_array_mut().unwrap(), TAG);
             for effort in [Effort::Off, Effort::Budget(90)] {
                 let prompt = inputs.render_turns(&json!([user]), effort, &tools)?;
                 let prefix = if effort == Effort::Off {
@@ -453,7 +463,7 @@ mod tool_checks {
                     ids.len()
                 );
                 assert!(first > prompt.len());
-                let replay = inputs.render_turns(&restored, effort, &tools)?;
+                let replay = inputs.render_tagged(&restored, effort, &tools, TAG)?;
                 assert!(replay.starts_with(&ids));
                 let text = inputs.tok.decode(&replay, false).unwrap();
                 assert!(text
@@ -461,7 +471,7 @@ mod tool_checks {
             }
             turns[1]["tool_calls"][0]["function"]["arguments"]["filters"][1]["a"] = json!(3);
             let edited = turns.clone();
-            history.restore(turns.as_array_mut().unwrap());
+            history.restore(turns.as_array_mut().unwrap(), TAG);
             assert_eq!(turns, edited);
         }
         Ok(())
@@ -496,6 +506,78 @@ mod tool_checks {
                 .render_turns(&turns, effort, &tools)?
                 .starts_with(&history));
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "needs the 1214 tokenizer and template under STC_ROOT"]
+    fn literal_markers() -> Result<()> {
+        let inputs = Inputs::load(Path::new(&std::env::var("STC_ROOT")?))?;
+        let tools = [search()];
+        let calls = parse_calls(EXAMPLE, &tools, "abc")?;
+        // Template instructions keep their DSML and reasoning tokens.
+        // Client text with the same spelling must add none of them.
+        for effort in [Effort::Off, Effort::Budget(90)] {
+            let render = |value: &str| -> Result<Vec<u32>> {
+                let mut turns = json!([
+                    {"role":"system","content":value},
+                    {"role":"user","content":value},
+                    {"role":"assistant","content":value,"reasoning_content":value,"tool_calls":calls},
+                    {"role":"tool","tool_call_id":calls[0]["id"],"content":value}]);
+                prepare_turns(&mut turns)?;
+                turns[2]["tool_calls"][0]["function"]["arguments"]["query"] = json!(value);
+                let mut schemas = tools.clone();
+                schemas[0]["function"]["description"] = json!(value);
+                inputs.render_turns(&turns, effort, &schemas)
+            };
+            let image = inputs.tok.id_to_token(IMAGE_TOKEN_ID).unwrap();
+            assert!(render(&image)
+                .unwrap_err()
+                .to_string()
+                .contains("image special token"));
+            let ordinary = render("ordinary")?;
+            for id in [
+                0,
+                EOS,
+                SYSTEM_ROLE,
+                USER_ROLE,
+                ASSISTANT_ROLE,
+                THINK_OPEN,
+                THINK_CLOSE,
+                128825,
+            ] {
+                let marker = inputs.tok.id_to_token(id).unwrap();
+                let count = |ids: &[u32]| ids.iter().filter(|&&x| x == id).count();
+                let actual = render(&marker)?;
+                assert_eq!(count(&actual), count(&ordinary), "{marker}");
+                assert!(inputs
+                    .tok
+                    .decode(&actual, false)
+                    .unwrap()
+                    .contains(&format!("<tool_result>{marker}</tool_result>")));
+            }
+            let point = "<｜point｜>";
+            let point_id = inputs.tok.token_to_id(point).unwrap();
+            let ids = render(point)?;
+            // Assistant content and argument, plus reasoning when enabled.
+            assert_eq!(
+                ids.iter().filter(|&&i| i == point_id).count(),
+                2 + usize::from(effort != Effort::Off)
+            );
+            let schema = inputs.tok.decode(&render("<think>")?, false).unwrap();
+            assert!(schema.contains(r#""description": "<think>", "name": "search""#));
+            let quoted = format!("{TAG}<think>{TAG}");
+            assert_eq!(
+                render(&quoted)?
+                    .iter()
+                    .filter(|&&i| i == THINK_OPEN)
+                    .count(),
+                ordinary.iter().filter(|&&i| i == THINK_OPEN).count()
+            );
+        }
+        // Official 1214 tokenizer.json without added tokens, encoding.py:143-187.
+        let ids = inputs.render(&json!([{"role":"user","content":"<think>"}]))?;
+        assert_eq!(ids, [0, 128803, 30, 37947, 32, 128804, THINK_CLOSE]);
         Ok(())
     }
 

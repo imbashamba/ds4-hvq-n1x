@@ -39,8 +39,67 @@ impl Effort {
     }
 }
 
+const SYSTEM_ROLE: u32 = 128799;
+const USER_ROLE: u32 = 128803;
+const ASSISTANT_ROLE: u32 = 128804;
+// The template uses this token to reject image placeholders in text.
+const IMAGE_TOKEN_ID: u32 = 129264;
+
+// Only the pinned template and validated replay may introduce tags.
+// Choose a different separator if the request already uses this one.
+const TAG: char = '\u{e000}';
+const DSML_TOKEN: &str = "｜DSML｜";
+fn prompt_tag(messages: &Value, tools: &[Value]) -> Result<char> {
+    let request = serde_json::to_string(&(messages, tools))?;
+    if !request.contains(TAG) {
+        return Ok(TAG);
+    }
+    let used: BTreeSet<_> = request.chars().filter(|&c| c >= TAG).collect();
+    (TAG..=char::MAX)
+        .find(|c| !used.contains(c))
+        .ok_or_else(|| anyhow::anyhow!("no available prompt separator"))
+}
+
+// Match encoding.py to_json for object and array separators. The default
+// Jinja filter produces compact JSON with HTML escapes even in plain text.
+struct PromptJson;
+impl serde_json::ser::Formatter for PromptJson {
+    fn begin_array_value<W: std::io::Write + ?Sized>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        if first {
+            Ok(())
+        } else {
+            w.write_all(b", ")
+        }
+    }
+
+    fn begin_object_key<W: std::io::Write + ?Sized>(
+        &mut self,
+        w: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.begin_array_value(w, first)
+    }
+
+    fn begin_object_value<W: std::io::Write + ?Sized>(&mut self, w: &mut W) -> std::io::Result<()> {
+        w.write_all(b": ")
+    }
+}
+
+fn prompt_json(value: minijinja::Value) -> Result<String, minijinja::Error> {
+    let mut serializer = serde_json::Serializer::with_formatter(Vec::new(), PromptJson);
+    serde::Serialize::serialize(&value, &mut serializer).map_err(|e| {
+        minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, e.to_string())
+    })?;
+    Ok(String::from_utf8(serializer.into_inner()).unwrap())
+}
+
 struct Inputs {
     tok: Tokenizer,
+    literal: Tokenizer,
     template: String,
     lookup: Arc<[u64]>,
 }
@@ -60,15 +119,29 @@ impl Inputs {
         )?;
         let config: Value = serde_json::from_slice(&config)?;
         check_attention(&config["text_config"])?;
-        let template = String::from_utf8(read(
+        let mut template = String::from_utf8(read(
             "chat_template.jinja",
             "fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
         )?)?;
-        let tok = Tokenizer::from_bytes(read(
+        let bytes = read(
             "tokenizer.json",
             "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
-        )?)
-        .map_err(anyhow::Error::from_boxed)?;
+        )?;
+        let tok = Tokenizer::from_bytes(&bytes).map_err(anyhow::Error::from_boxed)?;
+        // Official 1214 encoding.py:143-187. Literal spans have no added
+        // tokens, including when someone pastes a transcript or tool output.
+        let mut data: Value = serde_json::from_slice(&bytes)?;
+        for added in data["added_tokens"].as_array().unwrap() {
+            let token = added["content"].as_str().unwrap();
+            if template.contains(token) && added["id"] != IMAGE_TOKEN_ID {
+                template = template.replace(token, &format!("{TAG}{token}{TAG}"));
+            }
+        }
+        data["added_tokens"] = json!([]);
+        data["truncation"] = Value::Null;
+        data["padding"] = Value::Null;
+        let literal =
+            Tokenizer::from_bytes(serde_json::to_vec(&data)?).map_err(anyhow::Error::from_boxed)?;
         let mut lookup = vec![];
         let mut dict = HashMap::new();
         let mut digest = Sha256::new();
@@ -113,9 +186,43 @@ impl Inputs {
         );
         Ok(Self {
             tok,
+            literal,
             template,
             lookup: lookup.into(),
         })
+    }
+    fn literal_ids(&self, span: &str, ids: &mut Vec<u32>) -> Result<()> {
+        if !span.is_empty() {
+            let encoded = self
+                .literal
+                .encode(span, false)
+                .map_err(anyhow::Error::from_boxed)?;
+            ids.extend_from_slice(encoded.get_ids());
+        }
+        Ok(())
+    }
+
+    // encoding.py:110-127 permits these eight markers in assistant text.
+    fn assistant_ids(&self, span: &str, ids: &mut Vec<u32>) -> Result<()> {
+        const GROUNDING: [&str; 8] = [
+            "<｜polygon｜>",
+            "<｜/polygon｜>",
+            "<｜point｜>",
+            "<｜/point｜>",
+            "<｜box｜>",
+            "<｜/box｜>",
+            "<｜ref｜>",
+            "<｜/ref｜>",
+        ];
+        let mut start = 0;
+        for (idx, _) in span.match_indices("<｜") {
+            if let Some(token) = GROUNDING.iter().find(|&&t| span[idx..].starts_with(t)) {
+                self.literal_ids(&span[start..idx], ids)?;
+                ids.push(self.tok.token_to_id(token).unwrap());
+                start = idx + token.len();
+            }
+        }
+        self.literal_ids(&span[start..], ids)
     }
     fn render(&self, messages: &Value) -> Result<Vec<u32>> {
         // Keep benchmarks and parity fixtures on their original direct-answer prompts.
@@ -125,12 +232,38 @@ impl Inputs {
         self.render_turns(messages, effort, &[])
     }
     fn render_turns(&self, messages: &Value, effort: Effort, tools: &[Value]) -> Result<Vec<u32>> {
+        self.render_tagged(messages, effort, tools, prompt_tag(messages, tools)?)
+    }
+    fn render_tagged(
+        &self,
+        messages: &Value,
+        effort: Effort,
+        tools: &[Value],
+        tag: char,
+    ) -> Result<Vec<u32>> {
         let mut env = minijinja::Environment::new();
         env.set_trim_blocks(true);
+        env.add_filter("tojson", prompt_json);
+        env.add_function(
+            "raise_exception",
+            |message: String| -> Result<String, minijinja::Error> {
+                Err(minijinja::Error::new(
+                    minijinja::ErrorKind::InvalidOperation,
+                    message,
+                ))
+            },
+        );
         env.set_lstrip_blocks(true);
         env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
+        let template;
+        let source = if tag == TAG {
+            &self.template
+        } else {
+            template = self.template.replace(TAG, &tag.to_string());
+            &template
+        };
         let text = env.render_str(
-            &self.template,
+            source,
             minijinja::context! {
                 messages => messages,
                 tools => tools,
@@ -145,15 +278,31 @@ impl Inputs {
         } else {
             THINK_OPEN
         };
-        let result = self
-            .tok
-            .encode(text, false)
-            .map_err(anyhow::Error::from_boxed)?;
+        let mut ids = Vec::new();
+        let mut assistant = false;
+        for (i, span) in text.split(tag).enumerate() {
+            if i % 2 == 1 {
+                let id = self
+                    .tok
+                    .token_to_id(span)
+                    .ok_or_else(|| anyhow::anyhow!("unknown template control"))?;
+                match id {
+                    ASSISTANT_ROLE => assistant = true,
+                    EOS | SYSTEM_ROLE | USER_ROLE => assistant = false,
+                    _ => {}
+                }
+                ids.push(id);
+            } else if assistant {
+                self.assistant_ids(span, &mut ids)?;
+            } else {
+                self.literal_ids(span, &mut ids)?;
+            }
+        }
         ensure!(
-            result.get_ids().ends_with(&[128804, turn]),
+            ids.ends_with(&[ASSISTANT_ROLE, turn]),
             "unexpected assistant turn"
         );
-        Ok(result.get_ids().to_vec())
+        Ok(ids)
     }
 }
 fn check_attention(cfg: &Value) -> Result<()> {

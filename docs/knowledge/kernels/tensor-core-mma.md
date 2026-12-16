@@ -10,6 +10,11 @@ Prefill supplies enough rows per expert to reuse weight tiles. Replay real route
 
 ## Validated and rejected techniques
 
+Before substituting BF16 for FP32 attention, check the source values.
+On [N1X 1214 STC2](../../evidence/experiments/n1x-1214-ready.md#other-experiments)
+over 99.99% of sampled query and raw KV values would round. Treat a
+BF16 path as an arithmetic change and measure output drift.
+
 N1X 1214 STC2 shifted mHC can prepare the current normalized input
 on a worker while the CUDA owner computes the next coefficients.
 Keep rows intact for FP32 reductions. [The isolated screen](../../evidence/experiments/n1x-1214-battery.md#shifted-mhc)
