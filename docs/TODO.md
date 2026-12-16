@@ -1,5 +1,73 @@
 # TODO
 
+## N1X DeepSeek V4.1 Flash 1214 performance and correctness
+
+Start with [STC2 2.19](../native/windows/stc/README.md) (`ds41f`), CUDA 13.5,
+48 GiB of expert slots, 262,144 context and three DSpark proposals.
+Use the existing shards. Keep FP32 reductions. Compare fresh processes in
+both orders at matched power and clock conditions. Record prefill, cached
+follow-up, decode, wall time, misses, blocked reads, memory and acceptance.
+Check 8K retrieval, resend and continuation, then a varied 16K+ tool session.
+Compare frontier KL, teacher-forced NLL and top-1 with the local chunk-size
+noise floor when arithmetic changes. Check actual answers and tool results.
+Qualify 1.5 separately. External speedups are workload-specific.
+
+1. [ ] **Sweep the compressed prefix by layer** ([first trial](../native/windows/stc/README.md#compressed-prefix-trial), opt-in only). Follow
+   [ds4](https://github.com/antirez/ds4/blob/main/docs/SSD_STREAMING.md).
+   Group up to four 1,024-row tiles through layers 0–19. Compress each
+   tile at layer 20 in order. Preserve causal selections, odd offsets, the
+   2,668-row dependency bound, draft taps and rewind floor. The 16,819-token
+   session took 252.81 s to prefill. Its first 13 tiles took 165.15 s with
+   44,012 misses. Four sweeps × 20 layers × 384 experts gives at most
+   30,720 loads if each expert loads once per sweep. Time the whole request.
+   [Sushi](https://github.com/beamivalice/sushi/blob/main/docs/dsv41-memory.md)
+   saw lower reads without a throughput gain.
+   The 8K ledger fit the cache. On 8K Rust code, a four-tile group followed
+   by a single tile raised prefix misses from 8,052 to 8,797. Next test
+   one five-tile group against single tiles at matched page warmth. Track
+   mapped Engram lookup separately and rerun the aligned width control.
+2. [ ] **Round-trip tool calls.** Compare streamed and complete messages
+   against [the 1214 encoder](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
+   and [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe).
+   Check the first differing token on replay. Three follow-ups lost 52
+   tokens each. Test duplicated separators, JSON key order, parallel calls,
+   reasoning and edited arguments. Preserve genuine prose and client edits.
+   The separator fix passes the pinned tokenizer round trip at effort 90.
+   The live 2.19 time check reused all 323 prior tokens on tool return.
+   Verify noncanonical JSON and parallel calls against the publisher.
+3. [x] **Select attention keys on CUDA.** Profile score readback and CPU
+   selection at 8K, 64K and 262K. Adapt [DeepSelect](https://github.com/deepseek-ai/DeepSelect)
+   for FP32 top-512, newest-block retention and stable ties. Compare ordered
+   IDs and logits given [SGLang's ordering report](https://github.com/sgl-project/sglang/issues/46798).
+   [Measured on 2.19](evidence/experiments/n1x-1214-select.md). Wide prefill
+   tiles use stable FP32 selection by default. All 59 logit hashes matched.
+   64K and 262K checks used synthetic tiles. Keep the layer-20 block
+   reduction on CPU and qualify 1.5 separately before enabling it there.
+4. [x] **Price DSpark verification** using [DeepInfer](https://github.com/deepseek-ai/DeepInfer/blob/main/doc/inference_deployment_qa.md).
+   [Adaptive depth on 2.19](evidence/experiments/n1x-1214-dspark.md)
+   saved 4.5% across three sampled decodes but cost 6.1–6.5% on warm
+   greedy replay. Keep three fixed. Test the opt-in scheduler on varied
+   tool sessions before considering a default change.
+5. [x] **Allocate expert slots by reuse per byte.** Keep shared LRU.
+   [Per-layer and protected caches](evidence/experiments/n1x-1214-battery.md#expert-cache)
+   increased Rust edit misses. Batch confirmed verification misses on
+   2.19. The ledger needed 39% fewer read batches.
+6. [x] **Overlap independent CUDA work.** On 2.19, prepare the shifted
+   mHC input alongside coefficient work. [Measured prefix mixing](evidence/experiments/n1x-1214-battery.md#balanced-runs)
+   fell from 7.69–7.87 to 4.94–5.05 s.
+7. [x] **Verify copied draft tokens.** [Copy plus DSpark](evidence/experiments/n1x-1214-battery.md#copy-proposals)
+   saved 1.8% on the Rust edit with more misses. The time tool offered
+   no usable copy. Keep opt-in and test varied sampled edits before adoption.
+8. [x] **Reduce decoder work without removing dependencies.** The
+   [per-layer bound](evidence/experiments/n1x-1214-battery.md#decoder-dependency-bound)
+   removed 16 of 60 ledger decoder tile visits. Compressed history matched
+   and 22 forced positions retained top-1. Keep approximate replay separate.
+9. [x] **Compare sampling at effort 90.** [Two seeds on three tasks](evidence/experiments/n1x-1214-sampling.md)
+   passed at top-p 0.95 and 1.0 with enough room. At 384 tokens, 0.95
+   truncated one reply and 1.0 truncated two. Keep temperature 1 and
+   top-p 0.95. Guided replay added no correct answers and the diagnostic
+   took 28.2% longer on Rust prefill.
+
 ## N1X DeepSeek V4.1 Flash 1017 performance
 
 ### Next experiments in execution order
@@ -99,6 +167,11 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
     without a repeatable decode gain. Keep one prediction from two ranks.
     A second unrestricted guess previously
     [hit only 39%](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads).
+15. [ ] **Trace concurrent checkpoint restores.** In the [three-client Rust run](evidence/experiments/n1x-1017-vs-1214.md)
+    each slot reused about 7,130 tokens. Processing the first 2,045
+    rows took 210 s. Reproduce with staggered and simultaneous arrivals.
+    Check batch widths, restore times and expert reads before changing
+    the scheduler. Compare each reply with an isolated request.
 
 ### Prior decisions
 

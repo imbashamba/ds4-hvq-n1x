@@ -1,7 +1,13 @@
 fn smoke(m: &mut Model, depth: usize) -> Result<()> {
     let cases = [
         ("2+2=", "4"),
-        ("Capital of France?", "Paris is the capital of France."),
+        (
+            "Capital of France?",
+            match m.pool.quant {
+                Quant::Rans => "Paris is the capital of France.",
+                Quant::Fixed => "The capital of France is **Paris**.",
+            },
+        ),
         ("17+25=", "42"),
         (
             concat!(
@@ -29,7 +35,14 @@ fn long_test(m: &mut Model, depth: usize) -> Result<()> {
     long_fixture(m, depth).map(drop)
 }
 
-fn long_fixture(m: &mut Model, depth: usize) -> Result<Vec<u32>> {
+struct Ledger {
+    body: String,
+    question: String,
+    cut: std::ops::Range<usize>,
+    ids: Vec<u32>,
+}
+
+fn ledger(inputs: &Inputs) -> Result<Ledger> {
     let first="The tracking number for the sapphire parcel is 72519. Remember this for the final question.\n";
     let mut body = String::new();
     for i in 0..650 {
@@ -41,10 +54,25 @@ fn long_fixture(m: &mut Model, depth: usize) -> Result<Vec<u32>> {
     let question =
         "What is the tracking number for the sapphire parcel? Reply with just the number.";
     let q = format!("{first}{body}{question}");
-    let mut ids = m.inputs.render(&json!([{"role":"user","content":q}]))?;
+    let mut ids = inputs.render(&json!([{"role":"user","content":q}]))?;
     ensure!(ids.len() >= 8192);
     let cut = 128..128 + ids.len() - 8192;
     ids.drain(cut.clone());
+    Ok(Ledger {
+        body: format!("{first}{body}"),
+        question: q,
+        cut,
+        ids,
+    })
+}
+
+fn long_fixture(m: &mut Model, depth: usize) -> Result<Vec<u32>> {
+    let Ledger {
+        body,
+        question: q,
+        cut,
+        ids,
+    } = ledger(&m.inputs)?;
     m.history.clear();
     let out = m.generate(&ids, 10, depth, &mut Sampler::greedy(), |_| true);
     let answer = m.inputs.tok.decode(&out.tokens, true).unwrap();
@@ -74,7 +102,7 @@ fn long_fixture(m: &mut Model, depth: usize) -> Result<Vec<u32>> {
     let task = "Write a 300-word procedure for reconciling this ledger against physical parcels. Include the sapphire number and explain how to handle missing bins.";
     let mut branch = m
         .inputs
-        .render(&json!([{"role":"user","content":format!("{first}{body}{task}")}]))?;
+        .render(&json!([{"role":"user","content":format!("{body}{task}")}]))?;
     branch.drain(cut);
     Ok(branch)
 }
@@ -82,11 +110,14 @@ fn long_fixture(m: &mut Model, depth: usize) -> Result<Vec<u32>> {
 #[test]
 #[ignore = "requires the 1214 checkpoint and exclusive N1X GPU"]
 fn perf_long() -> Result<()> {
-    let mut model = probe_model()?;
+    bench_long(&mut probe_model()?, 3)
+}
+
+fn bench_long(model: &mut Model, depth: usize) -> Result<()> {
     // Branch at the final user question. Keep the original long context,
     // request a substantial answer and exercise rejected draft rewinds.
-    let ids = long_fixture(&mut model, 3)?;
-    let answer = model.generate(&ids, 128, 3, &mut Sampler::greedy(), |_| true);
+    let ids = long_fixture(model, depth)?;
+    let answer = model.generate(&ids, 128, depth, &mut Sampler::greedy(), |_| true);
     let text = model.inputs.tok.decode(&answer.tokens, true).unwrap();
     println!("long decode {text:?}");
     ensure!(answer.cached > 8100 && answer.tokens.len() == 128 && text.contains("72519"));

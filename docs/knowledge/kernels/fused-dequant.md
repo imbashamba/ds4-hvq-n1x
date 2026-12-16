@@ -10,6 +10,12 @@ For wide GEMMs, overlap unpacking with compute across stages. GLM uses this path
 
 ## Validated and rejected techniques
 
+For 128-weight STC2 blocks, `trellis_bit` derives sign and state masks
+for eight steps at compile time. `fixed_parity` checked 6,150 blocks
+against scalar decoding. Four-row routing took 2.13 ms versus 2.18 ms
+in one N1X screen. End-to-end gains from this change alone are unresolved.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
 For [N1X 1017 verification](../../evidence/experiments/n1x-1017-ssd.md#blackwell-expert-tiles),
 interleaving six expert ranks with four rows per warp reduced eligible IQ
 kernel time by 7.7%. The 0.30 s estimated saving failed to repeat across

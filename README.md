@@ -114,26 +114,54 @@ $model = (Get-ChildItem -LiteralPath $modelDir -Filter '*-00001-of-*.gguf').Full
 .\target\n1x\ds4.exe -m $model --cuda --ctx 512 --nothink --temp 0 -p 'What is two plus two? Reply with just the digit.' -n 8
 ```
 
-The experimental [1214 STC profile](native/windows/stc/README.md) reads
-OhRats STC-1.5 shards directly and runs the embedded DSpark drafter. It
-supports one text sequence up to 16,384 positions. Use the 1017 profile
-for tool calls, multiple slots and longer contexts.
+The experimental [1214 STC profiles](native/windows/stc/README.md) read
+OhRats STC2 2.19 (`ds41f` or `ds41f-1214-2.19`) and STC-1.5
+(`ds41f-1214`) directly. Both default to one text sequence with 262,144
+positions and three embedded DSpark proposals. Replies can use the
+remaining context unless the client or launcher sets a limit. Both support
+[OpenAI function calls](native/windows/stc/README.md#function-calls).
+Use the 1017 profile for multiple slots and longer contexts. Compare
+[one and three clients on the same Rust source](docs/evidence/experiments/n1x-1017-vs-1214.md).
+See the
+[N1X measurements and per-profile defaults](native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles).
 
 ```powershell
-.\ds4-n1x.ps1 build -Profile ds41f-1214
-.\ds4-n1x.ps1 start -Profile ds41f-1214
-.\ds4-n1x.ps1 status -Profile ds41f-1214
-.\ds4-n1x.ps1 stop -Profile ds41f-1214
-```
-
-For a DeepSeek OpenCode session, select `ds41f-1017` or its existing alias `ds41f`.
-
-```powershell
+.\ds4-n1x.ps1 build -Profile ds41f
 .\ds4-n1x.ps1 start -Profile ds41f
 .\ds4-n1x.ps1 status -Profile ds41f
+.\ds4-n1x.ps1 stop -Profile ds41f
+.\ds4-n1x.ps1 bench -Profile ds41f
+```
+
+Plain `status` and `stop` detect the active N1X server from this checkout.
+Pass `-Profile` to target a specific server. To change the startup default,
+stop the server first, then verify the new effort in `status`.
+
+```powershell
+.\ds4-n1x.ps1 stop
+.\ds4-n1x.ps1 start -Profile ds41f -ReasoningEffort 90
+.\ds4-n1x.ps1 status
+```
+
+Both 1214 profiles default to High reasoning (75). Change effort per
+request with an OpenCode variant or the API's `reasoning_effort`.
+Omit the variant to use the server default. See the
+[1214 reasoning controls](native/windows/stc/README.md#reasoning-controls).
+
+```powershell
+$model = 'ds4-drm-rs/DeepSeek-V4.1-Flash-1214-STC2-2.19'
+opencode run -m "$model#none" "Say hello."
+opencode run --thinking -m "$model#high" "What is 17 + 25?"
+```
+
+To use the original GGUF server with OpenCode, select `ds41f-1017`.
+
+```powershell
+.\ds4-n1x.ps1 start -Profile ds41f-1017
+.\ds4-n1x.ps1 status -Profile ds41f-1017
 opencode run -m ds4-drm-rs/DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS "Say hello."
 # After the session
-.\ds4-n1x.ps1 stop -Profile ds41f
+.\ds4-n1x.ps1 stop -Profile ds41f-1017
 ```
 
 `start` waits for readiness at `http://127.0.0.1:8081/health`. Its default is
@@ -142,7 +170,7 @@ to change concurrency and `-Context` to change the per-slot capacity.
 The slots share model weights and each needs its own attention state.
 Three slots saved about 2.2 GiB in the long-prompt test with one active chat.
 The repository OpenCode configuration targets compaction at 225,000 tokens.
-For the full model context, use `start -Profile ds41f -Context 1048576` and match the
+For the full model context, use `start -Profile ds41f-1017 -Context 1048576` and match the
 OpenCode model limit and compaction buffer to the desired threshold.
 For OpenCode, set the provider base URL to `http://127.0.0.1:8081/v1`, enable
 text and tools, and match the configured context to the server. The wire model ID
@@ -179,7 +207,7 @@ compressed keys and 256 queries in one stream. Set
 `$env:DS4_N1X_COMPACT_ATTN = '0'` before startup to use the original masks.
 Serving leaves GPU clocks unchanged.
 
-On the default three-slot `ds41f` profile, the direct SSD reader can also
+On the default three-slot `ds41f-1017` profile, the direct SSD reader can also
 [read one expert ahead](docs/evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads)
 during decode. It uses about 16 MiB more pinned host memory. The log reports
 `reused predicted expert read` on the first hit. Set
@@ -195,7 +223,7 @@ while the host waits for down weights. The first use logs
 `launched gate/up before down read completion`. Set
 `$env:DS4_N1X_EARLY_GATE = '0'` before startup to disable this scheduling change.
 
-The default three-slot `ds41f` profile can use a [57.25 GiB expert cache](docs/evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
+The default three-slot `ds41f-1017` profile can use a [57.25 GiB expert cache](docs/evidence/experiments/n1x-1017-ssd.md#ssd-waits-and-a-fourth-cache-level)
 on the balanced 1017 UD-IQ2_XXS layout with at least 85.25 GiB of dedicated
 GPU memory free at cache allocation. With at least 82 GiB free, the
 [54 GiB ceiling](docs/evidence/experiments/n1x-1017-ssd.md#adaptive-expert-cache)
@@ -223,12 +251,12 @@ cover a 9,113-token prompt and a cached continuation. See the [optimization queu
 pwsh -NoProfile -Command {
     $env:DS4_N1X_PREFILL_ROWS = '4096'
     $env:LLAMA_ARG_MOE_CACHE_MIB = '47104'
-    .\ds4-n1x.ps1 start -Profile ds41f -MaxSeqs 3
+    .\ds4-n1x.ps1 start -Profile ds41f-1017 -MaxSeqs 3
 }
 ```
 
 To inspect the prompt that the server renders from your own messages,
-set `$env:DS4_N1X_INSPECT_PROMPT = '1'` before starting `ds41f`. Only
+set `$env:DS4_N1X_INSPECT_PROMPT = '1'` before starting `ds41f-1017`. Only
 `POST http://127.0.0.1:8081/apply-template` accepts inspection requests.
 It uses the same text input path as chat and returns `prompt` without
 generating tokens. The response includes your supplied system messages
@@ -270,7 +298,7 @@ $env:DS4_N1X_SEED_EXPERTS = 'learned'
 $env:LLAMA_ARG_CACHE_RAM = '512'
 $env:LLAMA_ARG_SPEC_DRAFT_MODEL = Join-Path $HOME 'models/deepseek-ai/DeepSeek-V4.1-Flash-1017/experimental/DeepSeek-V4.1-Flash-1017-DSpark-IQ2_XXS-imx-dflash.gguf'
 $env:LLAMA_ARG_SPEC_DRAFT_N_MAX = '5'
-.\ds4-n1x.ps1 start -Profile ds41f -MaxSeqs 1 -Context 32768
+.\ds4-n1x.ps1 start -Profile ds41f-1017 -MaxSeqs 1 -Context 32768
 ```
 
 On this 40-layer, 384-expert configuration, `learned` (also `1`) uses per-layer
@@ -398,7 +426,7 @@ the full stack, so a generation step still chooses one next token.
 ```powershell
 $env:DS4_N1X_LOOP_LAYERS = '15-18'
 $env:DS4_N1X_LOOP_REPEATS = '2'   # 48 logical layers on the 40-layer checkpoint
-.\ds4-n1x.ps1 run "What is two plus two?" -Profile ds41f -MaxTokens 8
+.\ds4-n1x.ps1 run "What is two plus two?" -Profile ds41f-1017 -MaxTokens 8
 Remove-Item Env:DS4_N1X_LOOP_LAYERS, Env:DS4_N1X_LOOP_REPEATS
 ```
 
@@ -414,7 +442,7 @@ repeat with more experts resident on the GPU.
 ```powershell
 $env:DS4_N1X_LOOP_LAYERS = '15-18'
 $env:LLAMA_ARG_MOE_CACHE_MIB = '65536'
-.\ds4-n1x.ps1 start -Profile ds41f
+.\ds4-n1x.ps1 start -Profile ds41f-1017
 ```
 
 Repeated visits share resident expert weights when they use the same GPU

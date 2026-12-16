@@ -26,6 +26,7 @@ const VERIFY_MAX: usize = 6;
 enum Destination {
     Host,
     Device,
+    Deferred,
 }
 impl Layer {
     fn shared_ffn(&self, g: &Gpu, x: &[f32], dst: Destination) -> Row {
@@ -47,8 +48,9 @@ impl Layer {
                     g.h, w1.w.0, w2.w.0, w3.w.0, g.x.0, out, g.tmp.0, n as i32, mid as i32,
                 ));
             }
-            if grouped {
-                // sum_rows consumes the shared result in the second x span.
+            if !matches!(dst, Destination::Host) {
+                // Grouped work sums from x. Verification can fetch experts
+                // while the shared projection is still writing y.
                 return vec![];
             }
             return g.y.get(n * H);
@@ -61,40 +63,109 @@ impl Layer {
         }
         g.run(w2, &h, 1)
     }
-    fn ffn(&self, g: &Gpu, x: &[f32], pool: &mut Pool) -> Row {
-        pool.pressure();
+    fn score(s: f32) -> f32 {
+        (s.max(0.) + (-s.abs()).exp().ln_1p()).sqrt()
+    }
+    fn choose(row: &mut [f32], bias: &[f32], k: usize) -> Route {
+        let mut ids: Vec<_> = (0..row.len()).collect();
+        for s in &mut *row {
+            *s = Self::score(*s)
+        }
+        let cmp = |&a: &usize, &b: &usize| {
+            (row[b] + bias[b])
+                .total_cmp(&(row[a] + bias[a]))
+                .then(a.cmp(&b))
+        };
+        ids.select_nth_unstable_by(k, cmp);
+        ids.truncate(k);
+        ids.sort_unstable_by(cmp);
+        let scale = 1.5 / ids.iter().map(|&i| row[i]).sum::<f32>();
+        let weights: Row = ids.iter().map(|&i| row[i] * scale).collect();
+        (ids, weights)
+    }
+    fn route(&self, g: &Gpu, x: &[f32], k: usize) -> Vec<Route> {
         let bias = &self.v["ffn.gate.bias"];
         let experts = bias.len();
         assert_eq!(experts, self.src.offsets.len());
-        let k = if self.id < 40 { 6 } else { 3 };
-        let mut gate = g.run(&self.w["ffn.gate"], x, 1);
-        assert_eq!(gate.len(), x.len() / H * experts);
-        let mut routes = vec![];
-        for row in gate.chunks_exact_mut(experts) {
-            let mut ids: Vec<_> = (0..experts).collect();
-            for s in &mut *row {
-                *s = (s.max(0.) + (-s.abs()).exp().ln_1p()).sqrt()
-            }
-            let cmp = |&a: &usize, &b: &usize| {
-                (row[b] + bias[b])
-                    .total_cmp(&(row[a] + bias[a]))
-                    .then(a.cmp(&b))
-            };
-            ids.select_nth_unstable_by(k, cmp);
-            ids.truncate(k);
-            ids.sort_unstable_by(cmp);
-            let scale = 1.5 / ids.iter().map(|&i| row[i]).sum::<f32>();
-            let weights: Row = ids.iter().map(|&i| row[i] * scale).collect();
-            routes.push((ids, weights));
+        let n = x.len() / H;
+        assert_eq!(g.project_rows(&self.w["ffn.gate"], x, 1), n * experts);
+        if !g.paths.shortlist || n < GROUP_MIN || (experts, k) != (384, 6) {
+            return g
+                .y
+                .get(n * experts)
+                .chunks_exact_mut(experts)
+                .map(|row| Self::choose(row, bias, k))
+                .collect();
         }
-        let dst = if g.paths.resident && routes.len() >= GROUP_MIN {
+        // Keep x intact for the shared FFN. The extra candidate lets the
+        // host detect a close cutoff before using the compact result.
+        let width = 2 * (k + 1);
+        g.tmp.put(bias);
+        let offset = std::mem::size_of_val(bias.as_slice());
+        assert!(offset + n * width * 4 <= g.tmp.1);
+        unsafe {
+            ck(gate_shortlist(
+                g.y.0,
+                g.tmp.0,
+                g.tmp.0.add(offset),
+                n as i32,
+            ));
+        }
+        let packed = g.tmp.get(experts + n * width);
+        packed[experts..]
+            .chunks_exact(width)
+            .enumerate()
+            .map(|(i, p)| {
+                let mut items = [(0usize, 0f32); 7];
+                for (item, pair) in items.iter_mut().zip(p.chunks_exact(2)) {
+                    *item = (pair[0] as usize, Self::score(pair[1]));
+                }
+                let score = |(j, s): (usize, f32)| s + bias[j];
+                items.sort_unstable_by(|&a, &b| score(b).total_cmp(&score(a)).then(a.0.cmp(&b.0)));
+                let margin = score(items[k - 1]) - score(items[k]);
+                let scale = items[k - 1].1.max(items[k].1).max(1.);
+                if !margin.is_finite() || margin <= 32. * f32::EPSILON * scale {
+                    let mut row = vec![0.; experts];
+                    unsafe {
+                        ck(cudaMemcpy(
+                            row.as_mut_ptr() as Ptr,
+                            g.y.0.add(i * experts * 4),
+                            experts * 4,
+                            2,
+                        ));
+                    }
+                    return Self::choose(&mut row, bias, k);
+                }
+                let scale = 1.5 / items[..k].iter().map(|p| p.1).sum::<f32>();
+                items[..k].iter().map(|&(j, s)| (j, s * scale)).unzip()
+            })
+            .collect()
+    }
+    fn ffn(&self, g: &Gpu, x: &[f32], pool: &mut Pool) -> Row {
+        pool.pressure();
+        let k = if self.id < 40 { 6 } else { 3 };
+        #[cfg(test)]
+        let guesses = if let Some(forecast) = &mut pool.forecast {
+            forecast.predict(self, g, x)
+        } else {
+            Vec::new()
+        };
+        let routes = self.route(g, x, k);
+        #[cfg(test)]
+        if let Some(forecast) = &mut pool.forecast {
+            forecast.observe(self.id, &guesses, &routes, &pool.slots);
+        }
+        let verify = g.paths.verify && routes.len() <= VERIFY_MAX && pool.limit >= k * routes.len();
+        let dst = if verify && g.paths.resident && g.paths.defer_shared {
+            Destination::Deferred
+        } else if g.paths.resident && routes.len() >= GROUP_MIN {
             Destination::Device
         } else {
             Destination::Host
         };
         let mut out = self.shared_ffn(g, x, dst);
         let begin = pool.work.as_ref().map(|_| Instant::now());
-        if g.paths.verify && routes.len() <= VERIFY_MAX && pool.limit >= k * routes.len() {
+        if verify {
             self.verify(g, pool, x, &routes, &mut out);
         } else if routes.len() < GROUP_MIN {
             self.serial(g, pool, x, &routes, &mut out);
@@ -108,7 +179,7 @@ impl Layer {
         out
     }
 
-    fn verify(&self, g: &Gpu, pool: &mut Pool, x: &[f32], routes: &[Route], out: &mut [f32]) {
+    fn verify(&self, g: &Gpu, pool: &mut Pool, x: &[f32], routes: &[Route], out: &mut Row) {
         let k = routes[0].0.len();
         // Each unique slot is touched once and stays newer than every
         // eviction candidate until this launch is queued. Subsequent
@@ -130,16 +201,44 @@ impl Layer {
             work.routes += indices.len();
             work.duplicates += indices.len() - unique.len();
         }
-        let mut slots = Vec::with_capacity(unique.len());
-        for group in unique.chunks(6) {
-            slots.extend(pool.fetch(&self.src, self.id, group));
-        }
+        let slots = if g.paths.batch && unique.len() > READ_GROUP {
+            // Touch resident slots before any eviction. Each slot stays
+            // newer than every possible victim until this launch.
+            let mut slots = vec![std::ptr::null_mut(); unique.len()];
+            let mut order: Vec<_> = (0..unique.len()).collect();
+            order.sort_by_key(|&i| !pool.slots.contains_key(&(self.id * 384 + unique[i])));
+            let hot =
+                order.partition_point(|&i| pool.slots.contains_key(&(self.id * 384 + unique[i])));
+            for part in [&order[..hot], &order[hot..]] {
+                for batch in part.chunks(READ_GROUP) {
+                    let ids: Vec<_> = batch.iter().map(|&i| unique[i]).collect();
+                    for (&index, ptr) in batch.iter().zip(pool.fetch(&self.src, self.id, &ids)) {
+                        slots[index] = ptr;
+                    }
+                }
+            }
+            slots
+        } else {
+            unique
+                .chunks(READ_GROUP)
+                .flat_map(|group| pool.fetch(&self.src, self.id, group))
+                .collect()
+        };
         let ptrs: Vec<_> = indices.into_iter().map(|i| slots[i]).collect();
+        if out.is_empty() {
+            // The staging buffers never alias y. Finish its readback before
+            // the routed kernel reuses it on the same stream.
+            *out = g.y.get(x.len());
+        }
         if !g.paths.resident {
             g.x.put(x);
         }
         unsafe {
-            ck(verify_routes(
+            let launch = match pool.quant {
+                Quant::Fixed => fixed_routes,
+                Quant::Rans => verify_routes,
+            };
+            ck(launch(
                 ptrs.as_ptr(),
                 weights.as_ptr(),
                 g.x.0,
@@ -160,15 +259,28 @@ impl Layer {
             let ptrs = pool.fetch(&self.src, self.id, ids);
             g.x.put(&x[i * H..(i + 1) * H]);
             unsafe {
-                ck(route_n(
-                    ptrs.as_ptr(),
-                    weights.as_ptr(),
-                    g.x.0,
-                    g.tmp.0,
-                    g.y.0,
-                    g.bad.0,
-                    ids.len() as i32,
-                ))
+                if pool.quant == Quant::Fixed {
+                    ck(fixed_routes(
+                        ptrs.as_ptr(),
+                        weights.as_ptr(),
+                        g.x.0,
+                        g.tmp.0,
+                        g.y.0,
+                        g.bad.0,
+                        ids.len() as i32,
+                        1,
+                    ));
+                } else {
+                    ck(route_n(
+                        ptrs.as_ptr(),
+                        weights.as_ptr(),
+                        g.x.0,
+                        g.tmp.0,
+                        g.y.0,
+                        g.bad.0,
+                        ids.len() as i32,
+                    ))
+                }
             }
             for (a, v) in out[i * H..].iter_mut().zip(g.y.get(H)) {
                 *a += v
@@ -219,7 +331,11 @@ impl Layer {
                     g.x.put(&input);
                 }
                 unsafe {
-                    ck(expert_group(
+                    let launch = match pool.quant {
+                        Quant::Fixed => fixed_group,
+                        Quant::Rans => expert_group,
+                    };
+                    ck(launch(
                         g.h,
                         p,
                         if g.paths.resident { dst } else { g.x.0 },
@@ -265,13 +381,17 @@ impl Layer {
         pos: usize,
     ) {
         let start = pool.work.as_ref().map(|_| Instant::now());
-        let (x, m) = self.att.before(g, h, pre);
-        let y = self.attention(g, &x, pos, sh);
+        #[cfg(test)]
+        if let Some(log) = &mut pool.audit {
+            log.extend([0, self.id as u16, (h.len() / HC) as u16]);
+        }
+        let (x, m) = self.att.before(g, h, pre, pool.work.as_mut());
+        let y = self.attention(g, &x, pos, sh, pool.work.as_mut());
         Mix::after(h, &m, &y);
         if let (Some(t), Some(profile)) = (start, &mut pool.work) {
             profile.attention_us += t.elapsed().as_micros() as u64;
         }
-        let (x, m) = self.ff.before(g, h, pre);
+        let (x, m) = self.ff.before(g, h, pre, pool.work.as_mut());
         let y = self.ffn(g, &x, pool);
         Mix::after(h, &m, &y);
         if (LAST_SOURCE..TARGET_LAYERS).contains(&self.id) {

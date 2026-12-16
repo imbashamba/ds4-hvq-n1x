@@ -1,18 +1,20 @@
-# Manage the native N1X CLI and resident GGUF endpoint.
+# Manage the native N1X CLI and resident servers.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'build', 'prepare', 'test', 'run', 'start', 'stop', 'help')]
+    [ValidateSet('status', 'build', 'prepare', 'test', 'bench', 'run', 'start', 'stop', 'help')]
     [string]$Action = 'status',
     [Parameter(Position = 1)]
     [string]$Prompt,
-    [ValidateSet('ds41f','ds41f-1017','ds41f-1214', 'qwen38fn-best')]
+    [ValidateSet('ds41f','ds41f-1017','ds41f-1214','ds41f-1214-2.19', 'qwen38fn-best')]
     [string]$Profile = 'qwen38fn-best',
     [string]$Model = "$HOME/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/unsloth/UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
     [ValidateSet('cuda', 'cpu')]
     [string]$Backend = 'cuda',
     [ValidateRange(1, 2147483647)]
     [int]$MaxTokens = 64,
+    [ValidatePattern('^(none|minimal|low|medium|high|xhigh|max|[1-9][0-9]?|100)$')]
+    [string]$ReasoningEffort,
     [ValidateRange(1, 2147483647)]
     [int]$Context = 512,
     [ValidateRange(1, 2147483647)]
@@ -36,47 +38,92 @@ $stcExe = Join-Path $PSScriptRoot 'target/stc-test/ds4-stc.exe'
 $stcLog = Join-Path $PSScriptRoot 'target/stc-test/server.stderr.log'
 $stcUrl = 'http://127.0.0.1:8081'
 $stcResident = @(Get-Process -Name ds4-stc -ErrorAction SilentlyContinue)
-$requestedProfile = $Profile
-if ($Profile -eq 'ds41f-1017') { $Profile = 'ds41f' }
-if ($Profile -ne 'ds41f-1214' -and $stcResident -and $Action -in @('start','test','run')) {
+$qwenServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
+$ggufServer = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
+
+function Get-N1xOwners {
+    # Match the executable and its serving mode even while the model is loading.
+    $filter = "Name = 'ds4-stc.exe' OR Name = 'ds4-server.exe' OR Name = 'ds4-gguf-server.exe'"
+    foreach ($item in Get-CimInstance Win32_Process -Filter $filter) {
+        $cmd = $item.CommandLine
+        if (!$cmd) { continue }
+        if ($item.ExecutablePath -eq $stcExe) {
+            if ($cmd -notmatch '^(?:"[^"]+"|\S+)\s+(?<fixed>--stc2\s+)?(?:--reasoning-effort\s+\S+\s+)?serve\s+') { continue }
+            $name = if ($Matches.fixed) { 'ds41f-1214-2.19' } else { 'ds41f-1214' }
+        } elseif ($item.ExecutablePath -eq $qwenServer) {
+            if ($cmd -notmatch '(?:^|\s)--profile\s+"?qwen38fn-best"?(?:\s|$)') { continue }
+            $name = 'qwen38fn-best'
+        } elseif ($item.ExecutablePath -eq $ggufServer) {
+            # A native wrapper can own a GGUF child. Only count the parent.
+            if ($cmd -match '(?:^|\s)--native-(?:profile|one-shot)(?:\s|$)') { continue }
+            $name = 'ds41f-1017'
+        } else { continue }
+        [pscustomobject]@{ Profile=$name; ProcessId=$item.ProcessId; ExecutablePath=$item.ExecutablePath }
+    }
+}
+
+$owners = @()
+if ($Action -notin @('help','prepare')) { $owners = @(Get-N1xOwners) }
+if ($Action -in @('status','stop') -and !$PSBoundParameters.ContainsKey('Profile')) {
+    if ($owners.Count -gt 1) { throw 'Multiple N1X servers found. Specify -Profile.' }
+    if ($owners.Count -eq 1) { $Profile = $owners[0].Profile }
+    elseif ($Action -eq 'stop') { 'No resident N1X server is running in this checkout.'; return }
+}
+$fixedStc = $Profile -in @('ds41f','ds41f-1214-2.19')
+$isStc = $fixedStc -or $Profile -eq 'ds41f-1214'
+if ($ReasoningEffort -and (!$isStc -or $Action -notin @('start','run'))) {
+    throw 'Use -ReasoningEffort with start or run for a 1214 profile.'
+}
+if (!$isStc -and $Action -eq 'bench') { throw 'Select a 1214 profile for the 8K benchmark.' }
+if (!$isStc -and $stcResident -and $Action -in @('start','test','run')) {
     throw 'Stop the 1214 process before loading a different model.'
 }
-if ($Profile -eq 'ds41f-1214' -and $Action -ne 'help') {
+if ($isStc -and $Action -ne 'help') {
     if (!$PSBoundParameters.ContainsKey('Model')) {
         $Model = Join-Path $HOME 'models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant'
     }
-    if (!$PSBoundParameters.ContainsKey('Context')) { $Context = 16384 }
-    if ($Backend -ne 'cuda' -or $Context -gt 16384 -or $MaxSeqs -gt 1 -or $DraftModel -or
+    if (!$PSBoundParameters.ContainsKey('Context')) { $Context = 262144 }
+    $replyLimit = if ($PSBoundParameters.ContainsKey('MaxTokens')) { $MaxTokens } else { 'auto' }
+    if ($Backend -ne 'cuda' -or $Context -gt 262144 -or $MaxSeqs -gt 1 -or $DraftModel -or
         (@('LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) })) {
-        throw '1214 STC supports CUDA, one sequence, up to 16384 positions and the embedded DSpark drafter.'
+        throw '1214 STC supports CUDA, one sequence, up to 262144 positions and the embedded DSpark drafter.'
     }
-    $modelId = 'DeepSeek-V4.1-Flash-1214-STC-1.5'
-    function Test-StcReady {
+    $modelId = if ($fixedStc) { 'DeepSeek-V4.1-Flash-1214-STC2-2.19' } else { 'DeepSeek-V4.1-Flash-1214-STC-1.5' }
+    $formatArgs = @()
+    if ($fixedStc) { $formatArgs += '--stc2' }
+    if ($ReasoningEffort) { $formatArgs += @('--reasoning-effort', $ReasoningEffort.ToLowerInvariant()) }
+    function Get-StcModel {
         try {
-            return (Invoke-RestMethod "$stcUrl/v1/models" -TimeoutSec 2).data.id -contains $modelId
-        } catch { return $false }
+            (Invoke-RestMethod "$stcUrl/v1/models" -TimeoutSec 2).data | Where-Object { $_.id -eq $modelId }
+        } catch { return $null }
     }
-    $owner = @(Get-CimInstance Win32_Process -Filter "Name = 'ds4-stc.exe'" | Where-Object {
-        $_.ExecutablePath -eq $stcExe -and $_.CommandLine -match '\sserve\s'
-    })
+    $ownerProfile = if ($fixedStc) { 'ds41f-1214-2.19' } else { 'ds41f-1214' }
+    $owner = @($owners | Where-Object Profile -eq $ownerProfile)
     switch ($Action) {
         'status' {
+            $active = if ($owner.Count) { Get-StcModel }
             [pscustomobject]@{
                 Profile=$Profile
+                ModelId=$modelId
                 Target=$Model
                 Executable=$stcExe
                 Built=(Test-Path -LiteralPath $stcExe)
                 ServerPid=$owner.ProcessId -join ', '
                 Endpoint="$stcUrl/v1"
-                Ready=($owner.Count -gt 0 -and (Test-StcReady))
+                Ready=($null -ne $active)
+                ReasoningEffort=$active.default_reasoning_effort
                 ServerLog=$stcLog
             }
             return
         }
         'stop' {
+            if (!$owner.Count) { "No resident $Profile server is running."; return }
             foreach ($item in $owner) {
                 $proc = Get-Process -Id $item.ProcessId
-                if ($proc.Path -eq $stcExe) { Stop-Process -InputObject $proc; $proc.WaitForExit() }
+                if ($proc.Path -ne $stcExe) { throw 'The server process changed. Check status.' }
+                Stop-Process -InputObject $proc
+                $proc.WaitForExit()
+                "Stopped $ownerProfile (PID $($item.ProcessId))."
             }
             return
         }
@@ -89,16 +136,16 @@ if ($Profile -eq 'ds41f-1214' -and $Action -ne 'help') {
         }
     }
     if ($Action -eq 'start' -and $owner.Count) {
-        if (@('Model','Context','MtpMode','MtpDraft','MaxTokens') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
-            throw 'Stop the running 1214 server before changing options.'
+        if (@('Model','Context','MtpMode','MtpDraft','MaxTokens','ReasoningEffort') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            throw "Run .\ds4-n1x.ps1 stop -Profile $Profile before changing launch options."
         }
-        if (Test-StcReady) { "Ready: $stcUrl/v1/models"; return }
+        if (Get-StcModel) { "Ready: $stcUrl/v1/models"; return }
         throw "Already starting. See $stcLog"
     }
     if ($stcResident -or (Get-Process -Name ds4,ds4-server,ds4-gguf-server -ErrorAction SilentlyContinue)) {
         throw 'Stop the current model process before loading 1214.'
     }
-    if (!(Test-Path -LiteralPath $stcExe)) { throw 'Run .\ds4-n1x.ps1 build -Profile ds41f-1214 first.' }
+    if (!(Test-Path -LiteralPath $stcExe)) { throw "Run .\ds4-n1x.ps1 build -Profile $Profile first." }
     $Model = (Resolve-Path -LiteralPath $Model).Path
     $depth = if ($MtpMode -eq 'off') { 0 } else { $MtpDraft }
     $previousPath = $env:Path
@@ -106,17 +153,18 @@ if ($Profile -eq 'ds41f-1214' -and $Action -ne 'help') {
         $env:Path = "$env:CUDA_PATH/bin/arm64;$previousPath"
         if ($Action -eq 'start') {
             if (Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue) { throw 'Port 8081 is in use.' }
-            $proc = Start-Process -FilePath $stcExe -ArgumentList @('serve',('"{0}"' -f $Model),$depth,$Context,$MaxTokens) -WindowStyle Hidden -PassThru -RedirectStandardError $stcLog
+            $serveArgs = $formatArgs + @('serve',('"{0}"' -f $Model),$depth,$Context,$replyLimit)
+            $proc = Start-Process -FilePath $stcExe -ArgumentList $serveArgs -WindowStyle Hidden -PassThru -RedirectStandardError $stcLog
             Write-Host "Starting $modelId (PID $($proc.Id), draft depth $depth). Log: $stcLog"
             for ($attempt=0; $attempt -lt 180; $attempt++) {
                 if ($proc.HasExited) { throw "STC server exited. See $stcLog" }
-                if (Test-StcReady) { "Ready: $stcUrl/v1/models"; return }
+                if (Get-StcModel) { "Ready: $stcUrl/v1/models"; return }
                 Start-Sleep -Seconds 1
             }
             throw "Server still loading. See $stcLog"
         }
         if ($Action -eq 'run' -and !$Prompt) { throw 'Supply a prompt with -Prompt.' }
-        & $stcExe $Action $Model $depth $Context $MaxTokens $Prompt
+        & $stcExe @formatArgs $Action $Model $depth $Context $replyLimit $Prompt
         if ($LASTEXITCODE) { throw "STC $Action failed ($LASTEXITCODE)." }
         return
     } finally { $env:Path = $previousPath }
@@ -127,12 +175,14 @@ if ($PSBoundParameters.ContainsKey('MaxSeqs') -and $Action -ne 'start') {
 $Backend = $Backend.ToLowerInvariant()
 if ($PSBoundParameters.ContainsKey('MtpMode') -and $Action -ne 'start') { throw 'Choose -MtpMode at startup.' }
 if (($DraftModel -or $PSBoundParameters.ContainsKey('MtpDraft')) -and
-    ($Profile -ne 'ds41f' -or $Action -ne 'start')) { throw 'Choose DSpark settings with start -Profile ds41f.' }
+    ($Profile -ne 'ds41f-1017' -or $Action -ne 'start')) { throw 'Choose external DSpark settings with start -Profile ds41f-1017.' }
 $exe = Join-Path $PSScriptRoot 'target/n1x/ds4.exe'
-$server = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
+$server = $ggufServer
 $url = 'http://127.0.0.1:8081'
 $log = Join-Path $PSScriptRoot 'target/n1x/http.stderr.log'
 $qwen = $Profile -eq 'qwen38fn-best'
+# The GGUF executable uses its original internal name for 1017.
+$ggufProfile = if ($qwen) { $Profile } else { 'ds41f' }
 $loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 if ($loopOptions -and (!$qwen -or $Action -ne 'start')) { throw 'Use loop settings with start -Profile qwen38fn-best.' }
 if ($LoopPasses -eq '1' -and $LoopCD -ne 0) { throw 'LoopCD needs at least two passes.' }
@@ -140,7 +190,7 @@ $LoopPasses = $LoopPasses.ToLowerInvariant()
 if ($LoopPasses -like 'auto*' -and $MaxSeqs -gt 1) { throw 'Automatic depth needs one slot.' }
 $modelId = 'DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS'
 if ($qwen) {
-    $server = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
+    $server = $qwenServer
     $log = Join-Path $PSScriptRoot 'target/n1x/qwen38fn-best.stderr.log'
     $modelId = 'qwen/qwen38fn-best'
     if (!$PSBoundParameters.ContainsKey('Model')) {
@@ -150,22 +200,13 @@ if ($qwen) {
     }
 }
 function Get-ResidentServer([switch]$OtherProfile) {
-    if ($OtherProfile) {
-        if ($qwen) {
-            $qwen = $false
-            $server = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
-        } else {
-            $qwen = $true
-            $server = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
-        }
-    }
-    $name = [IO.Path]::GetFileName($server)
-    foreach ($candidate in Get-CimInstance Win32_Process -Filter "Name = '$name'") {
-        if ($candidate.ExecutablePath -ne $server) { continue }
-        if ($qwen) {
-            if ($candidate.CommandLine -notmatch '(?:^|\s)--profile\s+"?qwen38fn-best"?(?:\s|$)') { continue }
-        } elseif ($candidate.CommandLine -match '(?:^|\s)--native-(?:profile|one-shot)(?:\s|$)') { continue }
-        Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+    $target = if ($OtherProfile) {
+        if ($qwen) { $ggufServer } else { $qwenServer }
+    } else { $server }
+    foreach ($candidate in $owners) {
+        if ($candidate.ExecutablePath -ne $target) { continue }
+        $proc = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
+        if ($proc -and $proc.Path -eq $target) { $proc }
     }
 }
 function Test-ProfileReady {
@@ -176,7 +217,7 @@ function Test-ProfileReady {
 }
 if (!$qwen -and $PSBoundParameters.ContainsKey('Profile') -and $PSBoundParameters.ContainsKey('Model') -and
     $Action -in @('start', 'run', 'test', 'status')) {
-    & $exe --profile $Profile -m $Model --identify | Out-Host
+    & $exe --profile $ggufProfile -m $Model --identify | Out-Host
     if ($LASTEXITCODE) { throw 'Model does not match the selected profile.' }
 }
 if ($Action -in @('run','start','test','build') -and (Get-ResidentServer -OtherProfile)) {
@@ -235,23 +276,32 @@ switch ($Action) {
 .\ds4-n1x.ps1 build -Profile ds41f-1214   Build the Windows ARM64 STC host
 .\ds4-n1x.ps1 start -Profile ds41f-1214   Experimental STC 1.5 text server with embedded DSpark
 .\ds4-n1x.ps1 test -Profile ds41f-1214    Run four greedy answer checks
-.\ds4-n1x.ps1 start -Profile ds41f-1017   Same GGUF profile as ds41f
-.\ds4-n1x.ps1 status                       Show the selected profile, target, and server readiness
+.\ds4-n1x.ps1 start -Profile ds41f-1214-2.19  Experimental fixed STC2 text server with embedded DSpark
+.\ds4-n1x.ps1 bench -Profile ds41f-1214-2.19  8K retrieval, reuse and 128-token decode (also accepts ds41f-1214)
+.\ds4-n1x.ps1 start -Profile ds41f        Alias for ds41f-1214-2.19
+.\ds4-n1x.ps1 start -Profile ds41f-1017   Original GGUF server for tools and multiple slots
+.\ds4-n1x.ps1 status                       Detect the running server or check a specific -Profile
 .\ds4-n1x.ps1 start                        Serve Qwen3.8 Flash Next on localhost:8081
 .\ds4-n1x.ps1 start -LoopPasses auto       Stock direct answers, two passes for thinking (one slot)
 .\ds4-n1x.ps1 start -LoopPasses 3          Fixed three passes with the T3 adapter
-.\ds4-n1x.ps1 stop                         Release the resident model and GPU cache
+.\ds4-n1x.ps1 stop                         Stop the active server in this checkout or specify -Profile
 .\ds4-n1x.ps1 prepare -Profile qwen38fn-best   Convert the W4 target, PLE and DFlash2 for native serving
 .\ds4-n1x.ps1 build                        Build the native hosts and run model-free smoke checks
-.\native\windows\build.ps1 -GgufServerOnly   Build the standalone DeepSeek server for start -Profile ds41f
+.\native\windows\build.ps1 -GgufServerOnly   Build the standalone DeepSeek server for start -Profile ds41f-1017
 .\ds4-n1x.ps1 test                         Test the resident HTTP server, or the CLI when stopped
 .\ds4-n1x.ps1 run "What is two plus two?"  Generate one answer and exit
 
-The default profile is qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
+Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
-Start, run and test accept -Backend cuda|cpu and -Model <first-shard.gguf>.
-Start accepts -MaxSeqs and -Context. DeepSeek defaults to three slots of 250,000 tokens each. Qwen shares context across slots.
+The 1214 profiles use CUDA, a single text sequence and embedded DSpark.
+Start and run default to high reasoning (75). Use -ReasoningEffort none, low, high, max or 1-100.
+An API reasoning_effort overrides the server default for one request.
+They default to 262144 total tokens. Replies can use all remaining context unless you set -MaxTokens.
+GGUF start, run and test accept -Backend cuda|cpu and -Model <first-shard.gguf>.
+Start accepts -MaxSeqs and -Context. Qwen shares context across slots.
+
+The following GGUF settings apply to ds41f-1017, which defaults to three slots of 250,000 tokens each.
 DeepSeek CUDA start detects the 1017 DSpark Q8_0 GGUF beside the target quant directory.
 The DSpark confidence cutoff defaults to 0.55. Set LLAMA_ARG_SPEC_DRAFT_P_MIN=0 to disable the cutoff.
 With the default DSpark profile, one active prompt can share reads across up to four 2048-row tiles. Set DS4_N1X_LAYER_SWEEP=0 to disable.
@@ -279,7 +329,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             $ready = Test-ProfileReady
         }
         [pscustomobject]@{
-            Profile = $requestedProfile
+            Profile = $Profile
             ServerPid = @($resident | Select-Object -ExpandProperty Id) -join ', '
             Endpoint = "$url/v1"
             Ready = $ready
@@ -456,7 +506,7 @@ if (Get-ResidentServer) {
 }
 if ($qwen) {
     $promptText = if ($Action -eq 'test') { 'What is two plus two? Reply with just the digit.' } else { $Prompt }
-    & $exe --profile $Profile -m $Model --backend $Backend --ctx $Context --nothink --temp 0 -n $MaxTokens -p $promptText
+    & $exe --profile $ggufProfile -m $Model --backend $Backend --ctx $Context --nothink --temp 0 -n $MaxTokens -p $promptText
     exit $LASTEXITCODE
 }
 if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Run .\ds4-n1x.ps1 build first.' }

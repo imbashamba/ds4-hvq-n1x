@@ -1,8 +1,8 @@
 # DeepSeek V4.1 Flash 1214 STC on Windows ARM64
 
-Experimental N1X profile based on `0a88925b`. Rust owns the text graph,
+Experimental N1X profiles based on `0a88925b`. Rust owns the text graph,
 tokenization, cache, generation and localhost HTTP. CUDA 13.5 runs the
-matrix operations, rANS decoder, routed experts, sparse attention and
+matrix operations, rANS and fixed-width decoders, routed experts, sparse attention and
 index scoring. No Python process, conversion or additional drafter download
 is required for inference.
 
@@ -11,39 +11,171 @@ is required for inference.
 Use ARM64 Rust, Visual Studio with ARM64 C++ tools and CUDA 13.5. Keep
 the [OhRats checkpoint](https://huggingface.co/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant)
 under `$HOME/models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant`, or pass
-`-Model` with that directory. The expected layout is shards 1–46 under
-`stc-1.5`, shards 47–48 under `stc2-2.19`, and the official 1214
-`config.json`, `tokenizer.json` and `chat_template.jinja` under `base`.
-Run only one model at a time.
+`-Model` with that parent directory. Both profiles require the official
+1214 `config.json`, `tokenizer.json` and `chat_template.jinja` under `base`.
+Run only one model at a time. One build supports both profiles.
+
+| Profile | Shards | Wire model ID |
+| --- | --- | --- |
+| `ds41f-1214` | 1–46 in `stc-1.5`, 47–48 in `stc2-2.19` | `DeepSeek-V4.1-Flash-1214-STC-1.5` |
+| `ds41f` or `ds41f-1214-2.19` | 1–48 in `stc2-2.19` | `DeepSeek-V4.1-Flash-1214-STC2-2.19` |
 
 ```powershell
-.\ds4-n1x.ps1 build -Profile ds41f-1214
-.\ds4-n1x.ps1 test -Profile ds41f-1214
-.\ds4-n1x.ps1 run -Profile ds41f-1214 -Prompt 'Capital of France?'
-.\ds4-n1x.ps1 start -Profile ds41f-1214 -MtpMode on -MtpDraft 3
-.\ds4-n1x.ps1 status -Profile ds41f-1214
-pwsh -NoProfile -File tests/stc_1214/live.ps1
-.\ds4-n1x.ps1 stop -Profile ds41f-1214
+$variant = 'ds41f'
+.\ds4-n1x.ps1 build -Profile $variant
+.\ds4-n1x.ps1 test -Profile $variant
+.\ds4-n1x.ps1 bench -Profile $variant
+.\ds4-n1x.ps1 start -Profile $variant
+.\ds4-n1x.ps1 status -Profile $variant
+pwsh -NoProfile -File tests/stc_1214/live.ps1 -Profile $variant
+pwsh -NoProfile -File tests/stc_1214/quality.ps1 -Profile $variant
+.\ds4-n1x.ps1 stop -Profile $variant
 ```
 
-The wire model ID is `DeepSeek-V4.1-Flash-1214-STC-1.5`.
+Pass the selected profile name or its wire ID in chat requests.
 Use `http://127.0.0.1:8081/v1` as the OpenAI base URL. The host offers
 `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`.
-Requests run serially. Chat accepts plain system, user and assistant turns
-ending with a user message. Streaming uses SSE. The server defaults to
-temperature 1, top-p 0.95 and 64 generated tokens. Pass `temperature: 0`
+Requests run serially. See [cold and warm timings with one and three clients](../../../docs/evidence/experiments/n1x-1017-vs-1214.md).
+Chat accepts text and function calls, ending with
+a user message or tool result. Streaming uses SSE. The server defaults to
+temperature 1 and top-p 0.95. Pass `temperature: 0`
 for greedy decoding. One-shot CLI and answer tests are greedy.
 
-The native test path supports non-thinking text, a single live prefix and
-up to 16,384 positions including output. At this bound all compressed
-candidate blocks fit the 2,048 × 8 shortlist. Indexers retain up to 512
-compressed rows, and each layer also reads its causal 128-token window.
+OpenCode uses `ds4-drm-rs/DeepSeek-V4.1-Flash-1214-STC2-2.19`.
+With `stream_options.include_usage`, the last chunk before
+`[DONE]` reports token counts and prefix reuse. OpenCode 2.5.1 sent
+`max_completion_tokens: 32000` even with no output limit in this config.
+
+Both 1214 profiles default to 262,144 positions for the rendered prompt
+and output combined. With no explicit limit, replies can use all remaining
+positions. An API `max_completion_tokens` or `max_tokens` value takes
+precedence over the launcher's optional `-MaxTokens` default. The server
+rejects requests that exceed the available context or 16 MiB body limit.
+
+## Function calls
+
+Send OpenAI function definitions in `tools`. Omit `tool_choice` or use
+`auto` to allow calls. Use `none` to disable them. Forced choices are
+unsupported. The official 1214 template renders the definitions and
+prior calls. The [Rust parser](tools.rs) holds a DSML block until the
+model finishes. The two newlines before the block belong to the template.
+JSON and SSE omit that separator from prose so replay adds it only once.
+Both return `tool_calls` with IDs, names,
+JSON argument strings and a `tool_calls` finish reason. Partial calls
+are never dispatched. A malformed block or unknown function returns
+an error.
+
+The client validates arguments, handles permissions and runs the tool.
+Send the assistant message back with one `role: tool` text result per
+call, matching its `tool_call_id`. Preserve `reasoning_content` when
+present. The server runs no commands. Test a running 2.19 server with
+`python tests/stc_1214/tools.py`. The test supplies a fixed clock value.
+At effort 90 on STC2 2.19, JSON and SSE returned the declared call.
+Returning the streamed message and result reused all 323 prior tokens.
+Only the 16 new tokens required prefill (1.35 s).
+
+## Reasoning controls
+
+Both profiles default to High (75) for chat and one-shot generation.
+Pass `-ReasoningEffort` to `start` or `run` to change it. Check
+`default_reasoning_effort` at `GET /v1/models`. A request's top-level
+`reasoning_effort` overrides the server default. Omitted or null uses
+the server default. Effort changes the prompt, so switching levels may
+require fresh prefill. The value describes thoroughness in the
+[1214 template](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/chat_template.jinja).
+
+| OpenCode suffix | API and launcher values | Template |
+| --- | --- | --- |
+| `#none` | `none` | Direct answer |
+| `#low` | `minimal`, `low` | 50 |
+| `#medium`, `#high` | `medium`, `high`, `xhigh` | 75 |
+| `#max` | `max` | 100 |
+| | Integer from 1 to 100 | Exact value |
+
+Select the variant in OpenCode or append it to the model ID.
+`opencode run --thinking` shows the reasoning separately. In JSON and
+SSE, `reasoning_content` carries thinking and `content` carries the final
+answer. The one-shot launcher prints only the final answer. Both phases
+share the reply budget. If it runs out during thinking, `finish_reason`
+is `length` and the answer is empty. Usage includes
+`completion_tokens_details.reasoning_tokens`. The closing delimiter
+counts toward total completion tokens. Short answer checks, the 8K
+benchmark and the historical quality suite explicitly use direct answers.
+
+## Context storage
+
+The native test path supports one live text prefix.
+Above 16,384 keys, layer 20 selects 2,048 eight-key blocks per query,
+pinning the newest visible block. Layers 24, 28, 32 and 36 rescore
+those candidates. Indexers retain up to 512 compressed rows, and each
+layer also reads its causal 128-token window. The four FP32 compressed
+banks use about 1.56 GiB at full capacity. Raw history trims in chunks,
+keeping at least 4,096 recent rows after trimming. Earlier edits can
+require fresh prefill. The score buffer stays bounded at 128 MiB.
 It uses FP32 activations, index scoring and KV. It does not implement the
-publisher's simulated low-precision activations, vision, tool calls, disk KV,
-parallel banks or the full production serving contract. `ds41f` and
-`ds41f-1017` both select the existing 1017 GGUF profile.
+publisher's simulated low-precision activations, vision, disk KV,
+parallel banks or the full production serving contract. Use
+`ds41f-1017` for the original 1017 GGUF server. The short name changes
+in the N1X PowerShell launcher and the STC2 HTTP API. The separate
+GGUF executable retains its legacy internal profile name.
+
+## Long context checks
+
+On N1X, CUDA 13.5, base `f68286bc` plus these changes, `ds41f` reported
+262,144 positions and three draft tokens. A request without a token
+limit stopped naturally after 148 tokens. The 16,977-token ledger
+returned `72519` on first send, resend and continuation. Prefill took
+184.26 s, 0.28 s and 1.73 s respectively. The last two requests reused
+16,976 and 16,979 tokens. Repeat with the running server using
+`pwsh -NoProfile -File tests/stc_1214/live_long.ps1 -Profile ds41f -Extended`.
+
+The GPU test `long_rank` checks selection at 262,144 synthetic keys
+against the [reference algorithm](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/inference/model.py#L570).
+Full-window generation and retrieval remain untested. The 8K speed
+comparisons below used a 16,384-token context.
+
+### Sparse index selection
+
+`DS4_STC_SELECT=1` enables [CUDA selection](select.cuh). This is the
+default on STC2 2.19. STC-1.5 retains CPU selection. Use `0` to disable
+the CUDA selector. Only tiles of at least 32 queries with more
+than 512 keys qualify. The host still builds layer 20's 2,048-block
+shortlist beyond 16,384 keys. Subsequent selectors can use that map
+directly. Narrow verification and decode stay on the CPU selection path.
+
+The rank kernel produces the same FP32 scores. Four byte histograms
+determine the cutoff in Rust `total_cmp` order. A scan emits winners and
+the earliest ties in increasing key order. The 512 IDs per query reuse
+the consumed query buffer. No additional persistent GPU allocation.
+
+With `DS4_STC_PROFILE=1`, `rank_us` includes ranking, any device selection
+and readback. `select_us` covers host processing after readback. Sum them
+for a fair comparison. `index_bytes` counts logical readback, separate
+from SSD traffic. Run ignored tests `index_screen`, `filtered_selection`
+and `long_rank` serially on an idle GPU. The
+[N1X comparison](../../../docs/evidence/experiments/n1x-1214-select.md)
+measured 630 to 72 MiB of index readback and 2.68 to 2.12 s for ranking
+and selection on the 8K ledger. Total prefill varied more than this saving.
 
 ## Execution
+
+The [publisher's packer](https://github.com/OhRats-Technologies/stcquant/blob/d9540abddae17736971b36685ff13ce941e14b71/scripts/hf_job_dsv41_pack_stc2.py)
+stores each fixed-width expert matrix as eight planes of 32-bit words,
+one signed FP16 scale and one starting state per 128 weights. The
+[CUDA decoder](fixed.cuh) walks the trellis, checks the closing state
+and uses the 128-wide transform. Engram keeps its row-contiguous layout.
+The dense trunk uses native BF16 and FP8 E4M3 with 32 × 32 E8M0 scales.
+It expands to FP32 at load. The expert cache retains packed weights.
+
+The direct reader fetches three spans per STC2 expert and two per rANS
+expert. Two intervening shape tensors stay in the fixed code span to
+avoid a host copy. A fixed slot occupies 9,676,816 bytes including those
+16 bytes. An rANS slot occupies 8,156,160 bytes. Cache pressure and
+admission use the active format. Set `DS4_STC_PROFILE=1` to log payload
+bytes and direct-read time per phase. Payload excludes page alignment.
+In the same profile, `engram_lookup_us` measures CPU lookup and unpacking
+of mapped rows, including any page faults. `engram_mix_us` measures the
+projection and residual update. Neither counter measures SSD time alone.
 
 * [Official inference reference](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/tree/main/inference).
   Check the base files and normalized Engram lookup by SHA-256. Dense
@@ -61,7 +193,13 @@ parallel banks or the full production serving contract. `ds41f` and
   to five. Use `-MtpMode off` for plain decoding. The draft is greedy.
   The target samples each verify row at the request settings and commits
   only the matching prefix. Every rejected suffix is discarded, including
-  its compressor rows. No confidence threshold or external sidecar is used.
+  its compressor rows. No external sidecar is needed.
+  On 2.19 with three proposals, set `DS4_STC_ADAPTIVE=1` before launch
+  to experiment with verifying shorter prefixes. It uses the checkpoint's
+  confidence head and recent SSD read time. This can change seeded text.
+  [The 8K test](../../../docs/evidence/experiments/n1x-1214-dspark.md)
+  saved 4.5% across three sampled decodes but slowed warm greedy replay.
+  The default remains fixed depth.
 * [Checks](checks.rs) cover pair boundaries, rotary positions, sampling
   and prefix acceptance. After building, run the following from the repo root.
 
@@ -73,9 +211,287 @@ $dir = "$HOME/models/OhRats/DeepSeek-V4.1-Flash-1214-STCQuant"
 .\target\stc-test\ds4-stc.exe long $dir 3 16384 10
 ```
 
-## STC performance probes
+## N1X CUDA changes for both 1214 profiles
 
-### Retained defaults on N1X
+Windows ARM64 RTX Spark N1X, CUDA 13.5, driver 621.47, 2026-12-15.
+Base `f68286bc` plus the 1214 STC2 changes. The [original comparison](#stc2-versus-stc-15-on-n1x)
+below used the earlier build. We repeated the same greedy 8K fixture
+in fresh processes with 48 GiB of expert slots and DSpark depth three.
+The first pair ran 1.5 then 2.19, the second 2.19 then 1.5. Automatic
+clocks, five-second sampling, one active model. Times exclude load.
+Follow-up includes 20 new input and eight output tokens. The 128-token
+writing column covers decode alone.
+
+| Version | 8K prefill s | Expert GiB | Follow-up s | Writing s | Writing t/s | Median SM MHz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1.5 earlier, two-run mean | 115.94 | 58.30 | 4.610 | 43.644 | 2.93 | 2,002 / 2,041 |
+| 1.5 with sweep | 101.44 | 56.42 | 5.077 | 42.160 | 3.04 | 2,051 |
+| 1.5 default, no sweep | 100.84 | 58.30 | 4.514 | 42.159 | 3.04 | 2,070 |
+| 2.19 earlier, two-run mean | 114.17 | 161.83 | 3.296 | 28.870 | 4.43 | 1,963 / 1,982 |
+| 2.19 default 1 | 92.08 | 70.55 | 3.361 | 25.192 | 5.08 | 1,983 |
+| 2.19 default 2 | 92.83 | 70.55 | 3.350 | 25.431 | 5.03 | 2,047 |
+
+All runs passed retrieval, resend and the three-number continuation.
+Each version matched its own earlier 128-token answer and draft counts.
+The 2.19 default averaged 88.61 prefill and 5.06 decode tokens/s.
+The short cached follow-up took 0.06 s longer. The earlier 2.19 decode
+times ranged from 26.60 to 31.14 s. Treat the gain over their mean
+as workload-specific. Profiling adds logit readback and hashing.
+
+The 1.5 sweep saved 1.88 GiB in prefill reads but added 0.56 s to the
+follow-up versus the new default. Without it, all 71 logit hashes
+matched the earlier 1.5 run. On 2.19 the sweep changed logit hashes,
+but both final runs matched all 59 hashes from the sweep-only change
+on top of GPU attention. Peak sampled GPU use stayed at 82.13 GiB
+for 1.5 and 84.77 GiB for 2.19, within 0.05 GiB of the original peaks.
+
+Set a control below to `0` to disable it or `1` to enable it before
+launch. Both profiles use the same code for these controls. Only
+2.19 enables the sweep by default.
+
+### What changed
+
+* `DS4_STC_HEADS` keeps the query projection, both RoPE calls, sparse
+  attention and grouped output projection on device. The same host
+  frequencies feed the new CUDA rotation. A 64 × 512 FP32 row crosses
+  the host boundary four fewer times. This saves 110 GiB of logical
+  transfers on this fixture. The 1,024-row layer-2 test took 88.23 ms
+  versus 163.46 ms. On 2.19, enabling this alone reduced 8K attention
+  time from 49.86 to 35.48 s and prefill to 99.64 s. All 59 target
+  logit hashes matched.
+* `DS4_STC_SWEEP` visits the last two or three 1,024-row tiles one
+  layer at a time. It controls only the full-layer tail.
+  Each tile retains its own causal selection. The full tail needs up
+  to 280 MiB extra host storage for hidden states and draft taps, plus
+  selection lists. The expert pool and CUDA batch width stay fixed.
+  On 2.19 the first sweep took 96.11 s. Misses fell from 17,957 to
+  7,828 and direct reads from 25.77 to 11.77 s. Reads overlap GPU
+  work. The saving in elapsed time is smaller than the read delta.
+* `DS4_STC_PREFIX_SWEEP=1` separately tests up to four 1,024-row
+  compressed tiles per layer on 2.19. Off by default. Requires prompt
+  skipping. The last compressor writes each tile in order. Four tiles
+  add up to 240 MiB for hidden states plus selections and window history.
+  The CUDA tile, expert budget and minimum full tail are unchanged.
+  With an idle GPU and `STC_ROOT` set to the checkpoint directory, run
+  the ignored `perf::prefix_scores` test to compare an 8K code prompt
+  against single tiles and a 512-row control with cold expert slots.
+* `DS4_STC_SHORTLIST` uses one warp per row to select seven candidates
+  from 384 experts at 32 or more rows. Rust recomputes the scores and
+  six weights, fetching a full row when the cutoff is close. Layer 0
+  routing for 1,024 rows fell from 9.59 to 1.55 ms on 2.19 and 9.67
+  to 1.44 ms on 1.5. Candidate order, final weights and tie tests passed.
+* `DS4_STC_DEFER_SHARED` issues confirmed expert reads before downloading
+  the shared FFN output in verification. `DS4_STC_GREEDY` keeps Markov
+  draft bias addition and greedy token selection on the GPU. Temperature
+  sampling stays on the host. Profiling still downloads target logits to
+  cross-check greedy IDs and calculate hashes.
+* Only 2.19 has fixed 128-weight expert blocks. The CUDA decoder derives
+  signs and the next state for eight symbols using binary parity masks.
+  The scalar comparison matched on 6,150 blocks. The isolated four-row
+  verification time changed from 2.18 to 2.13 ms in one screen. The
+  combined results cannot isolate a speedup from this change.
+
+### Accuracy and rejected trials
+
+On the 2.19 fixed ledger continuation, the hot-first ordering of expert
+sums changes with LRU state. The 2,631-token test compared 31 positions
+against 1,024-row prefill. All three comparisons kept all 31 top tokens.
+
+| Change | Frontier KL | Mean KL | Mean NLL change |
+| --- | ---: | ---: | ---: |
+| 512-row control | 8.056e-4 | 3.042e-4 | +0.00816 |
+| Three tiles | 8.056e-4 | 3.043e-4 | +0.00815 |
+| TF32 output projections | 1.776e-3 | 1.734e-3 | +0.01440 |
+
+TF32 took 3.53–3.67 ms versus about 11.2 ms for 1,024-row output
+projections. Keep FP32 given the extra drift. Enabling BF16x9 had
+little effect. CUDA Graph replay of the two output projections had mixed
+timings at widths 4, 5 and 1,024. No production capture was added.
+
+In the 2.19 warm 48-token writing test, baseline decode took 5.607/5.650 s,
+deferred readback 5.573/5.603 s and both decode changes 5.562/5.575 s.
+These runs had no misses. The test does not isolate cold read overlap.
+Depth two took 6.314 s including 77 misses. All produced the same text.
+Keep three proposals. On a separate 128-token trace a 0.55 confidence
+cutoff would have skipped 42 of 151 proposals, including 10 of 76
+accepted tokens. A previous-layer prediction of the next router's top
+two experts per row would have covered 459 of 2,090 cold selections
+at the cost of 229 unused reads. Neither speculative policy was enabled.
+
+Use the ignored tests `attention_path`, `router_screen`, `token_selection`,
+`fixed_parity`, `dense_screen`, `sweep_scores` and `fixed_tail` with the
+environment below. Run them serially. The last two load the full 2.19
+model. The score test also runs the test-only TF32 comparison.
+
+### Sampling at effort 90
+
+The [paired check](../../../tests/stc_1214/sampling.py) uses the local
+OpenAI endpoint at temperature 1 with top-p 0.95 and 1.0. It records
+completed answers, valid tool arguments, task success, truncation and
+latency. The [measurements and commands](../../../docs/evidence/experiments/n1x-1214-sampling.md)
+separate capped runs from longer retries. Reasoning consumes the same
+request budget as the final answer.
+
+### 1214 cache and decoder trials
+
+The [Balanced measurements](../../../docs/evidence/experiments/n1x-1214-battery.md)
+cover STC2 2.19 only. Batching, overlap and pruning are on by default.
+Set the corresponding variable to `0` before starting the server to
+disable a path. STC 1.5 keeps its existing schedule.
+
+* `DS4_STC_BATCH` groups confirmed verification misses into reads of
+  up to six experts, keeping shared LRU and the original route order.
+* `DS4_STC_MIX` overlaps shifted mHC input preparation and coefficient
+  work for 256 or more rows. It uses up to two additional CPU workers.
+* `DS4_STC_PRUNE` skips entire decoder tiles before the earliest required
+  raw window. The compressed bank, prefix reuse floor and 128 draft rows
+  remain intact.
+* `DS4_STC_COPY=1` tries matching eight committed tokens to propose the
+  next tokens before calling DSpark. The target verifies both sources.
+  Copying is off by default. It can change the number of random draws.
+
+### Compressed prefix trial
+
+2026-12-15, N1X CUDA 13.5, base `f68286bc` plus the 1214 changes.
+Two fresh STC2 2.19 processes ran `bench` at 262,144 context with 48 GiB
+of expert slots, greedy sampling, DSpark depth three and automatic clocks.
+The full tail sweep stayed enabled. Median SM MHz uses five-second samples
+above 20% GPU utilization.
+
+| 8K ledger | Prefill s | Expert misses | Read s | Follow-up s | 128-token decode s | SM MHz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Single tiles | 94.29 | 7,828 | 11.65 | 3.268 | 24.372 | 2,002 |
+| Four tiles | 95.02 | 7,828 | 11.64 | 3.265 | 24.214 | 1,937 |
+
+Through position 5,120 both runs needed only 3,830 loads for 5,326 slots.
+Retrieval, resend, follow-up and the writing sample matched. Both accepted
+76 of 151 writing proposals. With equal reads and one pair, the small
+timing differences do not justify enabling the switch.
+
+The separate `perf::prefix_scores` probe used 8,192 tokens of Rust code,
+no drafter and 16,384 context. It cleared expert slots between arms.
+Prefill took 168.18 s for single tiles and 121.23 s grouped, but the second
+arm could reuse mapped pages. Misses rose from 17,916 to 18,651 and
+expert reads from 25.67 to 26.66 s. The fifth tile alone needed 2,345
+loads after a four-tile sweep versus 647 with single tiles.
+All 25 forced positions retained their top token. Frontier KL was
+7.07e-6, mean KL 7.49e-5 and mean NLL change −0.00337.
+The initial 512-row control gave 3.30e-7 mean KL but started the full
+tail at 4,608 instead of 5,120. The probe now fixes that boundary before
+splitting. Repeat the aligned control before any adoption.
+
+In reverse order, `perf::prefix_profile` isolated those first 5,120 rows
+in fresh processes with the same code prompt. Set `DS4_STC_PREFIX_SWEEP`
+to 1 then 0. Both runs could reuse OS file pages. Times exclude loading.
+
+| Prefix | Wall s | Expert misses | Read s | Staging s | Engram lookup s |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four tiles then one | 55.24 | 8,797 | 12.55 | 23.42 | 0.938 |
+| Single tiles | 55.12 | 8,052 | 11.51 | 23.33 | 0.944 |
+
+The speedup did not repeat. Reads are included in staging. The first
+four tiles saved 953 loads but the last cost 1,698 extra. Keep single
+tiles for the compressed prefix.
+
+## STC2 versus STC-1.5 on N1X
+
+Windows ARM64 RTX Spark, CUDA 13.5, 2026-12-15, base `f68286bc` plus
+this change. The 48 local STC2 shards totaled 217,664,852,100 bytes.
+Each run launched the same release executable in a fresh process with
+a 48 GiB expert cache, greedy sampling, DSpark depth 3 and automatic
+clocks. Run `bench` with `$env:DS4_STC_PROFILE = '1'` for the extra
+counters. The OS file cache was not flushed.
+
+| Run order | Load s | 8K prefill s | Read s | Follow-up s | 128-token decode s | Tokens/s | Median SM MHz |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2.19 first | 16.81 | 114.43 | 25.84 | 3.304 | 31.141 | 4.11 | 1,963 |
+| 1.5 second | 7.31 | 116.15 | 10.56 | 4.585 | 43.784 | 2.92 | 2,002 |
+| 1.5 first | 7.56 | 115.72 | 10.55 | 4.635 | 43.504 | 2.94 | 2,041 |
+| 2.19 second | 17.29 | 113.91 | 25.83 | 3.288 | 26.599 | 4.81 | 1,982 |
+
+Mean times and pooled throughput over both orders. Read time is inside
+prefill and can overlap work. Load covers model initialization. The
+first answer sums load, prefill and decode. Follow-up includes 20 new
+prompt tokens and eight generated tokens. Device samples every five
+seconds include startup and teardown.
+
+| Measurement | STC-1.5 | STC2-2.19 | Change |
+| --- | ---: | ---: | ---: |
+| Load | 7.44 s | 17.05 s | +9.62 s |
+| 8,192-token prefill | 115.94 s | 114.17 s | −1.5% |
+| Prefill rate | 70.66 t/s | 71.75 t/s | +1.5% |
+| First answer including load | 124.20 s | 131.99 s | +6.3% |
+| Resend, 8,191 cached | 0.789 s | 0.595 s | −24.6% |
+| Follow-up, 8,194 cached | 4.610 s | 3.296 s | −28.5% |
+| Writing, 8,173 cached, decode only | 43.644 s | 28.870 s | −33.9% |
+| Decode rate | 2.93 t/s | 4.43 t/s | +51.2% |
+| 8K expert payload | 58.299 GiB | 161.833 GiB | +177.6% |
+| Writing decode expert payload | 24.634 GiB | 33.462 GiB | +35.8% |
+| Peak sampled GPU use | 82.12 GiB | 84.81 GiB | +2.69 GiB |
+
+Both returned `72519` on retrieval and resend, then repeated it three
+times as requested. Each version repeated its own 128-token answer.
+The two versions wrote different prose. DSpark accepted 64/186 drafts
+on 1.5 and 76/151 on 2.19. That reduced target passes from 63 to 51.
+Decode time per pass, including drafting, fell from 693 to 566 ms.
+Routed expert time fell from 25.81 to 12.25 s. Draft acceptance and
+routing depend on the output. The 4.54 s spread between 2.19 runs
+remains unexplained despite matching answers, misses and acceptance.
+Both runs beat 1.5. The difference measures the full generation path.
+
+### Cache sensitivity
+
+At 48 GiB, 2.19 incurred 17,957 expert misses versus 7,675 for 1.5.
+Of these, 11,040 versus 1,187 came in the last two 1,024-token
+chunks. One extra 2.19 run with `$env:DS4_STC_CACHE_GIB = '54'`
+reduced misses to 8,777 and prefill payload to 79.10 GiB. Reads took
+13.20 s within a 108.81 s prefill. The same writing answer took
+25.436 s (5.03 tokens/s), reading 29.01 GiB of experts. Peak sampled
+GPU use was 91.26 GiB with 14.44 GiB CUDA free at completion.
+Keep the 48 GiB default pending repeats on more prompts. Clear the
+override with `Remove-Item Env:DS4_STC_CACHE_GIB`.
+
+### Answer checks
+
+Run [quality.ps1](../../../tests/stc_1214/quality.ps1) once per running
+profile. Each JSON line contains the expected value, full answer, finish
+reason and exact match. The 16 independent, non-thinking requests used
+greedy sampling, DSpark depth 3 and a 192-token limit. The first three
+questions were known diagnostics.
+
+| Scoring | STC-1.5 | STC2-2.19 |
+| --- | ---: | ---: |
+| Completed, correct final value by inspection | 5/16 | 10/16 |
+| Completed, trimmed output exactly equals key | 4/16 | 8/16 |
+| Correct completed values on the 13 new cases | 4/13 | 7/13 |
+
+Both got ledger (93), clock (38), mapping (green), revision (9417)
+and allocation (7) right. Only 2.19 got tolls (25), schedule (14),
+percentage (96), weighted mean (74) and LRU misses (6) right. Both
+explained the ledger, and 2.19 explained the schedule despite the
+format instruction. STC-1.5 reached the right Python loop value (3)
+at the length cap without finishing. STC2 returned 7.
+
+Both missed shipping, pipeline, list slicing, SQL join and interval
+overlap. The shipping and pipeline prompts were variations on tolls
+and schedule. The extra successes warrant further testing on real
+tasks. This small set cannot establish general reasoning or coding quality.
+Both profiles passed the [HTTP checks](../../../tests/stc_1214/live.ps1)
+including streaming, prefix reuse and a sampled request.
+
+### Fixed-width CUDA checks
+
+Run the ignored `perf::fixed_parity` test with the environment below.
+The CUDA decoder matched the scalar reference on 6,150 blocks across
+W1, W2 and W3 in layers 0 and 42. The test also compares packed and
+expanded expert outputs and serial versus batched routing. Three
+layer-0 trials put 12-row packed dots at 1.435–1.651 ms versus
+1.893–1.909 ms expanded. At 16 rows the ranges were 2.168–2.260
+and 1.875–2.165 ms. Switch to expansion above 12 rows for STC2.
+
+## STC-1.5 performance probes
+
+### Retained STC-1.5 defaults on N1X
 
 Enable packed dots through 16 rows, device-resident intermediates,
 batched verification and forward activation transforms. Keep parallel
@@ -126,14 +542,16 @@ cargo test --locked --release --manifest-path native/windows/stc/Cargo.toml --ta
 
 ### How work is scheduled
 
-Set controls before launching a new process. Use `0` for all six to
+For this earlier comparison, disable the five
+[later controls](#what-changed) before launching a new process.
+Use `0` for all six controls below to
 reproduce the previous paths. For the combined experiment use `16`
 for the small-group threshold and `1` for the other five. Unset the
 variables to restore normal dispatch.
 
 | Control | Default | Effect |
 | --- | ---: | --- |
-| `DS4_STC_SMALL` | 16 | Maximum rows per expert for tiled packed dots during grouped prefill, adjustable from 0 through 24 |
+| `DS4_STC_SMALL` | 16 for 1.5, 12 for 2.19 | Maximum rows per expert for tiled packed dots during grouped prefill, adjustable from 0 through 24 |
 | `DS4_STC_RESIDENT` | 1 | Keep projection intermediates, expert gathering and the weighted sum on the GPU |
 | `DS4_STC_VERIFY` | 1 | Batch one to six routed rows and reuse duplicate lookups |
 | `DS4_STC_PARALLEL` | 0 | Opt in to reducing the attention softmax across warps |
@@ -344,6 +762,11 @@ keep separate raw KV, and rewind rejected rows together. Hidden LoopCD
 adds 0.15 times the difference between visits to the second output
 before the next layer. The second pre-mix carries forward. This code
 compiles only in tests. The stock server has no replay switch.
+
+At effort 90, [paired sampling](../../../docs/evidence/experiments/n1x-1214-sampling.md#experimental-loopcd)
+passed all six cases at both top-p settings with enough output budget,
+with and without replay. The replay test also disables multi-tile prefill.
+It took 195.62 s on the 9,231-token Rust prompt versus 152.60 s stock.
 
 On the corrected 8K fixture, two visits with guidance passed retrieval,
 resend and follow-up. Prefill took 208.59 s vs 184.79 s stock. Short
@@ -605,4 +1028,5 @@ experts compared with 6,319 for STC-1.5. Holding the 129-position
 trace fixed gives 5,948 versus 5,881 misses, 57.558 versus 47.966 GB.
 At 2.859 GB/s the difference is 3.35 s of reads. This excludes alignment,
 the third read, routing changes and the different decoder. The two builds
-share the Engram tables. No STC2 model run was performed.
+share the Engram tables. See the [subsequent full-model runs](#stc2-versus-stc-15-on-n1x)
+for measured traffic on a longer prompt.

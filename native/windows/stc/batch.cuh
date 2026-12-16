@@ -90,7 +90,7 @@ int small_expert(const uint8_t *p, const float *x, float *y, float *buf, int *ba
     swiglu<Rows><<<Rows * M / D, D>>>(tmp, 1.f, hidden);
     rans<57, true, false, Rows><<<N / 128, 128>>>(
         p + N * 57, sc + N, N, hidden, tmp, M / D, bad);
-    combine<<<Rows * H / D, D>>>(tmp, y, 1);
+    combine<><<<Rows * H / D, D>>>(tmp, y, 1);
     return cudaGetLastError();
 }
 
@@ -235,17 +235,101 @@ API attention_rows(const float *q, const float *kv, const float *sink, const int
         attend<false><<<dim3(64, n), 512>>>(q, kv, sink, index, out);
     return cudaGetLastError();
 }
+// One warp per head. Round each product before the add as in rotate_rows.
+__global__ void rotate_heads(float2 *v, const float2 *angles, int inverse) {
+    int head = blockIdx.x * 8 + threadIdx.x / 32;
+    int lane = threadIdx.x % 32;
+    auto &pair = v[(head + 1) * 256 - 32 + lane];
+    float2 sc = angles[(head / 64) * 32 + lane];
+    float s = inverse ? -sc.x : sc.x;
+    float2 x = pair;
+    pair = make_float2(__fmul_rn(x.x, sc.y) - __fmul_rn(x.y, s),
+                       __fmul_rn(x.x, s) + __fmul_rn(x.y, sc.y));
+}
+API head_rope(float *x, const float *angles, int n, int inverse) {
+    rotate_heads<<<8 * n, 256>>>((float2 *)x, (const float2 *)angles, inverse);
+    return cudaGetLastError();
+}
+// Encode Rust total_cmp followed by the token index. The last tied token
+// wins, including a distinction between negative and positive zero.
+__global__ void greedy_rows(const float *logits, const float *bias, int width, unsigned *ids) {
+    __shared__ unsigned long long winners[256];
+    unsigned long long best = 0;
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {
+        float v = logits[blockIdx.x * width + i];
+        if (bias) v += bias[i];
+        unsigned bits = __float_as_uint(v);
+        unsigned key = bits ^ ((bits >> 31) ? 0xffffffffu : 0x80000000u);
+        best = max(best, (static_cast<unsigned long long>(key) << 32) | unsigned(i));
+    }
+    int t = threadIdx.x;
+    winners[t] = best;
+    __syncthreads();
+    for (int half = 128; half; half >>= 1) {
+        if (t < half) winners[t] = max(winners[t], winners[t + half]);
+        __syncthreads();
+    }
+    if (!t) ids[blockIdx.x] = unsigned(winners[0]);
+}
+API greedy_tokens(const float *logits, const float *bias, int width, int n, unsigned *ids) {
+    greedy_rows<<<n, 256>>>(logits, bias, width, ids);
+    return cudaGetLastError();
+}
+
+// Only return candidate indices and the original gate logits. Rust uses
+// its normal math for the final mixture weights and the rare close cut.
+__global__ void shortlist(const float *gate, const float *bias, float2 *out) {
+    constexpr int groups = 384 / 32;
+    int lane = threadIdx.x & 31;
+    int row = blockIdx.x;
+    gate += row * 384;
+    out += row * 7;
+    unsigned long long keys[groups];
+#pragma unroll
+    for (int j = 0; j < groups; ++j) {
+        int id = j * 32 + lane;
+        float v = gate[id];
+        float score = sqrtf(fmaxf(v, 0.f) + log1pf(expf(-fabsf(v)))) + bias[id];
+        unsigned bits = __float_as_uint(score);
+        unsigned key = bits ^ ((bits >> 31) ? 0xffffffffu : 0x80000000u);
+        keys[j] = (static_cast<unsigned long long>(key) << 32) | ~unsigned(id);
+    }
+    for (int k = 0; k < 7; ++k) {
+        unsigned long long best = 0;
+#pragma unroll
+        for (int j = 0; j < groups; ++j)
+            best = max(best, keys[j]);
+        for (int d = 16; d; d /= 2)
+            best = max(best, __shfl_xor_sync(0xffffffff, best, d));
+        int id = ~unsigned(best);
+        if (!lane) out[k] = make_float2(float(id), gate[id]);
+#pragma unroll
+        for (int j = 0; j < groups; ++j)
+            if (keys[j] == best) keys[j] = 0;
+    }
+}
+API gate_shortlist(const float *gate, const float *bias, float *out, int n) {
+    shortlist<<<n, 32>>>(gate, bias, reinterpret_cast<float2 *>(out));
+    return cudaGetLastError();
+}
+
 __global__ void rank_keys(const float *q, const float *keys, const float *weights, float *scores,
-                          int count) {
+                          int count, const int *blocks, int capacity) {
     int t = threadIdx.x, row = blockIdx.y;
     int i = blockIdx.x * 8 + t / 32;
     if (i >= count)
         return;
+    // Late indexers gather only the blocks selected by layer 20.
+    int key = blocks ? blocks[row * (count / 8) + i / 8] * 8 + i % 8 : i;
+    if (key < 0 || key >= capacity) {
+        if (t % 32 == 0) scores[row * count + i] = -CUDART_INF_F;
+        return;
+    }
     float y = 0;
     for (int h = 0; h < 32; h++) {
         float sum = 0;
         for (int j = t % 32; j < 128; j += 32)
-            sum = fmaf(q[(row * 32 + h) * 128 + j], keys[i * 128 + j], sum);
+            sum = fmaf(q[(row * 32 + h) * 128 + j], keys[key * 128 + j], sum);
         for (int s = 16; s; s /= 2)
             sum += __shfl_down_sync(0xffffffff, sum, s);
         y += weights[row * 32 + h] * fmaxf(sum, 0.f);
@@ -253,7 +337,11 @@ __global__ void rank_keys(const float *q, const float *keys, const float *weight
     if (t % 32 == 0)
         scores[row * count + i] = y;
 }
-API ranking(const float *q, const float *k, const float *weights, float *scores, int rows, int n) {
-    rank_keys<<<dim3((n + 7) / 8, rows), 256>>>(q, k, weights, scores, n);
+API rank_blocks(const float *q, const float *k, const float *weights, float *scores, int rows,
+                int n, const int *blocks, int capacity) {
+    rank_keys<<<dim3((n + 7) / 8, rows), 256>>>(q, k, weights, scores, n, blocks, capacity);
     return cudaGetLastError();
+}
+API ranking(const float *q, const float *k, const float *weights, float *scores, int rows, int n) {
+    return rank_blocks(q, k, weights, scores, rows, n, nullptr, n);
 }

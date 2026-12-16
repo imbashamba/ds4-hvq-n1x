@@ -4,6 +4,7 @@ const LAST_REPLAY: usize = 18;
 const GUIDANCE: f32 = 0.15;
 #[derive(Default)]
 struct Replay {
+    visits: usize,
     state: [State; LAST_REPLAY - FIRST_REPLAY + 1],
     strength: f32,
 }
@@ -28,7 +29,14 @@ fn hidden_exit() {
 fn probe_model() -> Result<Model> {
     let path = std::env::var("STC_ROOT")?;
     let root = Path::new(&path);
-    Ok(Model::load(root, Inputs::load(root)?, 48, 3))
+    Ok(Model::load(
+        root,
+        Inputs::load(root)?,
+        48,
+        3,
+        Quant::Rans,
+        16384,
+    ))
 }
 
 #[test]
@@ -278,7 +286,7 @@ fn layer_sweep() -> Result<()> {
         let step = |m: &mut Model, i: usize, h: &mut Row, pre: &mut Row, sh: &mut Shared| {
             let l = &mut m.layers[i];
             if let Some(eg) = &l.eg {
-                eg.apply(&m.g, &ids, &m.inputs.lookup, h);
+                eg.apply(&m.g, &ids, &m.inputs.lookup, h, None);
             }
             l.step(&m.g, &mut m.pool, h, pre, sh, 0);
         };
@@ -314,6 +322,68 @@ fn layer_sweep() -> Result<()> {
                 report(&m, Some(start), strength, &x, &pre);
             }
         }
+    }
+    Ok(())
+}
+
+// Feed the same rendered turns, sampler and DSML parser as the JSON endpoint.
+// Bound the experiment to local fixtures and emit no private reasoning.
+#[test]
+#[ignore = "requires STC_ROOT, STC_LOOP_INPUT and exclusive N1X GPU"]
+fn loop_sampling() -> Result<()> {
+    use std::io::Write;
+    let input = std::env::var("STC_LOOP_INPUT")?;
+    let cases: Vec<Value> = serde_json::from_slice(&std::fs::read(input)?)?;
+    ensure!(!cases.is_empty());
+    let root = std::env::var("STC_ROOT")?;
+    let root = Path::new(&root);
+    let mut model = Model::load(root, Inputs::load(root)?, 48, 3, Quant::Fixed, LIMIT);
+    model.replay = Some(Replay {
+        strength: GUIDANCE,
+        ..Default::default()
+    });
+    for (i, mut case) in cases.into_iter().enumerate() {
+        let before = model.replay.as_ref().unwrap().visits;
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs_f64();
+        let start = Instant::now();
+        prepare_turns(&mut case["messages"])?;
+        let tools = case["tools"].as_array().map_or(&[][..], Vec::as_slice);
+        let ids = model.inputs.render_turns(
+            &case["messages"],
+            Effort::parse(&case["reasoning_effort"])?,
+            tools,
+        )?;
+        let max = case["max_completion_tokens"]
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("missing budget"))?;
+        ensure!((1..=1024).contains(&max));
+        let budget = reply_budget(LIMIT, ids.len(), Some(max as usize))?;
+        let mut sampler = Sampler::from_request(&case)?;
+        let mut buffer = CallBuffer::default();
+        let mut text = String::new();
+        let out = model.generate(&ids, budget, 3, &mut sampler, |delta| {
+            if let Delta::Content(s) = delta {
+                text.push_str(&buffer.push(s));
+            }
+            true
+        });
+        let visits = model.replay.as_ref().unwrap().visits - before;
+        ensure!(visits > 0, "replay was inactive");
+        let choice = match buffer.finish(tools, &format!("loop_{i}"), &out) {
+            Ok((tail, calls, reason)) => {
+                text.push_str(&tail);
+                json!({"finish_reason":reason,"message":{"content":text,"tool_calls":calls}})
+            }
+            Err(_) => json!({"finish_reason":"invalid_tool_call","message":{}}),
+        };
+        let result = json!({"index":i,"seed":case["seed"],"top_p":case["top_p"],
+            "choice":choice,"usage":usage(ids.len(),&out),"started":wall,
+            "seconds":start.elapsed().as_secs_f64(),"replays":visits,
+            "strength":GUIDANCE,"layers":[FIRST_REPLAY,LAST_REPLAY]});
+        println!("loop-result {result}");
+        std::io::stdout().flush()?;
     }
     Ok(())
 }

@@ -16,8 +16,8 @@ struct Bank {
     keys: Dev,
 }
 impl Bank {
-    fn new(source: usize) -> Self {
-        let capacity = LIMIT / ratio(source);
+    fn new(source: usize, ctx: usize) -> Self {
+        let capacity = ctx.div_ceil(ratio(source));
         Self {
             kv: Dev::new((RAW_ROWS + capacity) * 512 * 4),
             keys: Dev::new(capacity * 128 * 4),
@@ -25,9 +25,53 @@ impl Bank {
     }
 }
 const BLOCK: usize = H * 2304 / 256;
-const SLOTS: usize = 3 * BLOCK * 57;
-const PACK: usize = SLOTS + 3 * BLOCK * 2;
-const STAGE: usize = 6 * PACK + 25 * 4096;
+const FIXED_BLOCKS: usize = H * 2304 / 128;
+const SHAPE_BYTES: usize = 2 * size_of::<i32>();
+const READ_GROUP: usize = 6;
+const MAX_SPANS: usize = 3;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Quant {
+    Rans,
+    Fixed,
+}
+impl Quant {
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Rans => "stc-1.5",
+            Self::Fixed => "stc2-2.19",
+        }
+    }
+    fn profile(self) -> &'static str {
+        match self {
+            Self::Rans => "ds41f-1214",
+            Self::Fixed => "ds41f-1214-2.19",
+        }
+    }
+    fn model(self) -> &'static str {
+        match self {
+            Self::Rans => "DeepSeek-V4.1-Flash-1214-STC-1.5",
+            Self::Fixed => "DeepSeek-V4.1-Flash-1214-STC2-2.19",
+        }
+    }
+    // Read all three matrices per plane. Fixed codes have a two-int
+    // shape between matrices. Keep those gaps to avoid CPU repacking.
+    fn spans(self) -> &'static [usize] {
+        match self {
+            Self::Rans => &[3 * BLOCK * 57, 3 * BLOCK * 2],
+            Self::Fixed => &[
+                3 * FIXED_BLOCKS * 32 + 2 * SHAPE_BYTES,
+                3 * FIXED_BLOCKS * 2,
+                3 * FIXED_BLOCKS,
+            ],
+        }
+    }
+    fn bytes(self) -> usize {
+        self.spans().iter().sum()
+    }
+    fn stage_bytes(self) -> usize {
+        READ_GROUP * self.bytes() + (2 * READ_GROUP * self.spans().len() + 1) * 4096
+    }
+}
 
 extern "C" {
     fn cudaMalloc(p: *mut Ptr, n: usize) -> i32;
@@ -43,12 +87,16 @@ extern "C" {
     fn cudaEventSynchronize(event: Ptr) -> i32;
     fn cudaEventDestroy(event: Ptr) -> i32;
     fn cublasCreate_v2(h: *mut Ptr) -> i32;
+    #[cfg(test)]
+    fn cublasSetMathMode(h: Ptr, mode: i32) -> i32;
     fn cublasDestroy_v2(h: Ptr) -> i32;
     fn stc_open(p: *const u16, n: usize) -> Ptr;
     fn stc_close(p: Ptr);
-    fn stc_read(
+    fn stc_read_spans(
         h: Ptr,
         n: usize,
+        lengths: *const usize,
+        planes: usize,
         offsets: *const u64,
         stage: Ptr,
         cap: usize,
@@ -64,6 +112,29 @@ extern "C" {
         out: *mut f32,
     ) -> i32;
     fn configure(t: *const u32, s: *const f32) -> i32;
+    fn fixed_routes(
+        p: *const Ptr,
+        weights: *const f32,
+        x: Ptr,
+        tmp: Ptr,
+        out: Ptr,
+        bad: Ptr,
+        k: i32,
+        n: i32,
+    ) -> i32;
+    fn fixed_group(
+        h: Ptr,
+        p: Ptr,
+        x: Ptr,
+        y: Ptr,
+        tmp: Ptr,
+        n: i32,
+        bad: Ptr,
+        small: i32,
+        forward: i32,
+    ) -> i32;
+    #[cfg(test)]
+    fn fixed_unpack(p: Ptr, matrix: i32, y: Ptr, bad: Ptr) -> i32;
     fn unpack(slot: Ptr, sc: Ptr, w: i32, n: i32, out: Ptr, bad: Ptr) -> i32;
     fn project(h: Ptr, w: Ptr, x: Ptr, y: Ptr, c: i32, r: i32, g: i32, n: i32) -> i32;
     fn gather_rows(x: Ptr, rows: Ptr, index: Ptr, count: i32) -> i32;
@@ -111,7 +182,28 @@ extern "C" {
     ) -> i32;
     fn attention_rows(q: Ptr, kv: Ptr, sink: Ptr, idx: Ptr, out: Ptr, n: i32, parallel: i32)
         -> i32;
-    fn ranking(q: Ptr, k: Ptr, w: Ptr, s: Ptr, n: i32, c: i32) -> i32;
+    fn rank_blocks(
+        q: Ptr,
+        k: Ptr,
+        w: Ptr,
+        s: Ptr,
+        n: i32,
+        c: i32,
+        blocks: Ptr,
+        capacity: i32,
+    ) -> i32;
+    fn select_index(
+        scores: Ptr,
+        out: Ptr,
+        n: i32,
+        cols: i32,
+        pos: i32,
+        ratio: i32,
+        blocks: Ptr,
+    ) -> i32;
+    fn greedy_tokens(logits: Ptr, bias: Ptr, width: i32, n: i32, ids: Ptr) -> i32;
+    fn gate_shortlist(gate: Ptr, bias: Ptr, out: Ptr, n: i32) -> i32;
+    fn head_rope(x: Ptr, angles: Ptr, n: i32, inverse: i32) -> i32;
 }
 extern "system" {
     fn GlobalMemoryStatusEx(p: *mut u64) -> i32;
@@ -187,6 +279,20 @@ struct Gpu {
 // Read diagnostic controls once, outside the measured layer loop.
 #[derive(Debug, Default, Clone, Copy)]
 struct Paths {
+    mix_overlap: bool,
+    prune: bool,
+    batch: bool,
+    copy_draft: bool,
+    adaptive: bool,
+    shortlist: bool,
+    greedy: bool,
+    defer_shared: bool,
+    #[cfg(test)]
+    test_tf32: bool,
+    sweep: bool,
+    prefix_sweep: bool,
+    select: bool,
+    heads: bool,
     small: i32,
     resident: bool,
     verify: bool,
@@ -194,13 +300,39 @@ struct Paths {
     forward: bool,
 }
 impl Paths {
-    fn load() -> Self {
+    fn load(quant: Quant) -> Self {
         let enabled = |k| std::env::var(k).as_deref() != Ok("0");
-        // Two 8-row tiles still beat expanded SGEMM on N1X. Three lose.
-        let small = std::env::var("DS4_STC_SMALL").map_or(16, |s| s.parse().unwrap());
+        // The fixed-width path crosses over to expanded SGEMM earlier.
+        let cutoff = match quant {
+            Quant::Rans => 16,
+            Quant::Fixed => 12,
+        };
+        let small = std::env::var("DS4_STC_SMALL").map_or(cutoff, |s| s.parse().unwrap());
         assert!((0..=24).contains(&small));
         Self {
             small,
+            // Qualified on STC2 only. Keep the rANS schedules unchanged.
+            mix_overlap: quant == Quant::Fixed && enabled("DS4_STC_MIX"),
+            prune: quant == Quant::Fixed && enabled("DS4_STC_PRUNE"),
+            batch: quant == Quant::Fixed && enabled("DS4_STC_BATCH"),
+            copy_draft: quant == Quant::Fixed
+                && std::env::var("DS4_STC_COPY").as_deref() == Ok("1"),
+            adaptive: quant == Quant::Fixed
+                && std::env::var("DS4_STC_ADAPTIVE").as_deref() == Ok("1"),
+            shortlist: enabled("DS4_STC_SHORTLIST"),
+            greedy: enabled("DS4_STC_GREEDY"),
+            #[cfg(test)]
+            test_tf32: false,
+            heads: enabled("DS4_STC_HEADS"),
+            // At 48 GiB only the larger fixed-width slots thrash on the
+            // 8K tail. Avoid extra host activations for rANS by default.
+            sweep: std::env::var("DS4_STC_SWEEP")
+                .map_or(quant == Quant::Fixed, |value| value == "1"),
+            prefix_sweep: quant == Quant::Fixed
+                && std::env::var("DS4_STC_PREFIX_SWEEP").as_deref() == Ok("1"),
+            select: std::env::var("DS4_STC_SELECT")
+                .map_or(quant == Quant::Fixed, |value| value == "1"),
+            defer_shared: enabled("DS4_STC_DEFER_SHARED"),
             resident: enabled("DS4_STC_RESIDENT"),
             verify: enabled("DS4_STC_VERIFY"),
             // Faster in isolation, mixed across both 8K run orders.
@@ -217,7 +349,11 @@ impl Drop for Gpu {
     }
 }
 impl Gpu {
-    fn new() -> Self {
+    #[cfg(test)]
+    fn new(quant: Quant) -> Self {
+        Self::for_context(quant, 16384)
+    }
+    fn for_context(quant: Quant, ctx: usize) -> Self {
         guard();
         let mut h = std::ptr::null_mut();
         let mut t = [0u32; 512];
@@ -228,19 +364,23 @@ impl Gpu {
             ck(cublasCreate_v2(&mut h));
         }
         Self {
-            paths: Paths::load(),
+            paths: Paths::load(quant),
             h,
             x: Dev::new(CHUNK * 32768 * 4),
             y: Dev::new(CHUNK * 32768 * 4),
             tmp: Dev::new((BLOCK * 256 + 2 * CHUNK * 2304) * 4),
             bad: Dev::from(&[0i32]),
-            banks: SOURCES.map(Bank::new),
+            banks: SOURCES.map(|id| Bank::new(id, ctx)),
         }
     }
     fn check(&self) {
         assert_eq!(self.bad.get(1)[0].to_bits(), 0, "corrupt STC block")
     }
     fn run(&self, w: &Matrix, x: &[f32], g: usize) -> Row {
+        let len = self.project_rows(w, x, g);
+        self.y.get(len)
+    }
+    fn project_rows(&self, w: &Matrix, x: &[f32], g: usize) -> usize {
         let n = x.len() / (g * w.c);
         assert!(
             n > 0
@@ -262,16 +402,55 @@ impl Gpu {
                 n as i32,
             ))
         }
-        self.y.get(n * w.r)
+        n * w.r
     }
-    fn attend(&self, q: &[f32], kv: &[f32], sink: &[f32], ids: &[i32], sh: &Shared) -> Row {
-        let n = q.len() / 32768;
+    // y still owns the logits. The optional Markov matrix produces a
+    // single bias row in scratch without overwriting later proposals.
+    fn greedy_ids(
+        &self,
+        rows: std::ops::Range<usize>,
+        markov: Option<(&Matrix, &[f32])>,
+    ) -> Vec<u32> {
+        let n = rows.len();
+        assert!(n > 0 && rows.end * VOCAB * 4 <= self.y.1 && n * 4 <= self.x.1);
+        let mut ids = vec![0u32; n];
+        unsafe {
+            let bias = if let Some((w, input)) = markov {
+                assert_eq!((n, w.c, w.r), (1, input.len(), VOCAB));
+                self.x.put(input);
+                ck(project(
+                    self.h,
+                    w.w.0,
+                    self.x.0,
+                    self.tmp.0,
+                    w.c as i32,
+                    VOCAB as i32,
+                    1,
+                    1,
+                ));
+                self.tmp.0
+            } else {
+                std::ptr::null_mut()
+            };
+            ck(greedy_tokens(
+                self.y.0.add(rows.start * VOCAB * 4),
+                bias,
+                VOCAB as i32,
+                n as i32,
+                self.x.0,
+            ));
+            ck(cudaMemcpy(ids.as_mut_ptr() as Ptr, self.x.0, n * 4, 2));
+        }
+        ids
+    }
+    fn stage_attention(&self, kv: &[f32], sink: &[f32], ids: &[i32], sh: &Shared) {
+        let n = ids.len() / 641;
         assert!(
-            q.len() == n * 32768
+            (1..=CHUNK).contains(&n)
                 && kv.len() <= RAW_ROWS * 512
                 && ids.len() == 641 * n
                 && sink.len() == 64
-                && q.len() * 4 <= self.y.1
+                && n * 32768 * 4 <= self.y.1
         );
         for block in ids.chunks_exact(641) {
             assert!(
@@ -288,13 +467,18 @@ impl Gpu {
         let offset = std::mem::size_of_val(sink);
         self.tmp.put(sink);
         self.tmp.put_at(offset, ids);
+    }
+    fn attend(&self, q: &[f32], kv: &[f32], sink: &[f32], ids: &[i32], sh: &Shared) -> Row {
+        let n = q.len() / 32768;
+        assert_eq!(ids.len(), n * 641);
+        self.stage_attention(kv, sink, ids, sh);
         self.x.put(q);
         unsafe {
             ck(attention_rows(
                 self.x.0,
-                bank.kv.0,
+                self.banks[sh.bank].kv.0,
                 self.tmp.0,
-                self.tmp.0.add(offset),
+                self.tmp.0.add(64 * 4),
                 self.y.0,
                 n as i32,
                 self.paths.parallel as i32,
@@ -302,19 +486,60 @@ impl Gpu {
         }
         self.y.get(q.len())
     }
-    fn rank(&self, q: &[f32], sh: &Shared, weights: &[f32]) -> Row {
+    // Scores stay in y. The candidate map in tmp lives until the next
+    // projection. Both kernels use the same stream.
+    fn rank(&self, q: &[f32], sh: &Shared, weights: &[f32], blocks: &[i32]) -> Ptr {
         let n = q.len() / 4096;
-        let c = sh.rows;
+        let c = if blocks.is_empty() {
+            sh.rows
+        } else {
+            CANDIDATE_KEYS
+        };
         assert!(weights.len() == n * 32 && n * c * 4 <= self.y.1);
         let k = &self.banks[sh.bank].keys;
-        assert!(c * 128 * 4 <= k.1);
+        assert!(sh.rows * 128 * 4 <= k.1);
         self.tmp.put(weights);
         self.x.put(q);
         unsafe {
-            ck(ranking(
-                self.x.0, k.0, self.tmp.0, self.y.0, n as i32, c as i32,
-            ))
+            let mask = if blocks.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                assert_eq!(blocks.len(), n * CANDIDATE_BLOCKS);
+                let offset = std::mem::size_of_val(weights);
+                self.tmp.put_at(offset, blocks);
+                self.tmp.0.add(offset)
+            };
+            ck(rank_blocks(
+                self.x.0,
+                k.0,
+                self.tmp.0,
+                self.y.0,
+                n as i32,
+                c as i32,
+                mask,
+                sh.rows as i32,
+            ));
+            mask
         }
-        self.y.get(n * c)
+    }
+    fn top_keys(&self, n: usize, cols: usize, pos: usize, ratio: usize, blocks: Ptr) -> Vec<u32> {
+        // The query in x has been consumed. Reuse its storage for sorted IDs.
+        let count = n * INDEX_TOP;
+        assert!(count * 4 <= self.x.1 && n * cols * 4 <= self.y.1);
+        assert!((pos + n) / ratio <= cols || !blocks.is_null());
+        let mut ids = vec![0u32; count];
+        unsafe {
+            ck(select_index(
+                self.y.0,
+                self.x.0,
+                n as i32,
+                cols as i32,
+                pos as i32,
+                ratio as i32,
+                blocks,
+            ));
+            ck(cudaMemcpy(ids.as_mut_ptr() as Ptr, self.x.0, count * 4, 2));
+        }
+        ids
     }
 }

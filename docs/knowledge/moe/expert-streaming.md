@@ -10,6 +10,44 @@ A wide layer touches many experts. Fund two staging groups when possible, proces
 
 ## Validated and rejected techniques
 
+For N1X 1214 STC2 at 48 GiB, [cache replay](../../evidence/experiments/n1x-1214-battery.md#expert-cache)
+favored shared LRU over fixed layer budgets and a protected half on
+both 8K decodes. In verification, touch resident slots before loading
+confirmed misses in groups of six. Restore route order before launching
+the kernel. The ledger needed 1,633 read batches versus 2,695, with
+five more misses. This requires enough slots for all verified rows.
+
+For the last three full-layer tiles of a 1214 STC2 prompt, `prefill_end`
+lets each layer serve all tiles before advancing. Keep one selector per
+tile and inject draft taps in position order. At 8K with 48 GiB of slots
+this cut prefill payload from 161.83 to 70.55 GiB. LRU order changes
+the floating-point sum. Check `sweep_scores` against a chunk-size change.
+In `fixed_tail`, predicting two experts per row from the previous layer
+would have served 459 of 2,090 observed cold requests while wasting
+229 reads. Prefer overlapping confirmed reads with the shared FFN.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
+Treat the earlier compressed prefix separately. With 48 GiB of STC2
+slots on N1X, sweeping four tiles left a fifth tile that reloaded 2,345
+experts versus 647 in the single-tile schedule. The 8K ledger saw no
+change in reads. Use `perf::prefix_profile` in fresh processes, check
+the final short group and measure mapped Engram work separately. Use
+`perf::prefix_scores` for numerical drift. Keep the switch off by default.
+[Compressed prefix trial](../../../native/windows/stc/README.md#compressed-prefix-trial)
+
+For the [1214 STC2 comparison](../../../native/windows/stc/README.md#stc2-versus-stc-15-on-n1x)
+on Windows ARM64 N1X (CUDA 13.5, base `f68286bc`), keep the two shape
+gaps in the first of three direct reads per expert. A 48 GiB cache
+holds 5,326 fixed-width slots versus 6,319 rANS slots. On the 8K
+retrieval prompt, misses rose from 7,675 to 17,957. Raising just the
+STC2 ceiling to 54 GiB reduced misses to 8,777 in one run. Size the
+cache by the working set across chunks, then measure traffic again
+on different prompts. Use `perf::fixed_parity` for the 128-weight
+trellis and routed output checks. Switch to expanded SGEMM above
+12 rows per expert for this layout. Recheck the crossover on other
+GPUs. Both formats passed retrieval, resend and continuation. The
+writing answers and draft acceptance differed across formats.
+
 For N1X 1214 STC-1.5, dispatch by the number of rows per expert inside
 a grouped prefill. Through 16 rows, accumulate packed dots directly.
 For larger groups, rotate inputs and the gated result, then reuse

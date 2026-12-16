@@ -10,6 +10,18 @@ Prefill supplies enough rows per expert to reuse weight tiles. Replay real route
 
 ## Validated and rejected techniques
 
+N1X 1214 STC2 shifted mHC can prepare the current normalized input
+on a worker while the CUDA owner computes the next coefficients.
+Keep rows intact for FP32 reductions. [The isolated screen](../../evidence/experiments/n1x-1214-battery.md#shifted-mhc)
+cut 1,024-row preparation from 103–105 to 66–69 ms. Avoid thread
+startup on decode. Check the complete path under the same power mode.
+
+For 1214 STC2 on N1X, `dense_screen` reduced 1,024-row output projection
+time from 11.2 to 3.5–3.7 ms using TF32. In `sweep_scores` the 31-row
+mean KL was 5.7 times the chunk-size comparison. Keep FP32. The cuBLAS
+BF16x9 math setting gave no measurable benefit at this shape.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
 Beam R7 used producer warps, a three-stage ring and activations in the matching K order. On a real-route 2,048-row chunk, gate time fell from 6.01 to 3.96 ms and cold 8K prefill rose from 1,209.4 to 1,385.2 tok/s. In contrast, GLM's one-row expert MMA reached only 97 GB/s vs 212 for SIMT due to lane gathers and spills.
 
 Hy4's routed Q4_K/Q5_K kernel uses a parity barrier on SM80 and later.

@@ -27,6 +27,26 @@ fn prompt_pass(end: usize, len: usize) -> Pass {
         Pass::Full
     }
 }
+// Never combine the prefix and full tail. The last compressed tile must
+// leave strictly more than FULL_TAIL rows, including the pending token.
+const PREFIX_TILES: usize = 4;
+const SWEEP_TILES: usize = 3;
+fn prefix_stop(pos: usize, len: usize) -> usize {
+    let rows = (len - pos).saturating_sub(FULL_TAIL + 1);
+    pos + rows / CHUNK * CHUNK
+}
+
+fn prefix_end(pos: usize, len: usize) -> usize {
+    prefix_stop(pos, len).min(pos + PREFIX_TILES * CHUNK)
+}
+
+fn prefill_end(pos: usize, len: usize, tiles: usize) -> usize {
+    let next = (pos + CHUNK).min(len);
+    if len - pos <= tiles * CHUNK && prompt_pass(next, len) == Pass::Full {
+        return len;
+    }
+    next
+}
 fn reusable(history: &[u32], prompt: &[u32], floor: usize) -> usize {
     let matched = history
         .iter()
@@ -41,6 +61,17 @@ fn reusable(history: &[u32], prompt: &[u32], floor: usize) -> usize {
         matched
     }
 }
+// At the earliest reusable position the drafter reads WINDOW prior taps.
+// Each preceding target layer needs WINDOW - 1 more rows. The complete
+// compressed history is still produced at LAST_SOURCE for every tile.
+fn decoder_start(layer: usize, floor: usize) -> usize {
+    if layer <= LAST_SOURCE {
+        return 0;
+    }
+    let earlier = (TARGET_LAYERS - 1 - layer) * (WINDOW - 1);
+    floor.saturating_sub(WINDOW + earlier)
+}
+
 struct Model {
     g: Gpu,
     pool: Pool,
@@ -58,22 +89,34 @@ struct Model {
     trace: Option<std::collections::BTreeMap<usize, Row>>,
 }
 impl Model {
-    fn load(root: &Path, inputs: Inputs, gib: usize, depth: usize) -> Self {
+    fn load(
+        root: &Path,
+        inputs: Inputs,
+        gib: usize,
+        depth: usize,
+        quant: Quant,
+        ctx: usize,
+    ) -> Self {
+        eprintln!(
+            "{} | {gib} GiB expert cache, {} bytes per expert",
+            quant.model(),
+            quant.bytes()
+        );
         let start = Instant::now();
-        let g = Gpu::new();
-        let pool = Pool::new(gib);
+        let g = Gpu::for_context(quant, ctx);
+        let pool = Pool::new(gib, quant);
         if pool.work.is_some() {
             eprintln!("STC {:?}, pinned stages {}", g.paths, pool.stages.len());
         }
-        let embed = Shard::open(root, 2, String::new());
-        let shard = Shard::open(root, 43, String::new());
+        let embed = Shard::open(root, 2, String::new(), quant);
+        let shard = Shard::open(root, 43, String::new(), quant);
         let head = shard.matrix(&g, "head");
         let norm = shard.plain("norm.weight");
         let layers = (0..TARGET_LAYERS)
-            .map(|i| Layer::load(root, &g, i))
+            .map(|i| Layer::load(root, &g, i, quant))
             .collect();
         let draft = if depth > 0 {
-            (40..43).map(|i| Layer::load(root, &g, i)).collect()
+            (40..43).map(|i| Layer::load(root, &g, i, quant)).collect()
         } else {
             vec![]
         };
@@ -122,7 +165,8 @@ impl Model {
         let n = ids.len() - pos;
         let mut h = self.embed(&ids[pos..]);
         let mut pre = identity(n);
-        let mut sh = Shared::default();
+        let mut shared: [Shared; PREFIX_TILES] = std::array::from_fn(|_| Shared::default());
+        assert!(n <= shared.len() * CHUNK);
         let mut taps = vec![];
         let stop = match pass {
             Pass::Full => {
@@ -133,21 +177,52 @@ impl Model {
             }
             Pass::Compress => LAST_SOURCE,
         };
+        // Never drop a requested logit row, even in a teacher-forced probe.
+        let floor = self.reuse_floor.min(ids.len() - outputs);
         for index in 0..stop {
             let l = &mut self.layers[index];
-            if let Some(eg) = &l.eg {
-                eg.apply(&self.g, ids, &self.inputs.lookup, &mut h);
-            }
-            // 1214 DSpark consumes the HC mean before attention at layers 37..39.
-            if l.id >= 37 && !taps.is_empty() {
-                for (r, a) in h.chunks_exact(HC).enumerate() {
-                    let j = (r * 3 + l.id - 37) * H;
-                    for i in 0..H {
-                        taps[j + i] = (a[i] + a[i + H] + a[i + 2 * H] + a[i + 3 * H]) * 0.25
+            // Keep this layer's experts hot across tiles. Each tile has its
+            // own causal selection and sees only its own prefix of Engram IDs.
+            for (tile, (hidden, mix)) in h
+                .chunks_mut(CHUNK * HC)
+                .zip(pre.chunks_mut(CHUNK * 4))
+                .enumerate()
+            {
+                let offset = tile * CHUNK;
+                // Keep the original GEMM shape for every live tile. Raw
+                // windows may start late only outside the dependency cone.
+                let end = pos + offset + hidden.len() / HC;
+                if self.g.paths.prune && end <= decoder_start(index, floor) {
+                    l.state.skip_to(end);
+                    continue;
+                }
+                if let Some(eg) = &l.eg {
+                    eg.apply(
+                        &self.g,
+                        &ids[..end],
+                        &self.inputs.lookup,
+                        hidden,
+                        self.pool.work.as_mut(),
+                    );
+                }
+                // 1214 DSpark consumes the HC mean before attention at layers 37..39.
+                if l.id >= 37 && !taps.is_empty() {
+                    for (r, a) in hidden.chunks_exact(HC).enumerate() {
+                        let j = ((offset + r) * 3 + l.id - 37) * H;
+                        for i in 0..H {
+                            taps[j + i] = (a[i] + a[i + H] + a[i + 2 * H] + a[i + 3 * H]) * 0.25
+                        }
                     }
                 }
+                l.step(
+                    &self.g,
+                    &mut self.pool,
+                    hidden,
+                    mix,
+                    &mut shared[tile],
+                    pos + offset,
+                );
             }
-            l.step(&self.g, &mut self.pool, &mut h, &mut pre, &mut sh, pos);
             if n >= 32 && (l.id + 1).is_multiple_of(10) {
                 eprintln!(
                     "positions {pos}..{} layer {} misses {}",
@@ -159,6 +234,7 @@ impl Model {
             #[cfg(test)]
             if index == LAST_REPLAY {
                 if let Some(replay) = &mut self.replay {
+                    replay.visits += 1;
                     // Both visits use layer 14's KV and selection. Only the
                     // raw windows differ. Carry the final visit's pre-mix.
                     let previous = (replay.strength != 0.).then(|| h.clone());
@@ -172,7 +248,15 @@ impl Model {
                                 && layer.eg.is_none()
                         );
                         std::mem::swap(&mut layer.state, state);
-                        layer.step(&self.g, &mut self.pool, &mut h, &mut pre, &mut sh, pos);
+                        assert!(n <= CHUNK);
+                        layer.step(
+                            &self.g,
+                            &mut self.pool,
+                            &mut h,
+                            &mut pre,
+                            &mut shared[0],
+                            pos,
+                        );
                         std::mem::swap(&mut layer.state, state);
                     }
                     if let Some(first) = previous {
@@ -186,9 +270,14 @@ impl Model {
             // The last compressor consumes the input to attention. Its shared
             // keys survive even when the source layer's own output is unused.
             let source = &mut self.layers[LAST_SOURCE];
-            let mut x = Mix::split(&h, &pre);
-            normalize(&mut x, &source.att.norm);
-            source.compress(&self.g, &x, pos, &mut sh);
+            // Keep the compressor within its single-tile CUDA scratch.
+            // Publish in order so each write starts at the previous frontier.
+            for (tile, (hidden, mix)) in h.chunks(CHUNK * HC).zip(pre.chunks(CHUNK * 4)).enumerate()
+            {
+                let mut x = Mix::split(hidden, mix);
+                normalize(&mut x, &source.att.norm);
+                source.compress(&self.g, &x, pos + tile * CHUNK, &mut shared[tile]);
+            }
             for layer in self.layers[LAST_SOURCE..].iter_mut().chain(&mut self.draft) {
                 layer.state.skip_to(ids.len());
             }
@@ -200,7 +289,14 @@ impl Model {
         let next = if outputs == 0 {
             vec![]
         } else {
-            let logits = self.g.run(&self.head, &x, 1);
+            let greedy = self.g.paths.greedy && sampler.is_greedy();
+            #[cfg(test)]
+            let greedy = greedy && self.trace.is_none();
+            assert_eq!(self.g.project_rows(&self.head, &x, 1), outputs * VOCAB);
+            if greedy && self.pool.work.is_none() {
+                return (self.g.greedy_ids(0..outputs, None), taps);
+            }
+            let logits = self.g.y.get(outputs * VOCAB);
             #[cfg(test)]
             if let Some(rows) = &mut self.trace {
                 for (i, row) in logits.chunks_exact(VOCAB).enumerate() {
@@ -218,6 +314,11 @@ impl Model {
                     ids.len(),
                     digest.finalize()
                 );
+            }
+            if greedy {
+                let ids = self.g.greedy_ids(0..outputs, None);
+                assert!(ids.iter().copied().eq(logits.chunks_exact(VOCAB).map(best)));
+                return (ids, taps);
             }
             logits
                 .chunks_exact(VOCAB)

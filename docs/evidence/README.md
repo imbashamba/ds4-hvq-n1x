@@ -9,6 +9,11 @@ and [model contracts](../models/README.md) for the artifact and serving defaults
 
 ### 2026-12
 
+- 2026-12-15 · [N1X 1017 and 1214 with one and three clients](experiments/n1x-1017-vs-1214.md)
+- 2026-12-15 · [N1X 1214 sampling at effort 90](experiments/n1x-1214-sampling.md)
+- 2026-12-15 · [N1X 1214 cache, mixing, drafting and decoder trials](experiments/n1x-1214-battery.md)
+- 2026-12-15 · [DSpark verification cost on N1X 1214](experiments/n1x-1214-dspark.md)
+- 2026-12-15 · [DeepSeek 1214 sparse index selection on N1X](experiments/n1x-1214-select.md)
 - 2026-12-13 · [ERNIE 5.5 Flash Preview hVQ at long context on GB10](campaigns/2026-12/ernie55-long-context.md)
 - 2026-12-12 · [Ling-3.2 Flash VQ long prefill and media on GB10](campaigns/2026-12/ling32-long-vision.md) · [Measurements](../benchmarks/ling32-flash-vq-spark-64k-2026-12-12/README.md)
 - 2026-12-11 · [DeepSeek 1017 SSD layouts and DSpark on Windows N1X](experiments/n1x-1017-ssd.md)

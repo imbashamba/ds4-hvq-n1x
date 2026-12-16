@@ -20,6 +20,28 @@ Fill context from target hidden states. Run the anchor and mask positions throug
 
 ## Validated and rejected techniques
 
+On N1X 1214 STC2, an eight-token suffix match can supply proposals
+without running the draft tower. Keep injecting committed target taps.
+The [Rust edit](../../evidence/experiments/n1x-1214-battery.md#copy-proposals)
+accepted 78/84 copied proposals. DSpark alone accepted 95/95. Copying
+saved 1.8% on average but increased misses. No copy triggered on the
+time tool. Keep this diagnostic off for ordinary serving.
+
+Keep three 1214 STC2 drafts on N1X. In `fixed_tail`, 48 warm output
+tokens took 5.56–5.58 s at depth three versus 6.31 s at two. The
+shorter run had 77 extra expert misses. A 0.55 cutoff on a separate
+128-token trace would have removed 10 of 76 accepted drafts. This
+offline count does not model subsequent proposals or wall time.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
+On N1X 1214 STC2 2.19, `DS4_STC_ADAPTIVE=1` ranks prefixes of three
+proposals using the learned confidence head and recent SSD read time.
+The [8K trial](../../evidence/experiments/n1x-1214-dspark.md) saved 4.5%
+across three sampled decodes. Warm greedy replay needed four extra target
+calls and took 6.1–6.5% longer. Keep the policy opt-in. Compare accepted
+counts and total time at fixed output lengths. Replay alone misses the
+cost of revisiting a rejected position with a new draft.
+
 On [N1X 1017](../../evidence/experiments/n1x-1017-ssd.md#sampled-dspark-proposals),
 sampling the non-Markov head's top ten improved estimated overlap from
 80.1% to 83.7%. Both Boost Guide sessions lost decode time. Compare

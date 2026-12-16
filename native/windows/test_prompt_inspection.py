@@ -1,4 +1,4 @@
-"""Check a running local ds41f server against the pinned V4.1 text encoder."""
+"""Check a running local ds41f-1017 server against the pinned V4.1 text encoder."""
 
 import argparse
 import copy

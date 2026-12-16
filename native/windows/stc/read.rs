@@ -57,18 +57,57 @@ unsafe extern "C" fn stc_read(
     capacity: usize,
     payload: *mut usize,
 ) -> i32 {
-    if n == 0 || n > 6 || h.is_null() || stage.is_null() || offsets.is_null() || payload.is_null() {
+    // Keep the original two-span ABI for the Python reference.
+    stc_read_spans(
+        h,
+        n,
+        [BLOCKS * 57, BLOCKS * 2].as_ptr(),
+        2,
+        offsets,
+        stage,
+        capacity,
+        payload,
+    )
+}
+
+#[no_mangle]
+unsafe extern "C" fn stc_read_spans(
+    h: Handle,
+    n: usize,
+    lengths: *const usize,
+    planes: usize,
+    offsets: *const u64,
+    stage: *mut u8,
+    capacity: usize,
+    payload: *mut usize,
+) -> i32 {
+    if !(2..=3).contains(&planes)
+        || lengths.is_null()
+        || n == 0
+        || n > 6
+        || h.is_null()
+        || stage.is_null()
+        || offsets.is_null()
+        || payload.is_null()
+    {
         return -1;
     }
-    let mut ops: [Read; 12] = Default::default();
-    let mut sizes = [0; 12];
+    let lengths = slice::from_raw_parts(lengths, planes);
+    if lengths
+        .iter()
+        .any(|&len| len == 0 || len > u32::MAX as usize - 2 * PAGE)
+    {
+        return -1;
+    }
+    let mut ops: [Read; 18] = std::array::from_fn(|_| Read::default());
+    let mut sizes = [0; 18];
     let mut next = (stage as usize).wrapping_neg() & (PAGE - 1);
     let mut submitted = 0;
     let mut rc = 0;
-    for j in 0..2 * n {
+    for j in 0..planes * n {
         let pos = *offsets.add(j);
         let pad = pos as usize & (PAGE - 1);
-        let bytes = BLOCKS * if j % 2 == 0 { 57 } else { 2 };
+        let bytes = lengths[j % planes];
         let size = (pad + bytes).next_multiple_of(PAGE);
         if next + size > capacity {
             rc = -2;

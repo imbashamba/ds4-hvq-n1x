@@ -10,6 +10,12 @@ Variable-width prefill and verify can have different workspaces and launch shape
 
 ## Validated and rejected techniques
 
+The 1214 N1X `dense_screen` captured only the two fixed-address
+output projections. Four-row replay took 1.48–1.52 ms versus 1.51–1.52
+ms eager in one trial, with identical results. Mixed timings at five
+and 1,024 rows do not justify a production graph cache for this pair.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
 Step-3.7's captured projection/MoE paths and eager control produced identical frontier logits and 1,024 generated tokens after a 16,384-token prompt. Its attention stayed eager. Decode measured 13.73 vs 13.90 tok/s in one run each. That comparison supports replay correctness at the tested length. Baking a moving position into the graph caused the earlier stale-position regression.
 
 ## Numerical constraints and performance bound

@@ -38,9 +38,12 @@ impl Sampler {
             rng,
         })
     }
+    fn is_greedy(&self) -> bool {
+        self.temp < 1e-6
+    }
     fn sample(&mut self, logits: &[f32]) -> u32 {
         let top = best(logits);
-        if self.temp < 1e-6 {
+        if self.is_greedy() {
             return top;
         }
         let mut weights: Vec<_> = logits

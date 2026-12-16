@@ -2,6 +2,333 @@
 mod checks {
     use super::*;
     #[test]
+    fn effort_values() {
+        for (label, value) in [
+            ("minimal", 50),
+            ("low", 50),
+            ("medium", 75),
+            ("high", 75),
+            ("xhigh", 75),
+            ("max", 100),
+        ] {
+            assert_eq!(Effort::parse(&json!(label)).unwrap(), Effort::Budget(value));
+        }
+        assert_eq!(Effort::parse(&json!("none")).unwrap(), Effort::Off);
+        for n in 1..=100 {
+            assert_eq!(Effort::parse(&json!(n)).unwrap(), Effort::Budget(n));
+        }
+        for bad in [
+            json!(false),
+            json!(0),
+            json!(101),
+            json!(-1),
+            json!(1.5),
+            json!("invalid"),
+            json!("42"),
+        ] {
+            assert!(Effort::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    #[ignore = "needs the pinned 1214 tokenizer and template under STC_ROOT"]
+    fn reasoning_template() -> Result<()> {
+        let inputs = Inputs::load(Path::new(&std::env::var("STC_ROOT")?))?;
+        let tok = &inputs.tok;
+        let messages = json!([{"role":"system","content":"Answer directly."},
+            {"role":"user","content":"First"},{"role":"assistant","content":"OK","reasoning_content":"prior note"},
+            {"role":"user","content":"2+2="}]);
+        for effort in [
+            Effort::Off,
+            Effort::Budget(1),
+            Effort::Budget(50),
+            Effort::HIGH,
+            Effort::Budget(100),
+        ] {
+            let ids = inputs.render_chat(&messages, effort)?;
+            let prompt = tok.decode(&ids, false).unwrap();
+            assert!(!prompt.contains("prior note"));
+            match effort {
+                Effort::Off => {
+                    assert!(!prompt.contains("Reasoning Effort:"));
+                    assert_eq!(ids.last(), Some(&THINK_CLOSE));
+                }
+                Effort::Budget(n) => {
+                    assert!(prompt.contains(&format!("Reasoning Effort: {n} (range 1-100")));
+                    assert_eq!(ids.last(), Some(&THINK_OPEN));
+                }
+            }
+        }
+
+        // Force every split point, including a UTF-8 sequence and accepted draft
+        // tokens on both sides of the transition.
+        let ids = tok.encode("note\u{1f5fa}</think>42", false).unwrap();
+        let ids = ids.get_ids();
+        let boundary = ids.iter().position(|&id| id == THINK_CLOSE).unwrap();
+        for split in 0..=ids.len() {
+            let mut output = TextOutput::new(&[THINK_OPEN]);
+            let (mut reasoning, mut answer) = (String::new(), String::new());
+            let mut emit = |part: Delta<'_>| {
+                match part {
+                    Delta::Reasoning(s) => reasoning.push_str(s),
+                    Delta::Content(s) => answer.push_str(s),
+                }
+                true
+            };
+            assert!(output.push(tok, &ids[..split], &mut emit));
+            assert!(output.push(tok, &ids[split..], &mut emit));
+            assert!(output.flush(tok, &mut emit));
+            assert_eq!(reasoning, "note\u{1f5fa}");
+            assert_eq!(answer, "42");
+            assert_eq!(output.reasoning_tokens, boundary);
+        }
+        let mut output = TextOutput::new(&[THINK_OPEN]);
+        let mut only_reasoning = |part: Delta<'_>| matches!(part, Delta::Reasoning(_));
+        assert!(output.push(tok, &ids[..boundary], &mut only_reasoning));
+        assert!(output.flush(tok, &mut only_reasoning));
+        Ok(())
+    }
+
+    #[test]
+    fn text_chat_options() {
+        assert_eq!(chat_options(&json!({})).unwrap(), Delivery::Json);
+        assert_eq!(
+            chat_options(&json!({"stream":true})).unwrap(),
+            Delivery::Stream
+        );
+        let request = json!({
+            "stream":true,"stream_options":{"include_usage":true},
+            "reasoning_effort":"medium","tool_choice":"auto",
+            "tools":[{"type":"function","function":{"name":"lookup"}}]
+        });
+        assert_eq!(chat_options(&request).unwrap(), Delivery::StreamUsage);
+        for bad in [
+            json!({"tool_choice":"required"}),
+            json!({"tool_choice":{"type":"function","function":{"name":"lookup"}}}),
+            json!({"tools":[{}]}),
+            json!({"stream_options":{"include_usage":true}}),
+            json!({"stream":true,"stream_options":{"include_usage":1}}),
+        ] {
+            assert!(chat_options(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reply_room() {
+        assert_eq!(reply_budget(LIMIT, 8192, None).unwrap(), 253952);
+        assert_eq!(reply_budget(LIMIT, LIMIT - 1, None).unwrap(), 1);
+        assert_eq!(reply_budget(LIMIT, 17, Some(4096)).unwrap(), 4096);
+        assert!(reply_budget(LIMIT, LIMIT, None).is_err());
+        assert!(reply_budget(LIMIT, LIMIT - 1, Some(2)).is_err());
+        assert!(reply_budget(32, 1, Some(0)).is_err());
+    }
+    #[test]
+    fn trim_pair_rewind() {
+        let mut state = State {
+            kv: vec![0.; 512 * 20],
+            pairs: vec![0.; 1024 * 10],
+            complete: 10,
+            base: 0,
+        };
+        state.pairs[1024 * 6] = 2.;
+        state.trim(12);
+        state.rewind(13, 2);
+        assert_eq!(state.kv.len(), 512);
+        assert_eq!(state.pairs.len(), 1024);
+        assert_eq!(state.pairs[0], 2.);
+        assert_eq!(state.complete, 6);
+        state.rewind(0, 2);
+        assert!(state.kv.is_empty() && state.pairs.is_empty());
+    }
+    #[test]
+    fn causal_block_cut() {
+        let mut scores = vec![0.; CANDIDATE_KEYS + 8];
+        scores[8] = 1.;
+        scores[CANDIDATE_KEYS] = -1.;
+        scores[CANDIDATE_KEYS + 1] = 100.;
+        let mut blocks = Vec::new();
+        candidate_blocks(&scores[..CANDIDATE_KEYS + 1], &mut blocks);
+        assert_eq!(blocks.len(), CANDIDATE_BLOCKS);
+        assert_eq!(blocks[CANDIDATE_BLOCKS - 1], 2048);
+        assert!(!blocks.contains(&2047));
+        let mut packed = vec![0.; CANDIDATE_KEYS];
+        packed[CANDIDATE_KEYS - 8] = 1.;
+        packed[CANDIDATE_KEYS - 7] = 100.;
+        let ids = select_keys(&packed, CANDIDATE_KEYS + 1, &blocks);
+        assert_eq!(ids.len(), 512);
+        assert_eq!(ids[511], CANDIDATE_KEYS);
+        blocks.clear();
+        candidate_blocks(&scores[..513], &mut blocks);
+        assert_eq!(blocks[65], -1);
+        assert_eq!(
+            select_keys(&packed, 513, &blocks),
+            (0..512).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    #[ignore = "requires exclusive N1X GPU"]
+    fn filtered_selection() {
+        let g = Gpu::new(Quant::Fixed);
+        // Include the transition to sparse candidates, holes in the
+        // shortlist, and partial last blocks that contain high future scores.
+        const ROWS: usize = 32;
+        let data: Row = (0..ROWS * CANDIDATE_KEYS)
+            .map(|i| ((i * 37) % 317) as f32)
+            .collect();
+        g.y.put(&data);
+        for pos in [CANDIDATE_KEYS - 17, LIMIT - ROWS] {
+            let mut map = Vec::new();
+            let scores: Row = (0..pos + ROWS)
+                .map(|i| ((i / KEYS_PER_BLOCK * 13) % 97) as f32)
+                .collect();
+            for j in 0..ROWS {
+                candidate_blocks(&scores[..pos + j + 1], &mut map);
+            }
+            g.tmp.put(&map);
+            let ids = g.top_keys(ROWS, CANDIDATE_KEYS, pos, 1, g.tmp.0);
+            for (j, row) in data.chunks_exact(CANDIDATE_KEYS).enumerate() {
+                let blocks = &map[j * CANDIDATE_BLOCKS..(j + 1) * CANDIDATE_BLOCKS];
+                let expected = select_keys(row, pos + j + 1, blocks);
+                let got = &ids[j * INDEX_TOP..(j + 1) * INDEX_TOP];
+                assert!(
+                    got.iter().map(|&k| k as usize).eq(expected),
+                    "pos={pos} row={j}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires exclusive N1X GPU"]
+    fn long_rank() {
+        let g = Gpu::for_context(Quant::Fixed, LIMIT);
+        let bank = SOURCES.len() - 1;
+        let mut sh = Shared {
+            bank,
+            rows: LIMIT,
+            ..Default::default()
+        };
+        // One nonzero component per key makes every expected score exact.
+        let mut keys = vec![0.; LIMIT * 128];
+        for (i, k) in keys.chunks_exact_mut(128).enumerate() {
+            k[0] = i as f32;
+        }
+        g.banks[bank].keys.put(&keys);
+        g.banks[bank]
+            .kv
+            .put_at((RAW_ROWS + LIMIT - 1) * 512 * 4, &[1f32; 512]);
+        let mut w = [0.; 32];
+        w[0] = 1.;
+        let q = [1.; 4096];
+        g.rank(&q, &sh, &w, &[]);
+        let full = g.y.get(LIMIT);
+        assert_eq!(full.len(), LIMIT);
+        assert!(full.iter().enumerate().all(|(i, v)| *v == i as f32));
+        for visible in [
+            CANDIDATE_KEYS - 1,
+            CANDIDATE_KEYS + 1,
+            131071,
+            LIMIT - 1,
+            LIMIT,
+        ] {
+            sh.candidates.clear();
+            candidate_blocks(&full[..visible], &mut sh.candidates);
+            let mask = g.rank(&q, &sh, &w, &sh.candidates);
+            let sparse = g.y.get(CANDIDATE_KEYS);
+            let picked = g.top_keys(1, CANDIDATE_KEYS, visible - 1, 1, mask);
+            assert_eq!(
+                picked,
+                (visible as u32 - 512..visible as u32).collect::<Vec<_>>()
+            );
+            assert_eq!(
+                select_keys(&sparse, visible, &sh.candidates),
+                (visible - 512..visible).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn decoder_dependencies() {
+        for pos in [0, 1, 513, 5120, 13 * CHUNK, LIMIT - FULL_TAIL - 1] {
+            let floor = pos + FULL_TAIL;
+            let mut first = pos;
+            for layer in LAST_SOURCE..TARGET_LAYERS {
+                let begin = decoder_start(layer, floor);
+                if layer == LAST_SOURCE {
+                    assert_eq!(begin, 0);
+                }
+                let cut = pos + begin.saturating_sub(pos) / CHUNK * CHUNK;
+                first = first.max(cut);
+                if layer >= 37 {
+                    assert!(first + WINDOW <= floor);
+                }
+                first += WINDOW - 1;
+            }
+            assert!(first <= floor);
+        }
+        assert_eq!(decoder_start(39, 127), 0);
+        assert_eq!(decoder_start(39, 128), 0);
+        assert_eq!(decoder_start(39, 129), 1);
+    }
+
+    #[test]
+    fn prefix_boundaries() {
+        for start in [0, 1, 2, CHUNK - 1, 8193] {
+            for remaining in [
+                0,
+                1,
+                FULL_TAIL,
+                FULL_TAIL + 1,
+                2 * CHUNK + FULL_TAIL,
+                2 * CHUNK + FULL_TAIL + 1,
+                8192,
+                16819,
+                LIMIT - start,
+            ] {
+                let len = start + remaining;
+                let stop = prefix_stop(start, len);
+                let mut pos = start;
+                loop {
+                    let end = prefix_end(pos, len);
+                    if end == pos {
+                        assert_eq!(pos, stop);
+                        assert!(prompt_pass((pos + CHUNK).min(len), len) == Pass::Full);
+                        break;
+                    }
+                    assert!(end <= pos + PREFIX_TILES * CHUNK);
+                    assert!((end - pos).is_multiple_of(CHUNK));
+                    while pos < end {
+                        pos += CHUNK;
+                        assert!(prompt_pass(pos, len) == Pass::Compress);
+                    }
+                }
+            }
+        }
+        assert_eq!(prefix_end(2, 16819), 4098);
+        assert_eq!(prefix_end(12290, 16819), 13314);
+        assert_eq!(prefix_end(13314, 16819), 13314);
+        assert_eq!(prefix_stop(0, 8192), 5120);
+    }
+
+    #[test]
+    fn sweep_tail() {
+        for len in [1, 1023, 1024, 2049, 3072, 3073, 8192, LIMIT] {
+            for mut pos in [0, len / 3] {
+                while pos < len {
+                    let end = prefill_end(pos, len, SWEEP_TILES);
+                    assert!(end > pos && end <= len && end <= pos + SWEEP_TILES * CHUNK);
+                    if end - pos > CHUNK {
+                        assert_eq!(end, len);
+                        assert!(prompt_pass(pos + CHUNK, len) == Pass::Full);
+                    }
+                    pos = end;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn prompt_frontier() {
         assert_eq!(FULL_TAIL, 2668);
         let end = CHUNK + 13;
@@ -91,8 +418,8 @@ mod checks {
     #[ignore = "requires STC_ROOT and exclusive N1X GPU"]
     fn unpack_parity() -> Result<()> {
         let root = std::env::var("STC_ROOT")?;
-        let shard = Shard::open(Path::new(&root), 3, "layers.0.".into());
-        let gpu = Gpu::new();
+        let shard = Shard::open(Path::new(&root), 3, "layers.0.".into(), Quant::Rans);
+        let gpu = Gpu::new(Quant::Rans);
         // Cross a 128-thread grid boundary and exercise both packing paths.
         const N: usize = 1025;
         for (name, width) in [("ffn.experts.0.w1", 57), ("attn.wq_a", 95)] {
@@ -132,7 +459,7 @@ mod checks {
         let mut ratios = vec![0; 43];
         ratios[2..20].fill(2);
         ratios[20..40].fill(1);
-        let mut cfg = json!({"compress_ratios":ratios,"num_hidden_layers":40,"num_nextn_predict_layers":3,"sliding_window":128,"kv_source_layer_ids":[2,8,14,20]});
+        let mut cfg = json!({"compress_ratios":ratios,"num_hidden_layers":40,"num_nextn_predict_layers":3,"sliding_window":128,"kv_source_layer_ids":[2,8,14,20],"candidate_source_layer_id":20,"candidate_topk_blocks":2048,"candidate_block_size":8,"index_topk":512,"max_position_embeddings":1048576});
         check_attention(&cfg).unwrap();
         cfg["compress_ratios"][37] = json!(0);
         assert!(check_attention(&cfg).is_err());

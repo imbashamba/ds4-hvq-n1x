@@ -10,6 +10,13 @@ At prefill width, GEMM forms many logit rows. Compute IDs and weights on device 
 
 ## Validated and rejected techniques
 
+For 384 experts and six selections on N1X 1214, `gate_shortlist` returns
+seven original logits with IDs. Rust reorders and weights them, falling
+back to the full row for a close sixth place. At 1,024 rows `router_screen`
+took 1.44–1.55 ms versus 9.59–9.67 ms with matching routes and weights.
+Use CPU selection below 32 rows.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
 Where the router's inputs and weights already have a BF16 boundary, Ling-3.1's BF16 tensor-core GEMM avoids a widened weight copy. The BF16 norm and router round (`806abba3`) raised 8K prefill from 1,147 to 1,171 tok/s. On Sage hVQ, a TF32 router cut the 4,096-row kernel from 1.02 to 0.56 ms but yielded only 0.4% at 8K and a 61K NLL change outside its chunk reference. That campaign rejected the switch. ERNIE's top-10 of 512 on one warp per row (sixteen experts per lane, shuffle selection) replaced ten block-wide argmax rounds of 7.9 µs per layer but slowed decode 1.1%: one warp ran the 2,448-instruction selection serially. [ERNIE rejection](../../evidence/campaigns/2026-11/ernie55-optimization-2026-11-30-r3.md#rejected-rounds) · [Ling adoption](../../evidence/campaigns/2026-10/ling31-optimization-2026-10-28.md) · [Sage rejection](../../evidence/campaigns/2026-11/glm53-vq-optimization-2026-11-18.md)
 
 For ERNIE, keep one lane per expert and reduce the 16 warp maxima

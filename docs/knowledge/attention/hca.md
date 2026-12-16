@@ -10,6 +10,37 @@ Stage both raw and compressed rows in shared memory for reuse across heads. Run 
 
 ## Validated and rejected techniques
 
+For 1214 STC2 on N1X, preserve every source row through layer 20.
+From the earliest reusable position count back 128 DSpark tap rows
+and 127 per later causal window. The [8K ledger](../../evidence/experiments/n1x-1214-battery.md#decoder-dependency-bound)
+can skip 16 of 60 decoder tile visits. Recheck the compressed bank
+and forced continuation because cache residency can change expert sum
+order in the remaining tiles.
+
+For N1X 1214 above 16,384 keys, layer 20 keeps 2,048 blocks of eight,
+including the newest visible block even when partly filled. Later
+indexers rescore those candidates. Tile queries to bound scores at
+128 MiB. Synthetic selection passed at 262,144 keys and live STC2
+retrieval and reuse passed at 16,977 prompt tokens.
+[Long context checks](../../../native/windows/stc/README.md#long-context-checks)
+
+On Windows 1214 STC, score readback grows with the number of visible
+keys. `DS4_STC_SELECT=1` uses four radix passes and a stable scan to
+return up to 512 ascending IDs per row. It preserves FP32 score bits
+and lower-ID ties. Use only on wide tiles. The shared layer-20 block
+selection still needs the scores on the host above 16,384 keys. Test
+the partial newest block and padded rows when crossing that boundary.
+On STC2 2.19 the 8K ledger read back 72 MiB instead of 630 MiB.
+Compare summed ranking and selection time, then the whole prompt.
+[N1X selector tests](../../../native/windows/stc/README.md#sparse-index-selection)
+
+On N1X 1214, keep 64 × 512 FP32 heads between projections for both
+rotations and attention. Reuse scratch after the inverse rotation.
+`device_heads` removed four 128 KiB transfers per layer-row. On STC2,
+8K attention time fell from 49.86 to 35.48 s with matching logit hashes.
+Test `attention_path` at raw and compressed positions.
+[1214 measurements](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles)
+
 After expert batching, the grouped projection raised 2K cold prefill from 206.49–207.37 to 418.82–419.97 tok/s across two fresh processes per arm. In a later round (`92f8d2e0`), tiling both row sets cut the 512-query attention replay at 65,024 past tokens from 12.42 to 1.22 ms. Cold 8K prefill rose from 477.02 to 517.58 tok/s. At a 135,168-token frontier, split HCA decode raised throughput from 17.53 to 18.20. The retained policy restricts this dispatch to sufficiently long rows. Later rounds ran q_up for chunks of at least 1,024 rows as one BF16 GEMM over Q8 weights decoded into idle expert scratch, with one head-norm and RoPE pass storing BF16 queries (cold 8K +2.9%, then +3.0% when the tile read them as BF16). Decode fused both latent norms with the kv RoPE (+0.5%) and staged the grouped projection's 4,352-byte rows with 16-byte copies (228 → 250 GB/s, +1.1%; 16-byte input reads added 0.3% at three verify rows). A 16-warp decode key walk below the split cutoff gained nothing at 2K. [Prefill, decode and DSpark rounds](../../evidence/campaigns/2026-11/ernie55-optimization-2026-11-30-r3.md) · [Grouped projection and window replay](../../evidence/campaigns/2026-11/ernie55-optimization-2026-11-30.md) · [Split cutoff and frontier tests](../../evidence/campaigns/2026-11/ernie55-optimization-2026-11-30-r2.md)
 
 Above eight rows ERNIE feeds the sigmoid-gated attention output directly

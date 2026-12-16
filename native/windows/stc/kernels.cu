@@ -112,8 +112,8 @@ __global__ void rans(const uint8_t *raw, const half *sc, int blocks, const float
 }
 
 // One thread per coordinate. The first five butterflies use warp shuffles.
-__device__ float fwht(float v) {
-    __shared__ float tmp[D];
+template <int Width = D> __device__ float fwht(float v) {
+    __shared__ float tmp[Width];
     int t = threadIdx.x;
 #pragma unroll
     for (int step = 1; step < 32; step *= 2) {
@@ -121,7 +121,7 @@ __device__ float fwht(float v) {
         v = other + ((t & step) ? -v : v);
     }
 #pragma unroll
-    for (int step = 32; step < D; step *= 2) {
+    for (int step = 32; step < Width; step *= 2) {
         tmp[t] = v;
         __syncthreads();
         float other = tmp[t ^ step];
@@ -131,14 +131,14 @@ __device__ float fwht(float v) {
     return v;
 }
 
-template <bool Inverse> __global__ void rotate(const float *src, float *dst) {
-    int t = threadIdx.x, i = blockIdx.x * D + t;
+template <bool Inverse, int Width = D> __global__ void rotate(const float *src, float *dst) {
+    int t = threadIdx.x, i = blockIdx.x * Width + t;
     float v = src[i];
     if constexpr (Inverse)
-        v = fwht(fwht(v) * signs[D + t]) * signs[t];
+        v = fwht<Width>(fwht<Width>(v) * signs[D + t]) * signs[t];
     else
-        v = fwht(fwht(v * signs[t]) * signs[D + t]);
-    dst[i] = v / D;
+        v = fwht<Width>(fwht<Width>(v * signs[t]) * signs[D + t]);
+    dst[i] = v / Width;
 }
 
 // Each block owns its input and output. FWHT barriers precede the
@@ -201,26 +201,26 @@ __device__ float reduce(const float *p, int n) {
     return sum;
 }
 
-template <int Rows = 1> __device__ void apply_gate(const float *tmp, float weight, float *x) {
-    int i = blockIdx.x * D + threadIdx.x;
-    float gate = fminf(reduce(tmp + i * (H / D), H / D), 10.f);
-    float up = fminf(fmaxf(reduce(tmp + Rows * N + i * (H / D), H / D), -10.f), 10.f);
+template <int Rows = 1, int Width = D> __device__ void apply_gate(const float *tmp, float weight, float *x) {
+    int i = blockIdx.x * Width + threadIdx.x;
+    float gate = fminf(reduce(tmp + i * (H / Width), H / Width), 10.f);
+    float up = fminf(fmaxf(reduce(tmp + Rows * (H * M / Width) + i * (H / Width), H / Width), -10.f), 10.f);
     float v = gate / (1 + expf(-gate)) * up * weight;
     int t = threadIdx.x;
-    x[i] = fwht(fwht(v * signs[t]) * signs[D + t]) / D;
+    x[i] = fwht<Width>(fwht<Width>(v * signs[t]) * signs[D + t]) / Width;
 }
 
 template <int Rows = 1> __global__ void swiglu(const float *tmp, float weight, float *x) {
     apply_gate<Rows>(tmp, weight, x);
 }
 
-__global__ void combine(const float *tmp, float *out, int top) {
-    tmp += blockIdx.y * top * N;
+template <int Width = D> __global__ void combine(const float *tmp, float *out, int top) {
+    tmp += blockIdx.y * top * (H * M / Width);
     out += blockIdx.y * H;
     int i = blockIdx.x * D + threadIdx.x;
     float sum = 0;
     for (int k = 0; k < top; ++k)
-        sum += reduce(tmp + k * N + i * (M / D), M / D);
+        sum += reduce(tmp + k * (H * M / Width) + i * (M / Width), M / Width);
     out[i] = sum;
 }
 
@@ -266,7 +266,7 @@ API verify_routes(const uint8_t *const *experts, const float *weights, const flo
     routed_dot<false><<<dim3(N / 128, items, 2), 128>>>(routes, buf, tmp, bad);
     routed_gate<<<dim3(M / D, items), D>>>(routes, tmp, hidden);
     routed_dot<true><<<dim3(N / 128, items), 128>>>(routes, hidden, tmp, bad);
-    combine<<<dim3(H / D, rows), D>>>(tmp, out, top);
+    combine<><<<dim3(H / D, rows), D>>>(tmp, out, top);
     return cudaGetLastError();
 }
 
@@ -290,7 +290,7 @@ API route_n(const uint8_t *const *experts, const float *weights, const float *x,
         swiglu<><<<M / D, D>>>(tmp, weights[k], hidden);
         rans<57, true><<<N / 128, 128>>>(p + N * 57, sc + N, N, hidden, down + k * N, M / D, bad);
     }
-    combine<<<H / D, D>>>(down, out, top);
+    combine<><<<H / D, D>>>(down, out, top);
     return cudaGetLastError();
 }
 
@@ -299,3 +299,6 @@ API routed(const uint8_t *const *experts, const float *weights, const float *x, 
     return route_n(experts, weights, x, buf, out, bad, K);
 }
 #include "batch.cuh"
+#include "fixed.cuh"
+// CUB imports Windows macros that collide with names in fixed.cuh.
+#include "select.cuh"

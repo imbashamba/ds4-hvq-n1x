@@ -4,6 +4,40 @@ use tokenizers::{
     normalizers::{StripAccents, NFD, NFKC},
     NormalizedString, Normalizer, Tokenizer,
 };
+// The 1214 template writes the requested effort into the system turn.
+const THINK_OPEN: u32 = 128821;
+const THINK_CLOSE: u32 = 128822;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Effort {
+    Off,
+    Budget(u8),
+}
+impl Effort {
+    const HIGH: Self = Self::Budget(75);
+
+    fn parse(value: &Value) -> Result<Self> {
+        // Match the pinned 1214 chat_template.jinja, lines 26-33.
+        match value.as_str() {
+            Some("none") => Ok(Self::Off),
+            Some("minimal" | "low") => Ok(Self::Budget(50)),
+            Some("medium" | "high" | "xhigh") => Ok(Self::HIGH),
+            Some("max") => Ok(Self::Budget(100)),
+            _ => match value.as_u64() {
+                Some(n @ 1..=100) => Ok(Self::Budget(n as u8)),
+                _ => anyhow::bail!("reasoning_effort must be none, minimal, low, medium, high, xhigh, max or an integer from 1 to 100"),
+            },
+        }
+    }
+
+    fn value(self) -> Value {
+        match self {
+            Self::Off => json!("none"),
+            Self::Budget(n) => json!(n),
+        }
+    }
+}
+
 struct Inputs {
     tok: Tokenizer,
     template: String,
@@ -83,17 +117,39 @@ impl Inputs {
         })
     }
     fn render(&self, messages: &Value) -> Result<Vec<u32>> {
+        // Keep benchmarks and parity fixtures on their original direct-answer prompts.
+        self.render_chat(messages, Effort::Off)
+    }
+    fn render_chat(&self, messages: &Value, effort: Effort) -> Result<Vec<u32>> {
+        self.render_turns(messages, effort, &[])
+    }
+    fn render_turns(&self, messages: &Value, effort: Effort, tools: &[Value]) -> Result<Vec<u32>> {
         let mut env = minijinja::Environment::new();
         env.set_trim_blocks(true);
         env.set_lstrip_blocks(true);
         env.set_unknown_method_callback(minijinja_contrib::pycompat::unknown_method_callback);
-        let text=env.render_str(&self.template,minijinja::context!{messages=>messages,bos_token=>self.tok.id_to_token(0),eos_token=>self.tok.id_to_token(1),thinking=>false,enable_thinking=>false,add_generation_prompt=>true})?;
+        let text = env.render_str(
+            &self.template,
+            minijinja::context! {
+                messages => messages,
+                tools => tools,
+                bos_token => self.tok.id_to_token(0),
+                eos_token => self.tok.id_to_token(1),
+                reasoning_effort => effort.value(),
+                add_generation_prompt => true
+            },
+        )?;
+        let turn = if effort == Effort::Off {
+            THINK_CLOSE
+        } else {
+            THINK_OPEN
+        };
         let result = self
             .tok
             .encode(text, false)
             .map_err(anyhow::Error::from_boxed)?;
         ensure!(
-            result.get_ids().ends_with(&[128804, 128822]),
+            result.get_ids().ends_with(&[128804, turn]),
             "unexpected assistant turn"
         );
         Ok(result.get_ids().to_vec())
@@ -113,6 +169,16 @@ fn check_attention(cfg: &Value) -> Result<()> {
         cfg["kv_source_layer_ids"] == json!(SOURCES) && cfg["sliding_window"] == WINDOW,
         "unexpected 1214 KV layout"
     );
+    ensure!(
+        cfg["candidate_source_layer_id"] == LAST_SOURCE
+            && cfg["candidate_topk_blocks"] == CANDIDATE_BLOCKS
+            && cfg["candidate_block_size"] == KEYS_PER_BLOCK
+            && cfg["index_topk"] == INDEX_TOP
+            && cfg["max_position_embeddings"]
+                .as_u64()
+                .is_some_and(|n| n >= LIMIT as u64),
+        "unexpected 1214 index layout"
+    );
     for (id, value) in ratios.iter().enumerate() {
         ensure!(*value == ratio(id), "wrong compression ratio at layer {id}");
     }
@@ -128,38 +194,17 @@ struct Engram {
 impl Engram {
     fn load(root: &Path, i: usize) -> Self {
         let which = usize::from(i == 14);
-        let shard = Shard::open(root, 47 + which, format!("layers.{i}.engram."));
+        let shard = Shard::open(
+            root,
+            47 + which,
+            format!("layers.{i}.engram."),
+            Quant::Fixed,
+        );
         let mut qk = shard.plain("q_weight");
         for (x, k) in qk.iter_mut().zip(shard.plain("k_weight")) {
             *x *= k;
         }
-        let raw = shard.data("wkv.weight");
-        let scales = shard.data("wkv.scale");
-        assert_eq!(raw.len(), 25600 * 6144);
-        let table: Row = (0..256usize)
-            .map(|v| {
-                let exp = (v >> 3) & 15;
-                (if v >= 128 { -1. } else { 1. })
-                    * 2f32.powi(exp.max(1) as i32 - 7)
-                    * (if exp == 0 { 0. } else { 1. } + (v & 7) as f32 / 8.)
-            })
-            .collect();
-        let mut data = vec![0.; raw.len()];
-        for (j, (a, b)) in raw
-            .chunks_exact(32)
-            .zip(data.chunks_exact_mut(32))
-            .enumerate()
-        {
-            let scale = 2f32.powi(scales[j / (192 * 32) * 192 + j % 192] as i32 - 127);
-            for (x, &v) in b.iter_mut().zip(a) {
-                *x = table[v as usize] * scale;
-            }
-        }
-        let proj = Matrix {
-            w: Dev::from(&data),
-            c: 6144,
-            r: 25600,
-        };
+        let proj = shard.fp8("wkv", 25600, 6144);
         let primes = (16000001usize..)
             .filter(|&n| (2..=n.isqrt()).all(|d| n % d != 0))
             .skip(which * 24)
@@ -188,7 +233,15 @@ impl Engram {
             mult,
         }
     }
-    fn apply(&self, gpu: &Gpu, ids: &[u32], lookup: &[u64], hidden: &mut [f32]) {
+    fn apply(
+        &self,
+        gpu: &Gpu,
+        ids: &[u32],
+        lookup: &[u64],
+        hidden: &mut [f32],
+        mut work: Option<&mut Work>,
+    ) {
+        let start = work.as_ref().map(|_| Instant::now());
         let n = hidden.len() / (4 * H);
         let mut values = vec![0.; 6144 * n];
         let data = self.shard.data("embed.stc2_m");
@@ -224,6 +277,11 @@ impl Engram {
                 }
             }
         }
+        let mix = work.as_deref_mut().zip(start).map(|(w, t)| {
+            let now = Instant::now();
+            w.engram_lookup_us += (now - t).as_micros() as u64;
+            now
+        });
         let kv = gpu.run(&self.proj, &values, 1);
         for (x, v) in hidden.chunks_exact_mut(4 * H).zip(kv.chunks_exact(5 * H)) {
             for (i, h) in x.chunks_exact_mut(H).enumerate() {
@@ -242,6 +300,9 @@ impl Engram {
                     *a += gate * b
                 }
             }
+        }
+        if let (Some(w), Some(t)) = (work, mix) {
+            w.engram_mix_us += t.elapsed().as_micros() as u64;
         }
     }
 }

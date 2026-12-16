@@ -74,7 +74,7 @@ function Get-FixturePrefix([string]$File, [int]$Length, [string]$Revision = 'd65
     }
 }
 
-if ((& $launcher status -Profile ds41f).ServerPid) { throw 'Release the resident server before benchmarking.' }
+if ((& $launcher status -Profile ds41f-1017).ServerPid) { throw 'Release the resident server before benchmarking.' }
 $dir = New-Item -ItemType Directory -Path $OutputDir -ErrorAction Stop
 $powerScheme = (powercfg /getactivescheme) -join ' '
 $cache = $env:LLAMA_ARG_MOE_CACHE_MIB
@@ -258,14 +258,14 @@ try {
                 'CompactAttention' { $env:DS4_N1X_COMPACT_ATTN = $arm }
             }
             $locked = $false
-            & $launcher start -Profile ds41f -MtpMode $mode @launch
+            & $launcher start -Profile ds41f-1017 -MtpMode $mode @launch
             try {
                 if ($LockGpuClock) {
                     $reply = nvidia-smi -i 0 -lgc 1800,1800
                     $locked = $LASTEXITCODE -eq 0
                     if (!$locked -or "$reply" -notmatch 'GPU clocks set') { throw "Clock lock failed. $reply" }
                 }
-                $server = & $launcher status -Profile ds41f
+                $server = & $launcher status -Profile ds41f-1017
                 $messages = @()
                 $seconds = 0
                 for ($turn = 0; $turn -lt $prompts.Count; $turn++) {
@@ -421,7 +421,7 @@ try {
                         nvidia-smi -i 0 -rgc
                         if ($LASTEXITCODE) { throw 'Could not restore automatic GPU clocks.' }
                     }
-                } finally { & $launcher stop -Profile ds41f }
+                } finally { & $launcher stop -Profile ds41f-1017 }
             }
         }
     }

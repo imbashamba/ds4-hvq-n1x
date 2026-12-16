@@ -20,7 +20,7 @@ Keep weights and raw runs outside Git.
 
 | Start here | Use it for |
 |---|---|
-| [Launcher](../ds4-n1x.ps1), [Rust GGUF host](../crates/ds4-core/src/n1x_gguf.rs), [CLI bridge](../native/windows/ds41_gguf.cpp), [HTTP entry](../native/windows/ds41_http.cpp) | Follow `-Profile ds41f -Backend cuda` through both entry points. Keep host policy in Rust. The YoungAi VQ loader is a separate path. |
+| [Launcher](../ds4-n1x.ps1), [Rust GGUF host](../crates/ds4-core/src/n1x_gguf.rs), [CLI bridge](../native/windows/ds41_gguf.cpp), [HTTP entry](../native/windows/ds41_http.cpp) | Follow `-Profile ds41f-1017 -Backend cuda` through both entry points. Keep host policy in Rust. The YoungAi VQ loader is a separate path. |
 | [Source pin and patches](../native/windows/update-llama-source.ps1), [GGUF build](../native/windows/build-gguf.ps1), [Windows build](../native/windows/build.ps1) | Reproduce llama.cpp `244640b7f26e2a7301b27a24edc4f7feaf97d52f` with CUDA `121a`. Carry changes to `src/models/deepseek41.cpp` in the tracked patch sequence. |
 | [Layer mapping](../native/windows/ds41-layer-loop.patch), [depth](../native/windows/ds41-loop-depth.patch), [expert cache](../native/windows/ds41-loop-expert-cache.patch), [range parser](../native/windows/layer_loop.rs) | Preserve logical visits, physical weight sharing and visit-specific history. |
 | [Layer-copy fixture](../native/windows/test_layer_loop.py), [patch tests](../native/windows/test_llama_upgrade.py), [HTTP scorer](../native/windows/eval-layer-loop.py), [HTTP smoke](../native/windows/smoke-http.py), [prior review](../loop-review.md) | Reuse the controls, cold replay and tool streaming checks. Earlier 15–18 results used untrained replay. |
@@ -129,7 +129,7 @@ sampler, thinking and output budgets, cache policy and power mode. Choose
 `$context` to fit the prompts and output budget. Start with this stock baseline.
 
 ```powershell
-.\ds4-n1x.ps1 start -Profile ds41f -Backend cuda -MaxSeqs 1 -Context $context -MtpMode off
+.\ds4-n1x.ps1 start -Profile ds41f-1017 -Backend cuda -MaxSeqs 1 -Context $context -MtpMode off
 ```
 
 Run all six with those settings. Repeat in reverse order with fresh processes

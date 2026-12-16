@@ -1,4 +1,4 @@
-"""Compare omitted and explicit sampling settings on a local ds41f server."""
+"""Compare omitted and explicit sampling settings on a local ds41f-1017 server."""
 
 import argparse
 import ast

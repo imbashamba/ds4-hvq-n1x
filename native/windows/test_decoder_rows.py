@@ -1,4 +1,4 @@
-"""Check aligned prefill and two checkpoint restores on a fresh N1X ds41f server."""
+"""Check aligned prefill and two checkpoint restores on a fresh N1X ds41f-1017 server."""
 
 import argparse
 import json

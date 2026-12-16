@@ -14,13 +14,13 @@ struct Shard {
     start: usize,
     base: String,
 }
-fn file(root: &Path, i: usize) -> std::path::PathBuf {
-    root.join(if i >= 47 { "stc2-2.19" } else { "stc-1.5" })
+fn file(root: &Path, i: usize, quant: Quant) -> std::path::PathBuf {
+    root.join(quant.folder())
         .join(format!("model-{i:05}-of-00048.safetensors"))
 }
 impl Shard {
-    fn open(root: &Path, i: usize, base: String) -> Self {
-        let f = File::open(file(root, i)).expect("missing STC shard");
+    fn open(root: &Path, i: usize, base: String, quant: Quant) -> Self {
+        let f = File::open(file(root, i, quant)).expect("missing STC shard");
         let map = unsafe { Mmap::map(&f).unwrap() };
         let start = 8 + u64::from_le_bytes(map[..8].try_into().unwrap()) as usize;
         assert!((9..100_000_008).contains(&start));
@@ -64,6 +64,24 @@ impl Shard {
             _ => panic!("unsupported {k}"),
         }
     }
+    // Native E4M3 weights use one E8M0 scale per 32 x 32 tile.
+    // The 1214 Engram projection has the same layout as the STC2 trunk.
+    fn fp8(&self, k: &str, r: usize, c: usize) -> Matrix {
+        let raw = self.data(&format!("{k}.weight"));
+        let key = format!("{k}.scale");
+        let scales = self.data(&key);
+        assert!(r.is_multiple_of(32) && c.is_multiple_of(32));
+        assert_eq!(self.info(&key)["dtype"], "F8_E8M0");
+        assert_eq!(self.info(&key)["shape"], json!([r / 32, c / 32]));
+        assert_eq!(raw.len(), r * c);
+        assert_eq!(scales.len(), r * c / 1024);
+        let data = expand_fp8(raw, scales, c);
+        Matrix {
+            w: Dev::from(&data),
+            c,
+            r,
+        }
+    }
     fn matrix(&self, gpu: &Gpu, k: &str) -> Matrix {
         let shape = format!("{k}.shape");
         if self.info(&shape).is_null() {
@@ -71,8 +89,12 @@ impl Shard {
             let t = &self.info(&key)["shape"];
             let r = t[0].as_u64().unwrap() as usize;
             let c = t[1].as_u64().unwrap() as usize;
-            let v = self.plain(&key);
+
             assert!(r > 0 && c > 0 && r <= VOCAB && c <= 32768);
+            if self.info(&key)["dtype"] == "F8_E4M3" {
+                return self.fp8(k, r, c);
+            }
+            let v = self.plain(&key);
             assert_eq!(v.len(), r * c);
             return Matrix {
                 w: Dev::from(&v),
@@ -93,6 +115,28 @@ impl Shard {
         Matrix { w, r, c }
     }
 }
+fn expand_fp8(raw: &[u8], scales: &[u8], cols: usize) -> Row {
+    let table: Row = (0..256usize)
+        .map(|v| {
+            let exp = (v >> 3) & 15;
+            (if v >= 128 { -1. } else { 1. })
+                * 2f32.powi(exp.max(1) as i32 - 7)
+                * (if exp == 0 { 0. } else { 1. } + (v & 7) as f32 / 8.)
+        })
+        .collect();
+    let mut data = vec![0.; raw.len()];
+    for (j, (a, b)) in raw
+        .chunks_exact(32)
+        .zip(data.chunks_exact_mut(32))
+        .enumerate()
+    {
+        let scale = 2f32.powi(scales[j / cols * (cols / 32) + j % (cols / 32)] as i32 - 127);
+        for (x, &v) in b.iter_mut().zip(a) {
+            *x = table[v as usize] * scale;
+        }
+    }
+    data
+}
 fn bf(bytes: &[u8]) -> Row {
     bytes
         .chunks_exact(2)
@@ -101,7 +145,7 @@ fn bf(bytes: &[u8]) -> Row {
 }
 struct Source {
     h: Ptr,
-    offsets: Vec<[u64; 2]>,
+    offsets: Vec<[u64; MAX_SPANS]>,
 }
 impl Drop for Source {
     fn drop(&mut self) {
@@ -109,26 +153,54 @@ impl Drop for Source {
     }
 }
 impl Source {
-    fn open(root: &Path, i: usize, s: &Shard, n: usize) -> Self {
+    fn open(root: &Path, i: usize, s: &Shard, n: usize, quant: Quant) -> Self {
+        let fields: &[(&str, &str, usize)] = match quant {
+            Quant::Rans => &[
+                ("rans_slots", "U8", BLOCK * 57),
+                ("rans_scale", "F16", BLOCK * 2),
+            ],
+            Quant::Fixed => &[
+                ("stc2_m", "I32", FIXED_BLOCKS * 32),
+                ("stc2_scale", "F16", FIXED_BLOCKS * 2),
+                ("stc2_s0", "U8", FIXED_BLOCKS),
+            ],
+        };
         let offsets = (0..n)
             .map(|id| {
-                let mut pair = [0; 2];
-                for (j, (suffix, stride)) in [("slots", 57), ("scale", 2)].iter().enumerate() {
-                    for w in 1..=3 {
-                        let r = s.span(&format!("ffn.experts.{id}.w{w}.rans_{suffix}"));
-                        if w == 1 {
-                            pair[j] = r.start as u64;
+                let mut offsets = [0; MAX_SPANS];
+                for w in 1..=3 {
+                    let name = format!("ffn.experts.{id}.w{w}");
+                    for (plane, &(suffix, dtype, bytes)) in fields.iter().enumerate() {
+                        let key = format!("{name}.{suffix}");
+                        let r = s.span(&key);
+                        assert_eq!(s.info(&key)["dtype"], dtype, "{key}");
+                        if quant == Quant::Fixed {
+                            let expected = if plane == 0 {
+                                json!([8, FIXED_BLOCKS])
+                            } else {
+                                json!([FIXED_BLOCKS])
+                            };
+                            assert_eq!(s.info(&key)["shape"], expected, "{key}");
                         }
-                        assert!(
-                            r.len() == BLOCK * stride
-                                && r.start == pair[j] as usize + (w - 1) * r.len()
-                        );
+                        let stride = if quant == Quant::Fixed && plane == 0 {
+                            let shape = s.span(&format!("{name}.shape"));
+                            assert_eq!(shape.len(), SHAPE_BYTES);
+                            assert_eq!(shape.end, r.start);
+                            bytes + SHAPE_BYTES
+                        } else {
+                            bytes
+                        };
+                        if w == 1 {
+                            offsets[plane] = r.start as u64;
+                        }
+                        assert_eq!(r.len(), bytes, "{key}");
+                        assert_eq!(r.start, offsets[plane] as usize + (w - 1) * stride, "{key}");
                     }
                 }
-                pair
+                offsets
             })
             .collect();
-        let path: Vec<_> = file(root, i).as_os_str().encode_wide().collect();
+        let path: Vec<_> = file(root, i, quant).as_os_str().encode_wide().collect();
         let h = unsafe { stc_open(path.as_ptr(), path.len()) };
         assert!(!h.is_null(), "cannot open direct reader");
         Self { h, offsets }
@@ -138,8 +210,19 @@ impl Source {
 struct Work {
     // Wall times are nested. Expert time includes staging and the direct reader.
     attention_us: u64,
+    mix_us: u64,
+    coeff_us: u64,
+    copied: usize,
+    copy_hits: usize,
     experts_us: u64,
     decoder_us: u64,
+    // Mapped Engram reads and CPU unpacking are outside expert staging.
+    engram_lookup_us: u64,
+    engram_mix_us: u64,
+    // Nested in attention. Ranking includes score production and readback.
+    rank_us: u64,
+    select_us: u64,
+    index_bytes: usize,
     groups: [usize; 7],
     routes: usize,
     duplicates: usize,
@@ -150,12 +233,12 @@ struct Stage {
     done: Ptr,
 }
 impl Stage {
-    fn new() -> Self {
+    fn new(bytes: usize) -> Self {
         let mut ptr = std::ptr::null_mut();
         let mut done = std::ptr::null_mut();
         const DISABLE_TIMING: u32 = 2;
         unsafe {
-            ck(cudaMallocHost(&mut ptr, STAGE));
+            ck(cudaMallocHost(&mut ptr, bytes));
             let status = cudaEventCreateWithFlags(&mut done, DISABLE_TIMING);
             if status != 0 {
                 cudaFreeHost(ptr);
@@ -175,6 +258,11 @@ impl Drop for Stage {
 }
 
 struct Pool {
+    #[cfg(test)]
+    forecast: Option<perf::Forecast>,
+    #[cfg(test)]
+    audit: Option<Vec<u16>>,
+    quant: Quant,
     work: Option<Work>,
     slots: HashMap<usize, (usize, Dev)>,
     age: BTreeSet<(usize, usize)>,
@@ -195,15 +283,20 @@ impl Drop for Pool {
     }
 }
 impl Pool {
-    fn new(gib: usize) -> Self {
+    fn new(gib: usize, quant: Quant) -> Self {
         assert!((1..=54).contains(&gib));
-        // Reserve the extra 46.77 MiB only when testing overlap.
+        // Reserve the second pinned stage only when testing overlap.
         let overlap = std::env::var("DS4_STC_OVERLAP").as_deref() == Ok("1");
         let stages = (0..if overlap { 2 } else { 1 })
-            .map(|_| Stage::new())
+            .map(|_| Stage::new(quant.stage_bytes()))
             .collect();
-        let ceiling = gib * GIB / PACK;
+        let ceiling = gib * GIB / quant.bytes();
         Self {
+            quant,
+            #[cfg(test)]
+            forecast: None,
+            #[cfg(test)]
+            audit: None,
             work: (std::env::var("DS4_STC_PROFILE").as_deref() == Ok("1")).then(Work::default),
             slots: HashMap::new(),
             age: BTreeSet::new(),
@@ -229,7 +322,7 @@ impl Pool {
             self.limit = self
                 .slots
                 .len()
-                .saturating_sub((8 * GIB - free).div_ceil(PACK))
+                .saturating_sub((8 * GIB - free).div_ceil(self.quant.bytes()))
                 .max(6);
             while self.slots.len() > self.limit {
                 drop(self.pop())
@@ -242,6 +335,7 @@ impl Pool {
     fn fetch(&mut self, source: &Source, layer: usize, ids: &[usize]) -> Vec<Ptr> {
         assert!(!ids.is_empty() && ids.len() <= 6);
         let keys: Vec<_> = ids.iter().map(|i| layer * 384 + i).collect();
+        let lengths = self.quant.spans();
         let mut cold = vec![];
         let mut offsets = vec![];
         for (&key, &id) in keys.iter().zip(ids) {
@@ -252,11 +346,16 @@ impl Pool {
                 self.age.insert((*stamp, key));
             } else {
                 cold.push(key);
-                offsets.extend(source.offsets[id]);
+                offsets.extend_from_slice(&source.offsets[id][..lengths.len()]);
             }
         }
+        #[cfg(test)]
+        if let Some(log) = &mut self.audit {
+            log.extend([keys.len() as u16, cold.len() as u16]);
+            log.extend(keys.iter().map(|&k| k as u16));
+        }
         if !cold.is_empty() {
-            let mut dst = [0usize; 12];
+            let mut dst = [0usize; READ_GROUP * MAX_SPANS];
             self.miss += cold.len();
             let t = Instant::now();
             // An unrecorded event is already complete. Wait only for the
@@ -268,12 +367,14 @@ impl Pool {
             }
             let read = Instant::now();
             unsafe {
-                ck(stc_read(
+                ck(stc_read_spans(
                     source.h,
                     cold.len(),
+                    lengths.as_ptr(),
+                    lengths.len(),
                     offsets.as_ptr(),
                     ptr,
-                    STAGE,
+                    self.quant.stage_bytes(),
                     dst.as_mut_ptr(),
                 ))
             }
@@ -282,23 +383,20 @@ impl Pool {
                 let slot = if self.slots.len() >= self.limit {
                     self.pop()
                 } else {
-                    Dev::new(PACK)
+                    Dev::new(self.quant.bytes())
                 };
-                unsafe {
-                    ck(cudaMemcpyAsync(
-                        slot.0,
-                        ptr.add(dst[2 * j]),
-                        SLOTS,
-                        1,
-                        std::ptr::null_mut(),
-                    ));
-                    ck(cudaMemcpyAsync(
-                        slot.0.add(SLOTS),
-                        ptr.add(dst[2 * j + 1]),
-                        PACK - SLOTS,
-                        1,
-                        std::ptr::null_mut(),
-                    ));
+                let mut pos = 0;
+                for (plane, &len) in lengths.iter().enumerate() {
+                    unsafe {
+                        ck(cudaMemcpyAsync(
+                            slot.0.add(pos),
+                            ptr.add(dst[j * lengths.len() + plane]),
+                            len,
+                            1,
+                            std::ptr::null_mut(),
+                        ));
+                    }
+                    pos += len;
                 }
                 self.tick += 1;
                 self.age.insert((self.tick, key));
