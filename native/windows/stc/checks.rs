@@ -98,6 +98,67 @@ mod checks {
     }
 
     #[test]
+    fn stream_survives_idle_prompt() {
+        use std::io::{BufRead, BufReader};
+        use std::net::TcpStream;
+
+        let server = Arc::new(Server::http("127.0.0.1:0").unwrap());
+        let addr = server.server_addr().to_ip().unwrap();
+        let limit = Duration::from_secs(3);
+        let request = |line: &str| {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.set_read_timeout(Some(limit)).unwrap();
+            write!(s, "{line} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 0\r\n\r\n").unwrap();
+            s
+        };
+        let (chats, pending) = channel();
+        let listener = server.clone();
+        let router = std::thread::spawn(move || {
+            dispatch_http(&listener, json!({"data":[{"id":"fixture"}]}), chats)
+        });
+
+        let mut client = BufReader::new(request("POST /v1/chat/completions"));
+        let req = pending.recv_timeout(limit).unwrap();
+        let (tx, rx) = channel();
+        let role = "data: {\"role\":\"assistant\"}\n\n";
+        tx.send(role.to_owned()).unwrap();
+        let writer = std::thread::spawn(move || stream_events(req, rx, Duration::from_millis(50)));
+
+        // Require a flushed event and an idle comment before finishing generation.
+        let mut line = String::new();
+        loop {
+            line.clear();
+            assert_ne!(client.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut chunks = chunked_transfer::Decoder::new(client);
+        let expected = format!("{role}: keep-alive\n\n");
+        let mut first = vec![0; expected.len()];
+        chunks.read_exact(&mut first).unwrap();
+        assert_eq!(first, expected.as_bytes());
+        for (path, value) in [("/health", "\"ok\""), ("/v1/models", "\"fixture\"")] {
+            let mut response = String::new();
+            request(&format!("GET {path}"))
+                .read_to_string(&mut response)
+                .unwrap();
+            assert!(response.starts_with("HTTP/1.1 200"));
+            assert!(response.contains(value));
+        }
+
+        let done = "data: [DONE]\n\n";
+        tx.send(done.to_owned()).unwrap();
+        drop(tx);
+        let mut tail = String::new();
+        chunks.read_to_string(&mut tail).unwrap();
+        assert!(tail.ends_with(done));
+        writer.join().unwrap().unwrap();
+        server.unblock();
+        router.join().unwrap();
+    }
+
+    #[test]
     fn text_chat_options() {
         assert_eq!(chat_options(&json!({})).unwrap(), Delivery::Json);
         assert_eq!(

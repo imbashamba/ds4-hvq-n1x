@@ -1,20 +1,10 @@
-use std::io::{Cursor, Read};
-use std::sync::mpsc::{channel, Receiver};
+use std::io::{Read, Write};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-struct Events {
-    rx: Receiver<String>,
-    buffer: Cursor<Vec<u8>>,
-}
-impl Read for Events {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        if self.buffer.position() as usize == self.buffer.get_ref().len() {
-            let Ok(s) = self.rx.recv() else { return Ok(0) };
-            self.buffer = Cursor::new(s.into_bytes());
-        }
-        self.buffer.read(out)
-    }
-}
+const SSE_IDLE: Duration = Duration::from_secs(15);
+
 fn reply(req: Request, code: u16, v: Value) {
     let h = Header::from_bytes("Content-Type", "application/json").unwrap();
     let _ = req.respond(
@@ -158,15 +148,34 @@ fn parse_chat(
         tools,
     })
 }
-fn stream_events(req: Request, rx: Receiver<String>) {
-    let h = Header::from_bytes("Content-Type", "text/event-stream").unwrap();
-    let body = Events {
-        rx,
-        buffer: Cursor::default(),
-    };
-    let response = Response::new(tiny_http::StatusCode(200), vec![h], body, None, None)
-        .with_chunked_threshold(0);
-    let _ = req.respond(response);
+fn stream_events(req: Request, rx: Receiver<String>, idle: Duration) -> std::io::Result<()> {
+    if req.http_version() < &tiny_http::HTTPVersion(1, 1) {
+        // HTTP/1.0 needs a content length on persistent connections.
+        let h = Header::from_bytes("Content-Type", "text/event-stream").unwrap();
+        let body: String = rx.into_iter().collect();
+        return req.respond(Response::from_string(body).with_header(h));
+    }
+
+    // tiny_http's default chunk buffer can hold the role event for all of prefill.
+    const HEAD: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
+        Cache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+    let mut socket = req.into_writer();
+    socket.write_all(HEAD)?;
+    socket.flush()?;
+    {
+        let mut chunks = chunked_transfer::Encoder::with_flush_after_write(&mut socket);
+        loop {
+            match rx.recv_timeout(idle) {
+                Ok(event) => chunks.write_all(event.as_bytes())?,
+                // SSE comments carry no model output and consume no tokens.
+                Err(RecvTimeoutError::Timeout) => chunks.write_all(b": keep-alive\n\n")?,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+            chunks.get_mut().flush()?;
+        }
+    }
+    // Dropping the encoder writes the terminating zero-length chunk.
+    socket.flush()
 }
 
 struct Completion {
@@ -258,7 +267,7 @@ impl Chat {
         }
 
         let (tx, rx) = channel();
-        let writer = std::thread::spawn(move || stream_events(req, rx));
+        let writer = std::thread::spawn(move || stream_events(req, rx, SSE_IDLE));
         let send = |event: Value| tx.send(format!("data: {event}\n\n")).is_ok();
         let chunk = |delta: Value, reason: Value| {
             send(json!({
@@ -300,6 +309,27 @@ impl Chat {
     }
 }
 
+fn dispatch_http(server: &Server, models: Value, chats: Sender<Request>) {
+    for req in server.incoming_requests() {
+        match (req.method(), req.url()) {
+            (&Method::Get, "/health") => reply(req, 200, json!({"status":"ok"})),
+            (&Method::Get, "/v1/models" | "/v1" | "/v1/") => {
+                reply(req, 200, models.clone());
+            }
+            (&Method::Post, "/v1/chat/completions") => {
+                if chats.send(req).is_err() {
+                    break;
+                }
+            }
+            _ => reply(
+                req,
+                404,
+                json!({"error":{"message":"Unknown endpoint","type":"not_found_error"}}),
+            ),
+        }
+    }
+}
+
 fn serve(
     m: &mut Model,
     ctx: usize,
@@ -308,33 +338,16 @@ fn serve(
     default_effort: Effort,
 ) -> Result<()> {
     let server = Server::http("127.0.0.1:8081").map_err(anyhow::Error::from_boxed)?;
-    let model = m.pool.quant.model();
+    let models = json!({"object":"list","data":[{
+        "object":"model","id":m.pool.quant.model(),"owned_by":"local","context_length":ctx,
+        "draft_tokens":depth,"default_reasoning_effort":default_effort.value()
+    }]});
+    // Answer probes while the single CUDA owner handles chats in arrival order.
+    let (tx, chats) = channel();
+    std::thread::spawn(move || dispatch_http(&server, models, tx));
     let mut seq = 0u64;
     let mut history = CallHistory::default();
-    for mut req in server.incoming_requests() {
-        match (req.method(), req.url()) {
-            (&Method::Get, "/health") => {
-                reply(req, 200, json!({"status":"ok"}));
-                continue;
-            }
-            (&Method::Get, "/v1/models" | "/v1" | "/v1/") => {
-                reply(
-                    req,
-                    200,
-                    json!({"object":"list","data":[{"object":"model","id":model,"owned_by":"local","context_length":ctx,"draft_tokens":depth,"default_reasoning_effort":default_effort.value()}]}),
-                );
-                continue;
-            }
-            (&Method::Post, "/v1/chat/completions") => {}
-            _ => {
-                reply(
-                    req,
-                    404,
-                    json!({"error":{"message":"Unknown endpoint","type":"not_found_error"}}),
-                );
-                continue;
-            }
-        }
+    for mut req in chats {
         let chat = match parse_chat(
             &mut req,
             &m.inputs,

@@ -35,13 +35,20 @@ pwsh -NoProfile -File tests/stc_1214/quality.ps1 -Profile $variant
 Pass the selected profile name or its wire ID in chat requests.
 Use `http://127.0.0.1:8081/v1` as the OpenAI base URL. The host offers
 `GET /health`, `GET /v1/models` and `POST /v1/chat/completions`.
-Requests run serially. See [cold and warm timings with one and three clients](../../../docs/evidence/experiments/n1x-1017-vs-1214.md).
+Chats run serially. Health and model queries can answer while a chat is
+running, so `Ready` means the server is available and may still be busy.
+See [cold and warm timings with one and three clients](../../../docs/evidence/experiments/n1x-1017-vs-1214.md).
 Chat accepts text and function calls, ending with
 a user message or tool result. Streaming uses SSE. The server defaults to
 temperature 1 and top-p 0.95. Pass `temperature: 0`
 for greedy decoding. One-shot CLI and answer tests are greedy.
 
 OpenCode uses `ds4-drm-rs/DeepSeek-V4.1-Flash-1214-STC2-2.19`.
+An active HTTP/1.1 stream flushes each event and sends an SSE comment
+every 15 idle seconds during prefill or generation. Queued chats wait
+for the previous chat to finish before sending headers. For long queues,
+set the local OpenCode provider's `settings.headerTimeout` in milliseconds
+(for example, `5400000` for 90 minutes).
 With `stream_options.include_usage`, the last chunk before
 `[DONE]` reports token counts and prefix reuse. OpenCode 2.5.1 sent
 `max_completion_tokens: 32000` even with no output limit in this config.

@@ -255,6 +255,7 @@ name = "ds4-stc"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chunked_transfer",
  "half",
  "memmap2",
  "minijinja",
