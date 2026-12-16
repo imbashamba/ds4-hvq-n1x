@@ -11,6 +11,8 @@ const FFN_TILES: usize = 3;
 const PREFILL_TOP: usize = 6;
 const PROJECTION_BYTES: usize = CHUNK * 32768 * 4;
 const WINDOW: usize = 128;
+// Each attention row starts with the number of raw and compressed IDs.
+const ATTENTION_IDS: usize = 1 + WINDOW + INDEX_TOP;
 const RAW_ROWS: usize = WINDOW + CHUNK;
 // 1214 publishes one set of compressed rows per source. Consumers share
 // the same device addresses. Only the raw window is replaced per layer.
@@ -253,10 +255,26 @@ impl Dev {
         unsafe { ck(cudaMemcpy(self.0.add(offset), v.as_ptr() as Ptr, n, 1)) }
     }
     fn get(&self, n: usize) -> Row {
-        assert!(4 * n <= self.1);
+        self.get_at(0, n)
+    }
+    fn get_at(&self, start: usize, n: usize) -> Row {
+        let capacity = self.1 / size_of::<f32>();
+        assert!(start <= capacity && n <= capacity - start);
         let mut v = vec![0f32; n];
-        unsafe { ck(cudaMemcpy(v.as_mut_ptr() as Ptr, self.0, n * 4, 2)) };
+        unsafe {
+            ck(cudaMemcpy(
+                v.as_mut_ptr() as Ptr,
+                self.0.add(start * size_of::<f32>()),
+                n * size_of::<f32>(),
+                2,
+            ));
+        }
         v
+    }
+    fn get_ids(&self, ids: &mut [u32]) {
+        let bytes = std::mem::size_of_val(ids);
+        assert!(bytes <= self.1);
+        unsafe { ck(cudaMemcpy(ids.as_mut_ptr() as Ptr, self.0, bytes, 2)) };
     }
 }
 impl Drop for Dev {
@@ -462,22 +480,23 @@ impl Gpu {
                 n as i32,
                 self.x.0,
             ));
-            ck(cudaMemcpy(ids.as_mut_ptr() as Ptr, self.x.0, n * 4, 2));
         }
+        self.x.get_ids(&mut ids);
         ids
     }
     fn stage_attention(&self, kv: &[f32], sink: &[f32], ids: &[i32], sh: &Shared) {
-        let n = ids.len() / 641;
+        let (rows, remainder) = ids.as_chunks::<ATTENTION_IDS>();
+        let n = rows.len();
         assert!(
             (1..=CHUNK).contains(&n)
                 && kv.len() <= RAW_ROWS * 512
-                && ids.len() == 641 * n
+                && remainder.is_empty()
                 && sink.len() == 64
                 && n * 32768 * 4 <= self.y.1
         );
-        for block in ids.chunks_exact(641) {
+        for block in rows {
             assert!(
-                (1..=640).contains(&block[0])
+                (1..ATTENTION_IDS as i32).contains(&block[0])
                     && block[1..=block[0] as usize]
                         .iter()
                         .all(|&i| (i as usize) < kv.len() / 512
@@ -493,7 +512,7 @@ impl Gpu {
     }
     fn attend(&self, q: &[f32], kv: &[f32], sink: &[f32], ids: &[i32], sh: &Shared) -> Row {
         let n = q.len() / 32768;
-        assert_eq!(ids.len(), n * 641);
+        assert_eq!(ids.len(), n * ATTENTION_IDS);
         self.stage_attention(kv, sink, ids, sh);
         self.x.put(q);
         unsafe {
@@ -561,8 +580,8 @@ impl Gpu {
                 ratio as i32,
                 blocks,
             ));
-            ck(cudaMemcpy(ids.as_mut_ptr() as Ptr, self.x.0, count * 4, 2));
         }
+        self.x.get_ids(&mut ids);
         ids
     }
 }

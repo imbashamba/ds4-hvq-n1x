@@ -117,7 +117,7 @@ impl Layer {
             .enumerate()
             .map(|(i, p)| {
                 let mut items = [(0usize, 0f32); 7];
-                for (item, pair) in items.iter_mut().zip(p.chunks_exact(2)) {
+                for (item, pair) in items.iter_mut().zip(p.as_chunks::<2>().0) {
                     *item = (pair[0] as usize, Self::score(pair[1]));
                 }
                 let score = |(j, s): (usize, f32)| s + bias[j];
@@ -125,15 +125,7 @@ impl Layer {
                 let margin = score(items[k - 1]) - score(items[k]);
                 let scale = items[k - 1].1.max(items[k].1).max(1.);
                 if !margin.is_finite() || margin <= 32. * f32::EPSILON * scale {
-                    let mut row = vec![0.; experts];
-                    unsafe {
-                        ck(cudaMemcpy(
-                            row.as_mut_ptr() as Ptr,
-                            g.y.0.add(i * experts * 4),
-                            experts * 4,
-                            2,
-                        ));
-                    }
+                    let mut row = g.y.get_at(i * experts, experts);
                     return Self::choose(&mut row, bias, k);
                 }
                 let scale = 1.5 / items[..k].iter().map(|p| p.1).sum::<f32>();
@@ -387,7 +379,7 @@ impl Layer {
             }
             out = g.x.get(x.len());
         } else {
-            for ((i, w), row) in order.into_iter().zip(g.y.get(cursor).chunks_exact(H)) {
+            for ((i, w), row) in order.into_iter().zip(g.y.get(cursor).as_chunks::<H>().0) {
                 for (u, v) in out[i * H..].iter_mut().zip(row) {
                     *u += v * w
                 }

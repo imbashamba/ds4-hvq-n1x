@@ -23,7 +23,16 @@ function Get-Process($Name, $Id, $ErrorAction) {
 function Stop-Process([Parameter(ValueFromPipeline)]$InputObject) {
     process { $stopped.Add($InputObject.Id) }
 }
-function Invoke-RestMethod { throw 'Simulate model loading' }
+function Invoke-RestMethod($Uri, $TimeoutSec) {
+    if (!$servedModel) { throw 'Simulate model loading' }
+    switch ($Uri) {
+        'http://127.0.0.1:8081/health' { @{status='ok'} }
+        'http://127.0.0.1:8081/v1/models' {
+            @{data=@(@{id=$servedModel; default_reasoning_effort=90})}
+        }
+        default { throw "Unexpected endpoint $Uri" }
+    }
+}
 
 $ignored = @(
     New-TestOwner 11 "$root/other/ds4-stc.exe" '--stc2 serve weights'
@@ -44,6 +53,19 @@ foreach ($case in @(
     $fixtures = $ignored + (New-TestOwner 21 $case[0] $case[1])
     $status = & $launcher status
     if ($status.Profile -ne $case[2] -or $status.ServerPid -ne '21') { throw "Wrong owner for $($case[2])" }
+    if ($status.Ready) { throw 'Loading model reported ready' }
+    $servedModel = 'different-model'
+    if ((& $launcher status).Ready) { throw 'Wrong model reported ready' }
+    $servedModel = switch ($case[2]) {
+        'ds41f-1214-2.19' { 'DeepSeek-V4.1-Flash-1214-STC2-2.19' }
+        'ds41f-1214' { 'DeepSeek-V4.1-Flash-1214-STC-1.5' }
+        'ds41f-1017' { 'DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS' }
+        'qwen38fn-best' { 'qwen/qwen38fn-best' }
+    }
+    $status = & $launcher status
+    if (!$status.Ready) { throw "Missing ready model $servedModel" }
+    if ($case[0] -eq $stc -and $status.ReasoningEffort -ne 90) { throw 'Missing effort' }
+    $servedModel = $null
     & $launcher stop | Out-Null
     if (($stopped -join ',') -ne '21') { throw "Wrong stop for $($case[2])" }
     $stopped.Clear()

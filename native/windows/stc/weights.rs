@@ -57,8 +57,11 @@ impl Shard {
         let data = self.data(k);
         match self.info(k)["dtype"].as_str().unwrap() {
             "F32" => data
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(f32::from_le_bytes)
                 .collect(),
             "BF16" => bf(data),
             _ => panic!("unsupported {k}"),
@@ -125,11 +128,9 @@ fn expand_fp8(raw: &[u8], scales: &[u8], cols: usize) -> Row {
         })
         .collect();
     let mut data = vec![0.; raw.len()];
-    for (j, (a, b)) in raw
-        .chunks_exact(32)
-        .zip(data.chunks_exact_mut(32))
-        .enumerate()
-    {
+    let (blocks, _) = raw.as_chunks::<32>();
+    let (output, _) = data.as_chunks_mut::<32>();
+    for (j, (a, b)) in blocks.iter().zip(output).enumerate() {
         let scale = 2f32.powi(scales[j / cols * (cols / 32) + j % (cols / 32)] as i32 - 127);
         for (x, &v) in b.iter_mut().zip(a) {
             *x = table[v as usize] * scale;
@@ -139,8 +140,10 @@ fn expand_fp8(raw: &[u8], scales: &[u8], cols: usize) -> Row {
 }
 fn bf(bytes: &[u8]) -> Row {
     bytes
-        .chunks_exact(2)
-        .map(|b| f32::from_bits((u16::from_le_bytes([b[0], b[1]]) as u32) << 16))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&b| f32::from_bits((u16::from_le_bytes(b) as u32) << 16))
         .collect()
 }
 struct Source {

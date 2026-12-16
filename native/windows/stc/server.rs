@@ -157,6 +157,148 @@ fn parse_chat(
         tools,
     })
 }
+fn stream_events(req: Request, rx: Receiver<String>) {
+    let h = Header::from_bytes("Content-Type", "text/event-stream").unwrap();
+    let body = Events {
+        rx,
+        buffer: Cursor::default(),
+    };
+    let response = Response::new(tiny_http::StatusCode(200), vec![h], body, None, None)
+        .with_chunked_threshold(0);
+    let _ = req.respond(response);
+}
+
+struct Completion {
+    answer: Answer,
+    finish: Result<(Vec<Value>, &'static str)>,
+}
+
+impl Chat {
+    // Both transports withhold DSML until the complete call validates.
+    fn complete(
+        &mut self,
+        model: &mut Model,
+        depth: usize,
+        id: &str,
+        history: &mut CallHistory,
+        mut emit: impl FnMut(Delta<'_>) -> bool,
+    ) -> Completion {
+        let mut buffer = CallBuffer::default();
+        let answer = model.generate(
+            &self.ids,
+            self.max,
+            depth,
+            &mut self.sampler,
+            |part| match part {
+                Delta::Reasoning(_) => emit(part),
+                Delta::Content(text) => {
+                    let prose = buffer.push(text);
+                    prose.is_empty() || emit(Delta::Content(&prose))
+                }
+            },
+        );
+        let finish =
+            buffer
+                .finish(&self.tools, id, &answer, history)
+                .map(|(tail, calls, reason)| {
+                    if !tail.is_empty() {
+                        emit(Delta::Content(&tail));
+                    }
+                    (calls, reason)
+                });
+        Completion { answer, finish }
+    }
+
+    fn respond(
+        mut self,
+        req: Request,
+        m: &mut Model,
+        depth: usize,
+        history: &mut CallHistory,
+        now: u64,
+        seq: u64,
+    ) {
+        let model = m.pool.quant.model();
+        let id = format!("chatcmpl-{now}-{seq}");
+        let invalid_call = |e: anyhow::Error| json!({"error":{"message":e.to_string(),"type":"invalid_tool_call"}});
+        if self.delivery == Delivery::Json {
+            let mut reasoning = String::new();
+            let mut text = String::new();
+            let out = self.complete(m, depth, &id, history, |part| {
+                match part {
+                    Delta::Reasoning(s) => reasoning.push_str(s),
+                    Delta::Content(s) => text.push_str(s),
+                }
+                true
+            });
+            let (calls, reason) = match out.finish {
+                Ok(parts) => parts,
+                Err(e) => return reply(req, 502, invalid_call(e)),
+            };
+            let mut message = json!({"role":"assistant","content":text});
+            if !calls.is_empty() {
+                if text.is_empty() {
+                    message["content"] = Value::Null;
+                }
+                message["tool_calls"] = Value::Array(calls);
+            }
+            if self.ids.last() == Some(&THINK_OPEN) {
+                message["reasoning_content"] = Value::String(reasoning);
+            }
+            return reply(
+                req,
+                200,
+                json!({
+                    "id":id,"object":"chat.completion","model":model,"created":now,
+                    "choices":[{"index":0,"message":message,"finish_reason":reason}],
+                    "usage":usage(self.ids.len(), &out.answer)
+                }),
+            );
+        }
+
+        let (tx, rx) = channel();
+        let writer = std::thread::spawn(move || stream_events(req, rx));
+        let send = |event: Value| tx.send(format!("data: {event}\n\n")).is_ok();
+        let chunk = |delta: Value, reason: Value| {
+            send(json!({
+                "id":id,"created":now,"model":model,"object":"chat.completion.chunk",
+                "choices":[{"index":0,"delta":delta,"finish_reason":reason}]
+            }))
+        };
+        chunk(json!({"role":"assistant"}), Value::Null);
+        let out = self.complete(m, depth, &id, history, |part| {
+            let delta = match part {
+                Delta::Reasoning(text) => json!({"reasoning_content":text}),
+                Delta::Content(text) => json!({"content":text}),
+            };
+            chunk(delta, Value::Null)
+        });
+        match out.finish {
+            Ok((mut calls, reason)) => {
+                if !calls.is_empty() {
+                    for (index, call) in calls.iter_mut().enumerate() {
+                        call["index"] = json!(index);
+                    }
+                    chunk(json!({"tool_calls":calls}), Value::Null);
+                }
+                chunk(json!({}), json!(reason));
+            }
+            Err(e) => {
+                send(invalid_call(e));
+            }
+        }
+        if self.delivery == Delivery::StreamUsage {
+            send(
+                json!({"id":id,"object":"chat.completion.chunk","created":now,
+                "model":model,"choices":[],"usage":usage(self.ids.len(), &out.answer)}),
+            );
+        }
+        let _ = tx.send("data: [DONE]\n\n".into());
+        drop(tx);
+        let _ = writer.join();
+    }
+}
+
 fn serve(
     m: &mut Model,
     ctx: usize,
@@ -192,13 +334,7 @@ fn serve(
                 continue;
             }
         }
-        let Chat {
-            ids,
-            max,
-            mut sampler,
-            delivery,
-            tools,
-        } = match parse_chat(
+        let chat = match parse_chat(
             &mut req,
             &m.inputs,
             &history,
@@ -221,110 +357,7 @@ fn serve(
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)?
             .as_secs();
-        let id = format!("chatcmpl-{now}-{seq}");
-        let mut buffer = CallBuffer::default();
-        if delivery != Delivery::Json {
-            let (tx, rx) = channel();
-            let h = Header::from_bytes("Content-Type", "text/event-stream").unwrap();
-            let writer = std::thread::spawn(move || {
-                let mut response = Response::new(
-                    tiny_http::StatusCode(200),
-                    vec![h],
-                    Events {
-                        rx,
-                        buffer: Cursor::new(vec![]),
-                    },
-                    None,
-                    None,
-                );
-                response = response.with_chunked_threshold(0);
-                let _ = req.respond(response);
-            });
-            let chunk = |delta: Value, reason: Value| {
-                format!(
-                    "data: {}\n\n",
-                    json!({"id":id,"created":now,"model":model,"object":"chat.completion.chunk","choices":[{"index":0,"delta":delta,"finish_reason":reason}]})
-                )
-            };
-            let _ = tx.send(chunk(json!({"role":"assistant"}), Value::Null));
-            let out = m.generate(&ids, max, depth, &mut sampler, |part| {
-                let delta = match part {
-                    Delta::Reasoning(text) => json!({"reasoning_content":text}),
-                    Delta::Content(text) => {
-                        let prose = buffer.push(text);
-                        if prose.is_empty() {
-                            return true;
-                        }
-                        json!({"content":prose})
-                    }
-                };
-                tx.send(chunk(delta, Value::Null)).is_ok()
-            });
-            match buffer.finish(&tools, &id, &out, &mut history) {
-                Ok((tail, mut calls, reason)) => {
-                    if !tail.is_empty() {
-                        let _ = tx.send(chunk(json!({"content":tail}), Value::Null));
-                    }
-                    if !calls.is_empty() {
-                        for (index, call) in calls.iter_mut().enumerate() {
-                            call["index"] = json!(index);
-                        }
-                        let _ = tx.send(chunk(json!({"tool_calls":calls}), Value::Null));
-                    }
-                    let _ = tx.send(chunk(json!({}), json!(reason)));
-                }
-                Err(e) => {
-                    let error =
-                        json!({"error":{"message":e.to_string(),"type":"invalid_tool_call"}});
-                    let _ = tx.send(format!("data: {error}\n\n"));
-                }
-            }
-            if delivery == Delivery::StreamUsage {
-                let summary = json!({"id":id,"object":"chat.completion.chunk","created":now,
-                    "model":model,"choices":[],"usage":usage(ids.len(), &out)});
-                let _ = tx.send(format!("data: {summary}\n\n"));
-            }
-            let _ = tx.send("data: [DONE]\n\n".into());
-            drop(tx);
-            let _ = writer.join();
-        } else {
-            let mut reasoning = String::new();
-            let mut text = String::new();
-            let out = m.generate(&ids, max, depth, &mut sampler, |part| {
-                match part {
-                    Delta::Reasoning(s) => reasoning.push_str(s),
-                    Delta::Content(s) => text.push_str(&buffer.push(s)),
-                }
-                true
-            });
-            let (tail, calls, reason) = match buffer.finish(&tools, &id, &out, &mut history) {
-                Ok(parts) => parts,
-                Err(e) => {
-                    reply(
-                        req,
-                        502,
-                        json!({"error":{"message":e.to_string(),"type":"invalid_tool_call"}}),
-                    );
-                    continue;
-                }
-            };
-            text.push_str(&tail);
-            let mut message = json!({"role":"assistant","content":text});
-            if !calls.is_empty() {
-                if text.is_empty() {
-                    message["content"] = Value::Null;
-                }
-                message["tool_calls"] = Value::Array(calls);
-            }
-            if ids.last() == Some(&THINK_OPEN) {
-                message["reasoning_content"] = Value::String(reasoning);
-            }
-            reply(
-                req,
-                200,
-                json!({"id":id,"object":"chat.completion","model":model,"created":now,"choices":[{"index":0,"message":message,"finish_reason":reason}],"usage":usage(ids.len(), &out)}),
-            );
-        }
+        chat.respond(req, m, depth, &mut history, now, seq);
     }
     Ok(())
 }

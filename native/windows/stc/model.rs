@@ -338,7 +338,7 @@ impl Model {
                 }
                 // 1214 DSpark consumes the HC mean before attention at layers 37..39.
                 if l.id >= 37 && !taps.is_empty() {
-                    for (r, a) in hidden.chunks_exact(HC).enumerate() {
+                    for (r, a) in hidden.as_chunks::<HC>().0.iter().enumerate() {
                         let j = ((offset + r) * 3 + l.id - 37) * H;
                         for i in 0..H {
                             taps[j + i] = (a[i] + a[i + H] + a[i + 2 * H] + a[i + 3 * H]) * 0.25
@@ -428,10 +428,11 @@ impl Model {
                 return (self.g.greedy_ids(0..outputs, None), taps);
             }
             let logits = self.g.y.get(outputs * VOCAB);
+            let (rows, _) = logits.as_chunks::<VOCAB>();
             #[cfg(test)]
-            if let Some(rows) = &mut self.trace {
-                for (i, row) in logits.chunks_exact(VOCAB).enumerate() {
-                    rows.insert(ids.len() - outputs + 1 + i, row.to_vec());
+            if let Some(trace) = &mut self.trace {
+                for (i, row) in rows.iter().enumerate() {
+                    trace.insert(ids.len() - outputs + 1 + i, row.to_vec());
                 }
             }
             if self.pool.work.is_some() {
@@ -448,13 +449,10 @@ impl Model {
             }
             if greedy {
                 let ids = self.g.greedy_ids(0..outputs, None);
-                assert!(ids.iter().copied().eq(logits.chunks_exact(VOCAB).map(best)));
+                assert!(ids.iter().copied().eq(rows.iter().map(|row| best(row))));
                 return (ids, taps);
             }
-            logits
-                .chunks_exact(VOCAB)
-                .map(|v| sampler.sample(v))
-                .collect()
+            rows.iter().map(|v| sampler.sample(v)).collect()
         };
         (next, taps)
     }

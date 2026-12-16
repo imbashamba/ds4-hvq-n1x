@@ -5,9 +5,10 @@ import json
 import time
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import urlopen
 
-BASE = "http://127.0.0.1:8081/v1"
+from tools import BASE, chat_request
+
 MODEL = "DeepSeek-V4.1-Flash-1214-STC2-2.19"
 LIMIT = 384
 RETRY_LIMIT = 1024
@@ -98,8 +99,7 @@ def payload(task, prompt, seed, top_p, limit):
 
 def run(task, prompt, seed, top_p, limit):
     body = payload(task, prompt, seed, top_p, limit)
-    request = Request(BASE + "/chat/completions", json.dumps(body).encode(),
-                      {"Content-Type": "application/json"})
+    request = chat_request(body)
     record = dict(task=task, seed=seed, top_p=top_p, limit=limit, model=MODEL,
                   temperature=1.0, effort=90, started=time.time(),
                   prompt_hash=hashlib.sha256(prompt.encode()).hexdigest())

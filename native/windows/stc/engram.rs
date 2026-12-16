@@ -189,8 +189,10 @@ impl Engram {
             now
         });
         let kv = gpu.run(&self.proj, &values, 1);
-        for (x, v) in hidden.chunks_exact_mut(HC).zip(kv.chunks_exact(5 * H)) {
-            for (i, h) in x.chunks_exact_mut(H).enumerate() {
+        let (states, _) = hidden.as_chunks_mut::<HC>();
+        let (values, _) = kv.as_chunks::<{ 5 * H }>();
+        for (x, v) in states.iter_mut().zip(values) {
+            for (i, h) in x.as_chunks_mut::<H>().0.iter_mut().enumerate() {
                 let k = &v[i * H..(i + 1) * H];
                 let dot = h
                     .iter()

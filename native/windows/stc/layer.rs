@@ -1,4 +1,7 @@
-const HC: usize = 4 * H;
+const STREAMS: usize = 4;
+const HC: usize = STREAMS * H;
+// Pre and post weights followed by the stream mixing matrix.
+const MIX_WIDTH: usize = 2 * STREAMS + STREAMS * STREAMS;
 fn normalize(v: &mut [f32], scale: &[f32]) {
     for row in v.chunks_exact_mut(scale.len()) {
         let r = rms(row);
@@ -59,12 +62,12 @@ struct Mix {
 impl Mix {
     fn load(s: &Shard, name: &str) -> Self {
         let v = s.plain(&format!("hc_{name}_fn"));
-        assert_eq!(v.len(), 24 * HC);
+        assert_eq!(v.len(), MIX_WIDTH * HC);
         Self {
             w: Matrix {
                 w: Dev::from(&v),
                 c: HC,
-                r: 24,
+                r: MIX_WIDTH,
             },
             base: s.plain(&format!("hc_{name}_base")),
             scale: s.plain(&format!("hc_{name}_scale")),
@@ -72,13 +75,12 @@ impl Mix {
         }
     }
     fn split(h: &[f32], pre: &[f32]) -> Row {
-        let mut x = vec![0.; h.len() / 4];
-        for ((a, b), c) in h
-            .chunks_exact(HC)
-            .zip(pre.chunks_exact(4))
-            .zip(x.chunks_exact_mut(H))
-        {
-            for (row, scale) in a.chunks_exact(H).zip(b) {
+        let mut x = vec![0.; h.len() / STREAMS];
+        let (hidden, _) = h.as_chunks::<HC>();
+        let (weights, _) = pre.as_chunks::<STREAMS>();
+        let (output, _) = x.as_chunks_mut::<H>();
+        for ((a, b), c) in hidden.iter().zip(weights).zip(output) {
+            for (row, scale) in a.as_chunks::<H>().0.iter().zip(b) {
                 for (u, v) in c.iter_mut().zip(row) {
                     *u += v * scale
                 }
@@ -90,7 +92,7 @@ impl Mix {
         let start = work.as_ref().map(|_| Instant::now());
         let mut norm = h.to_vec();
         let scale = |rows: &mut [f32]| {
-            for v in rows.chunks_exact_mut(HC) {
+            for v in rows.as_chunks_mut::<HC>().0 {
                 let r = rms(v);
                 for a in v {
                     *a *= r;
@@ -139,16 +141,18 @@ impl Mix {
         } else {
             (input(), self.coefficients(g, h, work.as_deref_mut()))
         };
-        for (m, p) in mix.chunks_exact_mut(24).zip(pre.chunks_exact_mut(4)) {
-            for j in 0..24 {
-                m[j] = m[j] * self.scale[(j / 4).min(2)] + self.base[j];
+        let (coeffs, _) = mix.as_chunks_mut::<MIX_WIDTH>();
+        let (weights, _) = pre.as_chunks_mut::<STREAMS>();
+        for (m, p) in coeffs.iter_mut().zip(weights) {
+            for (j, a) in m.iter_mut().enumerate() {
+                *a = *a * self.scale[(j / STREAMS).min(2)] + self.base[j];
             }
-            for j in 0..4 {
+            for j in 0..STREAMS {
                 p[j] = sig(m[j]) + 1e-6;
-                m[4 + j] = 2. * sig(m[4 + j])
+                m[STREAMS + j] = 2. * sig(m[STREAMS + j])
             }
-            let c = &mut m[8..];
-            for row in c.chunks_exact_mut(4) {
+            let (c, _) = m[2 * STREAMS..].as_chunks_mut::<STREAMS>();
+            for row in &mut *c {
                 let mx = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
                 for a in &mut *row {
                     *a = (*a - mx).exp()
@@ -160,17 +164,17 @@ impl Mix {
             }
             for t in 0..20 {
                 if t > 0 {
-                    for r in c.chunks_exact_mut(4) {
+                    for r in &mut *c {
                         let den = r.iter().sum::<f32>() + 1e-6;
                         for a in r {
                             *a /= den
                         }
                     }
                 }
-                for j in 0..4 {
-                    let den = c[j] + c[j + 4] + c[j + 8] + c[j + 12] + 1e-6;
-                    for i in 0..4 {
-                        c[4 * i + j] /= den
+                for j in 0..STREAMS {
+                    let den = c[0][j] + c[1][j] + c[2][j] + c[3][j] + 1e-6;
+                    for row in &mut *c {
+                        row[j] /= den
                     }
                 }
             }
@@ -182,20 +186,19 @@ impl Mix {
     }
     fn after(h: &mut [f32], mix: &[f32], out: &[f32]) {
         let mut old = vec![0.; HC];
-        for ((a, m), y) in h
-            .chunks_exact_mut(HC)
-            .zip(mix.chunks_exact(24))
-            .zip(out.chunks_exact(H))
-        {
+        let (hidden, _) = h.as_chunks_mut::<HC>();
+        let (coeffs, _) = mix.as_chunks::<MIX_WIDTH>();
+        let (output, _) = out.as_chunks::<H>();
+        for ((a, m), y) in hidden.iter_mut().zip(coeffs).zip(output) {
             old.copy_from_slice(a);
-            for j in 0..4 {
-                let row = &mut a[j * H..(j + 1) * H];
+            let (matrix, _) = m[2 * STREAMS..].as_chunks::<STREAMS>();
+            for (j, row) in a.as_chunks_mut::<H>().0.iter_mut().enumerate() {
                 for k in 0..H {
-                    row[k] = old[k] * m[8 + j]
-                        + old[H + k] * m[12 + j]
-                        + old[2 * H + k] * m[16 + j]
-                        + old[3 * H + k] * m[20 + j]
-                        + y[k] * m[4 + j];
+                    row[k] = old[k] * matrix[0][j]
+                        + old[H + k] * matrix[1][j]
+                        + old[2 * H + k] * matrix[2][j]
+                        + old[3 * H + k] * matrix[3][j]
+                        + y[k] * m[STREAMS + j];
                 }
             }
         }
@@ -526,7 +529,7 @@ impl Layer {
             if g.paths.select && !source && end - begin >= INDEX_MIN_ROWS {
                 let ids = g.top_keys(end - begin, cols, pos + begin, self.ratio, mask);
                 selection = readback(ids.len());
-                for (j, row) in ids.chunks_exact(INDEX_TOP).enumerate() {
+                for (j, row) in ids.as_chunks::<INDEX_TOP>().0.iter().enumerate() {
                     let visible = (pos + begin + j + 1) / self.ratio;
                     sh.selected.push(
                         row[..visible.min(INDEX_TOP)]
@@ -577,7 +580,7 @@ impl Layer {
         assert_eq!((q.r, a.c * 8, a.r, b.r), (32768, 32768, b.c, H));
         assert!(n * q.c == qr.len() && n * a.r * 4 <= g.tmp.1 && q.c <= q.r);
         // The angle table follows the index rows. Align float2 loads.
-        let offset = (64 + n * 641).next_multiple_of(2) * 4;
+        let offset = (64 + n * ATTENTION_IDS).next_multiple_of(2) * 4;
         g.tmp.put_at(offset, self.angles(pos, n));
         g.x.put(qr);
         unsafe {
@@ -652,8 +655,13 @@ impl Layer {
             assert_eq!(sh.rows, rows);
             assert_eq!(sh.selected.len(), n);
         }
-        let mut ids = vec![0; 641 * n];
-        for (j, row) in ids.chunks_exact_mut(641).enumerate() {
+        let mut ids = vec![0; ATTENTION_IDS * n];
+        for (j, row) in ids
+            .as_chunks_mut::<ATTENTION_IDS>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             let end = if draft { pos + n } else { pos + j + 1 };
             let begin = if draft {
                 start

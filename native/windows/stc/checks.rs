@@ -195,7 +195,7 @@ mod checks {
             }
             g.tmp.put(&map);
             let ids = g.top_keys(ROWS, CANDIDATE_KEYS, pos, 1, g.tmp.0);
-            for (j, row) in data.chunks_exact(CANDIDATE_KEYS).enumerate() {
+            for (j, row) in data.as_chunks::<CANDIDATE_KEYS>().0.iter().enumerate() {
                 let blocks = &map[j * CANDIDATE_BLOCKS..(j + 1) * CANDIDATE_BLOCKS];
                 let expected = select_keys(row, pos + j + 1, blocks);
                 let got = &ids[j * INDEX_TOP..(j + 1) * INDEX_TOP];
@@ -219,7 +219,7 @@ mod checks {
         };
         // One nonzero component per key makes every expected score exact.
         let mut keys = vec![0.; LIMIT * 128];
-        for (i, k) in keys.chunks_exact_mut(128).enumerate() {
+        for (i, k) in keys.as_chunks_mut::<128>().0.iter_mut().enumerate() {
             k[0] = i as f32;
         }
         g.banks[bank].keys.put(&keys);
@@ -541,7 +541,7 @@ mod checks {
             let mut q = original.clone();
             rotate_rows(&mut q, 512, 2, 8191, 1, ratio, Rotation::Forward);
             let mut split = original.clone();
-            for (j, row) in split.chunks_exact_mut(1024).enumerate() {
+            for (j, row) in split.as_chunks_mut::<1024>().0.iter_mut().enumerate() {
                 rotate_rows(row, 512, 2, 8191 + j, 1, ratio, Rotation::Forward)
             }
             assert_eq!(split, q);

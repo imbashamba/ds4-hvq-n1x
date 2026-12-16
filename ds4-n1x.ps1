@@ -36,10 +36,24 @@ $ErrorActionPreference = 'Stop'
 # Experimental 1214 STC profile. Keep the installed GGUF profiles independent.
 $stcExe = Join-Path $PSScriptRoot 'target/stc-test/ds4-stc.exe'
 $stcLog = Join-Path $PSScriptRoot 'target/stc-test/server.stderr.log'
-$stcUrl = 'http://127.0.0.1:8081'
+$port = 8081
+$url = "http://127.0.0.1:$port"
 $stcResident = @(Get-Process -Name ds4-stc -ErrorAction SilentlyContinue)
 $qwenServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
 $ggufServer = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
+
+function Get-ProfileModel {
+    try {
+        (Invoke-RestMethod "$url/v1/models" -TimeoutSec 2).data | Where-Object { $_.id -eq $modelId }
+    } catch { return $null }
+}
+
+function Assert-PortFree {
+    $network = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
+    if ($network.GetActiveTcpListeners().Port -contains $port) {
+        throw "Port $port is in use."
+    }
+}
 
 function Get-N1xOwners {
     # Match the executable and its serving mode even while the model is loading.
@@ -70,6 +84,7 @@ if ($Action -in @('status','stop') -and !$PSBoundParameters.ContainsKey('Profile
     elseif ($Action -eq 'stop') { 'No resident N1X server is running in this checkout.'; return }
 }
 $fixedStc = $Profile -in @('ds41f','ds41f-1214-2.19')
+$loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 $isStc = $fixedStc -or $Profile -eq 'ds41f-1214'
 if ($ReasoningEffort -and (!$isStc -or $Action -notin @('start','run'))) {
     throw 'Use -ReasoningEffort with start or run for a 1214 profile.'
@@ -85,23 +100,18 @@ if ($isStc -and $Action -ne 'help') {
     if (!$PSBoundParameters.ContainsKey('Context')) { $Context = 262144 }
     $replyLimit = if ($PSBoundParameters.ContainsKey('MaxTokens')) { $MaxTokens } else { 'auto' }
     if ($Backend -ne 'cuda' -or $Context -gt 262144 -or $MaxSeqs -gt 1 -or $DraftModel -or
-        (@('LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) })) {
+        $loopOptions) {
         throw '1214 STC supports CUDA, one sequence, up to 262144 positions and the embedded DSpark drafter.'
     }
     $modelId = if ($fixedStc) { 'DeepSeek-V4.1-Flash-1214-STC2-2.19' } else { 'DeepSeek-V4.1-Flash-1214-STC-1.5' }
     $formatArgs = @()
     if ($fixedStc) { $formatArgs += '--stc2' }
     if ($ReasoningEffort) { $formatArgs += @('--reasoning-effort', $ReasoningEffort.ToLowerInvariant()) }
-    function Get-StcModel {
-        try {
-            (Invoke-RestMethod "$stcUrl/v1/models" -TimeoutSec 2).data | Where-Object { $_.id -eq $modelId }
-        } catch { return $null }
-    }
     $ownerProfile = if ($fixedStc) { 'ds41f-1214-2.19' } else { 'ds41f-1214' }
     $owner = @($owners | Where-Object Profile -eq $ownerProfile)
     switch ($Action) {
         'status' {
-            $active = if ($owner.Count) { Get-StcModel }
+            $active = if ($owner.Count) { Get-ProfileModel }
             [pscustomobject]@{
                 Profile=$Profile
                 ModelId=$modelId
@@ -109,7 +119,7 @@ if ($isStc -and $Action -ne 'help') {
                 Executable=$stcExe
                 Built=(Test-Path -LiteralPath $stcExe)
                 ServerPid=$owner.ProcessId -join ', '
-                Endpoint="$stcUrl/v1"
+                Endpoint="$url/v1"
                 Ready=($null -ne $active)
                 ReasoningEffort=$active.default_reasoning_effort
                 ServerLog=$stcLog
@@ -139,7 +149,7 @@ if ($isStc -and $Action -ne 'help') {
         if (@('Model','Context','MtpMode','MtpDraft','MaxTokens','ReasoningEffort') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
             throw "Run .\ds4-n1x.ps1 stop -Profile $Profile before changing launch options."
         }
-        if (Get-StcModel) { "Ready: $stcUrl/v1/models"; return }
+        if (Get-ProfileModel) { "Ready: $url/v1/models"; return }
         throw "Already starting. See $stcLog"
     }
     if ($stcResident -or (Get-Process -Name ds4,ds4-server,ds4-gguf-server -ErrorAction SilentlyContinue)) {
@@ -152,13 +162,13 @@ if ($isStc -and $Action -ne 'help') {
     try {
         $env:Path = "$env:CUDA_PATH/bin/arm64;$previousPath"
         if ($Action -eq 'start') {
-            if (Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue) { throw 'Port 8081 is in use.' }
+            Assert-PortFree
             $serveArgs = $formatArgs + @('serve',('"{0}"' -f $Model),$depth,$Context,$replyLimit)
             $proc = Start-Process -FilePath $stcExe -ArgumentList $serveArgs -WindowStyle Hidden -PassThru -RedirectStandardError $stcLog
             Write-Host "Starting $modelId (PID $($proc.Id), draft depth $depth). Log: $stcLog"
             for ($attempt=0; $attempt -lt 180; $attempt++) {
                 if ($proc.HasExited) { throw "STC server exited. See $stcLog" }
-                if (Get-StcModel) { "Ready: $stcUrl/v1/models"; return }
+                if (Get-ProfileModel) { "Ready: $url/v1/models"; return }
                 Start-Sleep -Seconds 1
             }
             throw "Server still loading. See $stcLog"
@@ -178,12 +188,10 @@ if (($DraftModel -or $PSBoundParameters.ContainsKey('MtpDraft')) -and
     ($Profile -ne 'ds41f-1017' -or $Action -ne 'start')) { throw 'Choose external DSpark settings with start -Profile ds41f-1017.' }
 $exe = Join-Path $PSScriptRoot 'target/n1x/ds4.exe'
 $server = $ggufServer
-$url = 'http://127.0.0.1:8081'
 $log = Join-Path $PSScriptRoot 'target/n1x/http.stderr.log'
 $qwen = $Profile -eq 'qwen38fn-best'
 # The GGUF executable uses its original internal name for 1017.
 $ggufProfile = if ($qwen) { $Profile } else { 'ds41f' }
-$loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 if ($loopOptions -and (!$qwen -or $Action -ne 'start')) { throw 'Use loop settings with start -Profile qwen38fn-best.' }
 if ($LoopPasses -eq '1' -and $LoopCD -ne 0) { throw 'LoopCD needs at least two passes.' }
 $LoopPasses = $LoopPasses.ToLowerInvariant()
@@ -212,7 +220,7 @@ function Get-ResidentServer([switch]$OtherProfile) {
 function Test-ProfileReady {
     try {
         if ((Invoke-RestMethod "$url/health" -TimeoutSec 2).status -ne 'ok') { return $false }
-        return (Invoke-RestMethod "$url/v1/models" -TimeoutSec 2).data.id -contains $modelId
+        return [bool](Get-ProfileModel)
     } catch { return $false }
 }
 if (!$qwen -and $PSBoundParameters.ContainsKey('Profile') -and $PSBoundParameters.ContainsKey('Model') -and
@@ -380,21 +388,18 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             }
             if (!(Test-Path -LiteralPath $server -PathType Leaf)) { throw 'Run .\ds4-n1x.ps1 build first.' }
             $shard = (Get-Item -LiteralPath $Model -ErrorAction Stop).FullName
-            $network = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
-            if ($network.GetActiveTcpListeners().Port -contains 8081) {
-                throw 'Port 8081 is in use.'
-            }
+            Assert-PortFree
             if (!$PSBoundParameters.ContainsKey('Context')) { $Context = 250000 }
             $launch = @{
                 FilePath = $server
-                ArgumentList = @(('"{0}"' -f $shard), $Backend, $Context, 8081)
+                ArgumentList = @(('"{0}"' -f $shard), $Backend, $Context, $port)
                 WindowStyle = 'Hidden'
                 RedirectStandardError = $log
                 RedirectStandardOutput = "$log.stdout"
                 PassThru = $true
             }
             if ($qwen) {
-                $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', 8081)
+                $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)
                 if ($PSBoundParameters.ContainsKey('MtpMode')) { $launch.ArgumentList += @('--mtp-mode', $MtpMode.ToLowerInvariant()) }
                 if ($LoopPasses -like 'auto*') { $launch.ArgumentList += @('--max-seqs', 1) }
                 if ($PSBoundParameters.ContainsKey('Context')) { $launch.ArgumentList += @('--ctx', $Context) }

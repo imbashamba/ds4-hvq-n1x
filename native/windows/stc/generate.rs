@@ -223,7 +223,7 @@ impl Model {
             .flatten()
             .filter(|w| w.len() == H + MARKOV_RANK);
         if let Some(w) = head {
-            for (score, row) in confidence.iter_mut().zip(x.chunks_exact(H)) {
+            for (score, row) in confidence.iter_mut().zip(x.as_chunks::<H>().0) {
                 *score = draft_dot(row, &w[..H]);
             }
         }

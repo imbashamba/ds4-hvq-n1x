@@ -32,11 +32,8 @@ def requests():
 
 
 def check(body, stream):
-    body = dict(body, stream=stream)
-    if stream:
-        body["stream_options"] = {"include_usage": True}
     start = time.monotonic()
-    msg, reason, usage = send(body)
+    msg, reason, usage = send(dict(body, stream=stream))
     return dict(seconds=round(time.monotonic() - start, 3), usage=usage, stream=stream,
                 message=msg, finish_reason=reason)
 

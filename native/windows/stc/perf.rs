@@ -188,7 +188,9 @@ fn index_screen() {
         };
         let device = || {
             let ids = g.top_keys(n, cols, pos, ratio, std::ptr::null_mut());
-            ids.chunks_exact(INDEX_TOP)
+            ids.as_chunks::<INDEX_TOP>()
+                .0
+                .iter()
                 .enumerate()
                 .map(|(i, row)| {
                     row[..INDEX_TOP.min((pos + i + 1) / ratio)]
@@ -1084,7 +1086,12 @@ fn token_selection() {
     scores[VOCAB] = 100.;
     scores[2 * VOCAB - 1] = 100.;
     g.y.put(&scores);
-    let expected: Vec<_> = scores.chunks_exact(VOCAB).map(best).collect();
+    let expected: Vec<_> = scores
+        .as_chunks::<VOCAB>()
+        .0
+        .iter()
+        .map(|row| best(row))
+        .collect();
     assert_eq!(expected[..2], [1, (VOCAB - 1) as u32]);
     assert_eq!(g.greedy_ids(0..6, None), expected);
     let markov = Matrix {
@@ -1095,7 +1102,7 @@ fn token_selection() {
     let input = [1., 0.25, -1., -1.];
     let bias = g.run(&markov, &input, 1);
     g.y.put(&scores);
-    for (i, row) in scores.chunks_exact_mut(VOCAB).enumerate() {
+    for (i, row) in scores.as_chunks_mut::<VOCAB>().0.iter_mut().enumerate() {
         for (a, b) in row.iter_mut().zip(&bias) {
             *a += b;
         }
