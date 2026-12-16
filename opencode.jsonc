@@ -13,6 +13,18 @@
         "DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS": {
           "limit": { "context": 250000, "output": 4096 }
         },
+        "DeepSeek-V4.1-Flash-1214-hVQ": {
+          "name": "DeepSeek V4.1 Flash 1214 hVQ (native N1X)",
+          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+          "variants": [
+            { "id": "none", "body": { "reasoning_effort": "none" } },
+            { "id": "low", "body": { "reasoning_effort": "low" } },
+            { "id": "medium", "body": { "reasoning_effort": "medium" } },
+            { "id": "high", "body": { "reasoning_effort": "high" } },
+            { "id": "max", "body": { "reasoning_effort": "max" } }
+          ],
+          "limit": { "context": 1048576, "output": 393216 }
+        },
         "DeepSeek-V4.1-Flash-1214-STC2-2.19": {
           "name": "DeepSeek V4.1 Flash 1214 STC2 2.19 (native N1X)",
           "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },

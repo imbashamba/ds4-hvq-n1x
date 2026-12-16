@@ -1160,6 +1160,10 @@ fn prepare_client(
     inner: &Mutex<ServerInner>,
     stream: &mut TcpStream,
 ) -> Option<PreparedJob> {
+    // Winsock inherits the polling listener's nonblocking mode. Wait for the
+    // request under CLIENT_IO_TIMEOUT before switching to nonblocking output.
+    #[cfg(windows)]
+    stream.set_nonblocking(false).ok()?;
     let req = match read_http_request(stream, chunked_enabled()) {
         Some(r) => r,
         None => {
@@ -2974,6 +2978,31 @@ mod owner_tests {
         let mut cfg = ServerConfig::test_cfg();
         cfg.default_tokens = 8;
         cfg
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delayed_request_on_polling_socket() {
+        use std::io::Read;
+        let cfg = test_cfg();
+        let inner = Mutex::new(ServerInner::from_cfg(&cfg));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut server, _) = listener.accept().unwrap();
+        server.set_nonblocking(true).unwrap();
+        configure_client_socket(&server, 0);
+        let peer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            client
+                .write_all(b"GET /v1/models HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .unwrap();
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            response
+        });
+        assert!(prepare_client(&cfg, &inner, &mut server).is_none());
+        drop(server);
+        assert!(peer.join().unwrap().starts_with("HTTP/1.1 200"));
     }
 
     #[test]

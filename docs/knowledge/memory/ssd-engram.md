@@ -10,6 +10,22 @@ Deduplicate reads across prompt rows and submit aligned I/O at depth. At a fresh
 
 ## Validated and rejected techniques
 
+For N1X 1214 hVQ, keep frequently repeated Engram rows buffered while
+streaming the base GGUF unbuffered. For blocks of at least 128 tokens,
+deduplicate by row within each layer and read through up to 16 independent
+handles. Restore slot order and use serial reads on failure. The paired
+8,291-token request fell from 28.40 to 7.88 s with both changes. Unbuffered
+Engram reads cost 29.39 s. The row test checks both planes, duplicates and
+truncation. See [N1X hVQ I/O](../../evidence/experiments/n1x-1214-hvq.md#windows-hvq-io).
+
+With `DS41_N1X_ASYNC=1`, Windows hVQ publishes each layer from the
+fetch worker. Retire skipped layers before rewriting history. Compare
+whole responses because graph waits now absorb unfinished reads.
+Two mixed runs saved 2.4–5.8%, but the second run always won on new
+topics. Keep this opt-in. Test `windows_fetch_matches_serial` for
+both row planes, speculative rewrites and failure propagation.
+[N1X async measurements](../../evidence/experiments/n1x-1214-hvq.md#asynchronous-engram-reads)
+
 On N1X 1214 STC2, hash the current token and up to three prior IDs.
 For a multi-tile pass, start one layer ahead. For single-tile compression
 passes, prepare layers 1 and 14 for two consecutive tiles at once.

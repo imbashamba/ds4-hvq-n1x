@@ -120,7 +120,7 @@ OhRats STC2 2.19 (`ds41f` or `ds41f-1214-2.19`) and STC-1.5
 positions and three embedded DSpark proposals. Replies can use the
 remaining context unless the client or launcher sets a limit. Both support
 [OpenAI function calls](native/windows/stc/README.md#function-calls).
-Use the 1017 profile for multiple slots and longer contexts. Compare
+Use the 1017 profile for multiple slots. Compare
 [one and three clients on the same Rust source](docs/evidence/experiments/n1x-1017-vs-1214.md).
 See the
 [N1X measurements and per-profile defaults](native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles).
@@ -143,7 +143,7 @@ stop the server first, then verify the new effort in `status`.
 .\ds4-n1x.ps1 status
 ```
 
-Both 1214 profiles default to High reasoning (75). Change effort per
+Both 1214 STC profiles default to High reasoning (75). Change effort per
 request with an OpenCode variant or the API's `reasoning_effort`.
 Omit the variant to use the server default. See the
 [1214 reasoning controls](native/windows/stc/README.md#reasoning-controls).
@@ -152,6 +152,42 @@ Omit the variant to use the server default. See the
 $model = 'ds4-drm-rs/DeepSeek-V4.1-Flash-1214-STC2-2.19'
 opencode run -m "$model#none" "Say hello."
 opencode run --thinking -m "$model#high" "What is 17 + 25?"
+```
+
+The `ds41f-1214-hVQ` profile uses the Rust/CUDA server directly with
+[Baekpica's 1214 hVQ](https://huggingface.co/Baekpica/DeepSeek-V4.1-Flash-1214-VQ-GGUF).
+Keep the assembled base GGUF, vision GGUF and `deepseek-engram` together
+under `~/models/Baekpica/DeepSeek-V4.1-Flash-1214-VQ-GGUF` or pass that
+directory with `-Model`. The 1017 sidecars have the same names and different
+contents. Verify the [1214 hashes](docs/evidence/experiments/deepseek41-1214-spark-2026-12-15.md#artifact).
+
+Use one sequence. The checkpoint sets a 1,048,576-token context. Actual
+capacity depends on free memory. The 105.8 GiB base exceeds the 96 GiB GPU
+partition, so leave room in Windows RAM. The first request can load deferred
+weights. Use `-MtpMode off` at startup for plain decode. The `run` command
+requests direct answers unless you set `-ReasoningEffort`. See the
+[N1X hVQ and STC2 comparison](docs/evidence/experiments/n1x-1214-hvq.md).
+
+Automatic DSpark verification works best across the mixed checks. For a
+coding comparison, start hVQ with `-DSparkVerify 3`. This checks up to
+three of five proposals. Omit the flag to restore automatic scheduling.
+See [option measurements](docs/evidence/experiments/n1x-1214-hvq.md#option-measurements).
+
+On N1X the launcher reads the base weights directly from disk and keeps
+Engram rows in the Windows file cache. To repeat the original timings,
+set `$env:DS4_N1X_DIRECT_WEIGHTS='0'` and `$env:DS41_N1X_ENGRAM='0'`
+before startup. Each setting disables its own optimization.
+To try [asynchronous Engram reads](docs/evidence/experiments/n1x-1214-hvq.md#asynchronous-engram-reads),
+set `$env:DS41_N1X_ASYNC='1'` before starting hVQ. Set it to `'0'`
+and restart to restore synchronous reads. `DS41_FEED_SYNC` forces
+synchronous reads when present.
+
+```powershell
+.\ds4-n1x.ps1 start -Profile ds41f-1214-hVQ
+.\ds4-n1x.ps1 test -Profile ds41f-1214-hVQ
+.\ds4-n1x.ps1 bench -Profile ds41f-1214-hVQ
+opencode run -m "ds4-drm-rs/DeepSeek-V4.1-Flash-1214-hVQ#none" "Say hello."
+.\ds4-n1x.ps1 stop -Profile ds41f-1214-hVQ
 ```
 
 To use the original GGUF server with OpenCode, select `ds41f-1017`.

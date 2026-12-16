@@ -3341,7 +3341,7 @@ static int cuda_model_stage_read(void *stage, uint64_t stage_bytes,
                                  uint64_t offset, uint64_t bytes,
                                  const char **payload) {
     *payload = (const char *)stage;
-#if defined(__linux__) && defined(O_DIRECT)
+#if (defined(__linux__) && defined(O_DIRECT)) || defined(_WIN32)
     if (g_model_direct_fd >= 0 && g_model_direct_align > 1 && g_model_file_size != 0) {
         const uint64_t aligned_off = cuda_round_down(offset, g_model_direct_align);
         const uint64_t delta = offset - aligned_off;
@@ -3357,7 +3357,12 @@ static int cuda_model_stage_read(void *stage, uint64_t stage_bytes,
                 return 1;
             }
             const int direct_errno = errno;
+#ifdef _WIN32
+            // The Win32 pread adapter maps a rejected unbuffered read to EIO.
+            if (direct_errno == EINVAL || direct_errno == EIO) {
+#else
             if (direct_errno == EINVAL || direct_errno == EFAULT || direct_errno == ENOTSUP || direct_errno == EOPNOTSUPP) {
+#endif
                 if (cuda_weight_env().verbose) {
                     fprintf(stderr, "ds4: CUDA direct model read disabled: %s\n", strerror(direct_errno));
                 }
@@ -3799,7 +3804,8 @@ static int cuda_stage_copy_to_dev(const void *model_map, uint64_t offset,
         }
         const char *payload = NULL;
         if (fd_source && direct_discard) {
-            if (!cuda_model_stage_read(g_model_stage[bi], g_model_stage_bytes,
+            const size_t padding = (char *)g_model_stage[bi] - (char *)g_model_stage_raw[bi];
+            if (!cuda_model_stage_read(g_model_stage[bi], g_model_stage_bytes - padding,
                                        offset + copied, n, &payload)) {
                 fprintf(stderr, "ds4: CUDA model range read failed for %s at %.2f MiB: %s\n",
                         what ? what : "weights",
@@ -6035,6 +6041,21 @@ extern "C" int ds4_gpu_set_model_fd(int fd) {
             g_model_file_size = (uint64_t)st.st_size;
 #ifndef _WIN32
             if (st.st_blksize > 1) g_model_direct_align = (uint64_t)st.st_blksize;
+#else
+            // Keep the same open file identity. As in YoungAi cuda_modelmap.inc.cu:330-343,
+            // avoid retaining a second weight image in the file cache.
+            if (getenv("DS4_N1X_DIRECT_WEIGHTS") && !getenv("DS4_CUDA_NO_DIRECT_IO")) {
+                HANDLE h = ReOpenFile((HANDLE)_get_osfhandle(fd), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                      FILE_FLAG_NO_BUFFERING);
+                if (h != INVALID_HANDLE_VALUE) {
+                    g_model_direct_fd = _open_osfhandle((intptr_t)h, _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+                    if (g_model_direct_fd < 0) CloseHandle(h);
+                    else g_model_direct_align = (uint64_t)sysconf(_SC_PAGESIZE);
+                }
+                fprintf(stderr, "ds4: Windows weight reads: %s\n",
+                        g_model_direct_fd >= 0 ? "unbuffered" : "buffered fallback");
+            }
 #endif
         }
 #if defined(__linux__) && defined(O_DIRECT)

@@ -306,6 +306,86 @@ impl EngramShard {
         self.dio
     }
 
+    /// YoungAi core_v41_engram.c:287-308. On Windows synchronous reads
+    /// on one handle serialize, so give each prefill worker a separate handle
+    /// to the same file. Keep the file cache for recurring n-grams.
+    #[cfg(windows)]
+    fn random_reader(&self) -> Option<File> {
+        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        use windows_sys::Win32::Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            ReOpenFile, FILE_FLAG_RANDOM_ACCESS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        // SAFETY: self keeps the source open. File owns the new handle on success.
+        let handle = unsafe {
+            ReOpenFile(
+                self.file.as_raw_handle(),
+                GENERIC_READ,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                FILE_FLAG_RANDOM_ACCESS,
+            )
+        };
+        (handle != INVALID_HANDLE_VALUE).then(|| unsafe { File::from_raw_handle(handle) })
+    }
+
+    /// Read each distinct row once per layer and block. Keep the original
+    /// slot order, including duplicate rows, for the GPU upload.
+    #[cfg(windows)]
+    pub(crate) fn prefill_rows(
+        &self,
+        rows: &[u64],
+        weight_off: u64,
+        scale_off: u64,
+        head_dim: u32,
+    ) -> Option<Vec<u8>> {
+        use std::collections::HashMap;
+        const READERS: usize = 16;
+        let mut unique = Vec::new();
+        let mut index = HashMap::new();
+        for &id in rows {
+            index.entry(id).or_insert_with(|| {
+                unique.push(id);
+                unique.len() - 1
+            });
+        }
+        let width = head_dim as usize;
+        let stride = width + width / 32;
+        let chunk = unique.len().div_ceil(READERS).max(1);
+        let mut data = vec![0; unique.len() * stride];
+        // Unlike the engine's permanent pool, scope the workers to a long
+        // prompt. Finish every outstanding read before falling back.
+        std::thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for (ids, buf) in unique.chunks(chunk).zip(data.chunks_mut(chunk * stride)) {
+                let reader = self.random_reader()?;
+                let read = move || {
+                    for (&row, dst) in ids.iter().zip(buf.chunks_exact_mut(stride)) {
+                        let (w, s) = dst.split_at_mut(width);
+                        reader
+                            .read_exact_at(w, weight_off + row * width as u64)
+                            .ok()?;
+                        reader
+                            .read_exact_at(s, scale_off + row * (width / 32) as u64)
+                            .ok()?;
+                    }
+                    Some(())
+                };
+                jobs.push(std::thread::Builder::new().spawn_scoped(scope, read).ok()?);
+            }
+            for job in jobs {
+                job.join().ok()??;
+            }
+            Some(())
+        })?;
+        let mut output = Vec::with_capacity(rows.len() * stride);
+        for id in rows {
+            let start = index[id] * stride;
+            output.extend_from_slice(&data[start..start + stride]);
+        }
+        Some(output)
+    }
+
     /// The shard's fd for the io_uring round (`v41_ering_req.fd`,
     /// core_v41.h:260); the ring owns no fd of its own.
     #[cfg(target_os = "linux")]
@@ -404,6 +484,29 @@ impl Drop for Bounce {
 #[cfg(test)]
 mod tests {
     use super::EngramHash;
+
+    #[cfg(windows)]
+    #[test]
+    fn parallel_prefill_keeps_row_order() {
+        let path = std::env::temp_dir().join(format!("ds41-rows-{}", std::process::id()));
+        let data: Vec<_> = (0..65536).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&path, data).unwrap();
+        let shard = super::EngramShard::open(&path).unwrap();
+        // Both planes straddle page boundaries. Repeat rows out of order.
+        let rows: Vec<_> = (0..256).map(|i| i * 17 % 127).collect();
+        let got = shard.prefill_rows(&rows, 4093, 40958, 256);
+        let mut expected = Vec::new();
+        for id in rows {
+            let row = shard.row(4093, 40958, id, 256).unwrap();
+            expected.extend(row.weights);
+            expected.extend(row.scale);
+        }
+        let short = shard.prefill_rows(&[1, 2], 4093, 65536, 256);
+        drop(shard);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(got.unwrap(), expected);
+        assert!(short.is_none());
+    }
 
     const HIST: [i32; 8] = [5, 6, 1, 3, 4, 0, 2, 7];
     const IMAGE_MASK: [u8; 8] = [0, 0, 1, 1, 0, 0, 0, 0];

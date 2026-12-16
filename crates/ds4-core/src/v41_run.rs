@@ -333,21 +333,20 @@ fn phase_log(on: bool, what: &str, since: Instant) {
 /// P2 splits the engine's read protocol out of `prepare` (the engine's
 /// `v41_engram_prefetch`, `core_v41_engram.c:311-341`): `prepare` retires the
 /// previous block, records the history and submits round 0 only (or wakes the
-/// fetch worker for an oversize block); the native forward collects each
+/// fetch worker for an oversize block or Windows reads). The forward collects each
 /// layer's round through the wait hook at its engram layer (the engine's
 /// `v41_ejob_wait`, `:347-379`) and only then uploads the rows.  The
-/// synchronous protocol (no ring, `DS41_FEED_SYNC`, or a worker that failed
-/// to start) stays exactly the old path: `prepare` fills everything before
+/// synchronous protocol (`DS41_FEED_SYNC` or no worker) fills everything before
 /// returning and no wait hook is installed.
 pub struct V41Feed {
     /// The ring-path state, shared with the fetch worker; the mode decides
     /// which thread touches it (`core_v41_engram.c:104-125`).
     core: Arc<Mutex<FeedCore>>,
-    /// The fetch worker for oversize rounds (the engine's `v41_ejob_io_thread`).
+    /// The fetch worker for oversize or Windows rounds (YoungAi `v41_ejob_io_thread`).
     worker: Option<Worker>,
     /// The worker's control slots (the engine's `io_mu`/`io_go`/`io_done`/`err`).
     ctl: Arc<(Mutex<Ctl>, Condvar)>,
-    /// The async protocol is on (a ring exists, no kill switch, worker up).
+    /// A ring or Windows reader can publish rows through the wait hook.
     async_on: bool,
     has_ring: bool,
     ring_cap: u32,
@@ -427,7 +426,8 @@ impl V41Feed {
             core.hist.clear();
             core.image_mask.clear();
         }
-        let mut async_on = a.has_ring && std::env::var_os("DS41_FEED_SYNC").is_none();
+        let mut async_on =
+            (a.has_ring || windows_fetch()) && std::env::var_os("DS41_FEED_SYNC").is_none();
         let ctl = Arc::new((
             Mutex::new(Ctl {
                 go: false,
@@ -541,15 +541,18 @@ impl V41Feed {
                 "ds4: [v41] engram rows: io_uring (one submit per round, depth {})",
                 r.cap()
             ),
+            #[cfg(windows)]
+            None if parallel_prefill() => {
+                eprintln!("ds4: [v41] engram rows: parallel Windows prefill")
+            }
             None => eprintln!("ds4: [v41] engram rows: serial preads (no io_uring)"),
         }
-        // P2 protocol (the engine's prefetch/wait split, core_v41_engram.c:311-379):
-        // a ring and no DS41_FEED_SYNC installs the async protocol -- prepare
-        // submits round 0 only, the native waits per layer; anything else
-        // keeps the synchronous prepare, bit for bit the old path.
+        // YoungAi core_v41_engram.c:311-379. A ring can submit directly,
+        // while the Windows worker runs buffered reads one layer at a time.
         let has_ring = ring.is_some();
         let ring_cap = ring.as_ref().map_or(0, |r| r.cap());
-        let mut async_on = has_ring && std::env::var_os("DS41_FEED_SYNC").is_none();
+        let mut async_on =
+            (has_ring || windows_fetch()) && std::env::var_os("DS41_FEED_SYNC").is_none();
         if has_ring && !async_on {
             eprintln!("ds4: [v41] engram rows: synchronous protocol (DS41_FEED_SYNC)");
         }
@@ -609,6 +612,9 @@ impl V41Feed {
         };
         if worker.is_none() {
             async_on = false;
+        }
+        if async_on && !has_ring {
+            eprintln!("ds4: [v41] engram rows: asynchronous Windows fetch");
         }
         let wait_delay_us = std::env::var("DS41_FEED_WAIT_DELAY_US")
             .ok()
@@ -710,9 +716,10 @@ impl V41Feed {
         self.bases.extend(dst.iter().map(|&p| p as usize));
         // A round that does not fit the queue goes to the worker
         // (`core_v41_engram.c:325`); the ring's own capacity decides, not a
-        // constant (the kernel may return a different depth).
-        self.io_mode =
-            self.async_on && (tokens.len() as u64 * self.cols as u64 * 2u64) > self.ring_cap as u64;
+        // constant. Windows uses the worker even for a single decode row.
+        self.io_mode = self.async_on
+            && (!self.has_ring
+                || tokens.len() as u64 * self.cols as u64 * 2 > self.ring_cap as u64);
         // Consume a completed cross-block prefetch: the worker read this
         // block's layer-0 rows into the shadow during the previous block's
         // tail.  Only an oversize block can have one (the chunk loop
@@ -1002,8 +1009,7 @@ impl V41Feed {
     }
 
     /// Whether the native side should install the wait hook (the async
-    /// protocol); false keeps the synchronous `prepare` (no ring, the
-    /// `DS41_FEED_SYNC` kill switch, or a worker that failed to start).
+    /// protocol). False keeps the synchronous `prepare`.
     pub fn async_protocol(&self) -> bool {
         self.async_on
     }
@@ -1044,6 +1050,17 @@ struct FeedCore {
     /// each block then waited ~0.25 s on its first engram layer.  The worker
     /// writes it only under the core lock, where a declaration grows it.
     shadow: Vec<u8>,
+}
+
+#[cfg(windows)]
+fn parallel_prefill() -> bool {
+    std::env::var("DS41_N1X_ENGRAM").as_deref() == Ok("1")
+}
+
+// YoungAi core_v41_engram.c:287-308,347-379. On Windows the existing
+// fetch worker reads each layer in order, publishing it as soon as ready.
+fn windows_fetch() -> bool {
+    cfg!(windows) && std::env::var("DS41_N1X_ASYNC").as_deref() == Ok("1")
 }
 
 impl FeedCore {
@@ -1130,6 +1147,11 @@ impl FeedCore {
     /// completions, re-pushing the remainder; the engine's failure shape is
     /// `v41_ejob_wait`'s err=2 (`core_v41_engram.c:367-368`).
     fn collect(&mut self) -> std::result::Result<(), String> {
+        // The Windows worker completed the reads inside fill_round.
+        #[cfg(windows)]
+        if self.ring.is_none() {
+            return Ok(());
+        }
         let ring = self.ring.as_mut().expect("ring collect without a ring");
         if !ring.wait() {
             return Err("engram io_uring round failed".into());
@@ -1147,6 +1169,33 @@ impl FeedCore {
         base: *mut u8,
     ) -> std::result::Result<(), String> {
         let k = ei as usize;
+        #[cfg(windows)]
+        if end - start >= 128 && parallel_prefill() {
+            let rows = (start..end)
+                .flat_map(|p| {
+                    self.hash
+                        .rows_masked(&self.hist, &self.image_mask, p as i64, ei)
+                })
+                .map(|r| r as u64)
+                .collect::<Vec<_>>();
+            if rows.len() != (end - start) * self.cols as usize
+                || rows.iter().any(|&r| r >= self.rows[k])
+            {
+                return Err(format!("invalid engram rows for layer {k}"));
+            }
+            if let Some(block) = self.shards[k].prefill_rows(
+                &rows,
+                self.weight_off[k],
+                self.scale_off[k],
+                self.head_dim,
+            ) {
+                // SAFETY: the native slot holds one stride for each validated row.
+                assert_eq!(block.len(), rows.len() * self.stride as usize);
+                unsafe { std::ptr::copy_nonoverlapping(block.as_ptr(), base, block.len()) };
+                return Ok(());
+            }
+            eprintln!("ds4: [v41] parallel Engram batch unavailable, using serial reads");
+        }
         for (i, p) in (start..end).enumerate() {
             let rows = self
                 .hash
@@ -1925,7 +1974,10 @@ impl Model {
         ) = match feed_tramp.as_mut() {
             Some(t) => {
                 let ud = t as *mut FeedTramp<'_> as *mut c_void;
-                if t.feed.async_protocol() {
+                if t.feed.async_protocol() && !t.feed.has_ring {
+                    // Keep cross-block prefetch on the ring path.
+                    (Some(rows_tramp), Some(wait_tramp), None, ud)
+                } else if t.feed.async_protocol() {
                     (Some(rows_tramp), Some(wait_tramp), Some(next_tramp), ud)
                 } else {
                     (Some(rows_tramp), None, None, ud)
@@ -2403,6 +2455,75 @@ mod tests {
             wait_withhold: false,
             sources: Vec::new(),
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_fetch_matches_serial() {
+        const WIDTH: usize = 32;
+        const STRIDE: usize = WIDTH + 1;
+        const ROWS: usize = 17;
+        let path = std::env::temp_dir().join(format!("ds41-fetch-{}", std::process::id()));
+        let bytes = (0..ROWS * STRIDE)
+            .map(|i| (i % 251) as u8)
+            .collect::<Vec<_>>();
+        std::fs::write(&path, bytes).unwrap();
+
+        // Keep both destinations alive until drain, including on assertion failure.
+        let mut slots = [[0u8; STRIDE * 6]; 2];
+        let dst = slots.each_mut().map(|s| s.as_mut_ptr());
+        let mut feed = feed_fixture(1, STRIDE as u32);
+        feed.n_layers = slots.len();
+        feed.started.resize(slots.len(), false);
+        feed.joined.resize(slots.len(), false);
+        {
+            let mut c = feed.core.lock().unwrap();
+            c.hash.n_vocab = 4;
+            c.hash.token_map = vec![0, 1, 2, 3];
+            c.hash.multipliers = vec![1, 3, 5, 7];
+            c.hash.primes = vec![ROWS as i64; 2];
+            c.hash.offsets = vec![0; 2];
+            c.head_dim = WIDTH as u32;
+            for _ in 0..2 {
+                c.shards.push(EngramShard::open(&path).unwrap());
+                c.weight_off.push(0);
+                c.scale_off.push((WIDTH * ROWS) as u64);
+                c.rows.push(ROWS as u64);
+            }
+        }
+        let core = Arc::clone(&feed.core);
+        let ctl = Arc::clone(&feed.ctl);
+        let (tx, rx) = mpsc::channel();
+        let join = std::thread::spawn(move || worker_loop(core, ctl, rx));
+        feed.worker = Some(Worker {
+            tx,
+            join: Some(join),
+        });
+
+        // Retire an uncollected layer before replacing speculative history.
+        feed.prepare(0, &[2, 1, 1, 1], &dst).unwrap();
+        feed.wait_layer(0).unwrap();
+        for tokens in [&[3, 2, 3, 0, 2, 1][..], &[0][..]] {
+            feed.prepare(1, tokens, &dst).unwrap();
+            for k in [0, 1, 1] {
+                feed.wait_layer(k).unwrap();
+                let mut expected = vec![0; STRIDE * tokens.len()];
+                feed.core
+                    .lock()
+                    .unwrap()
+                    .serial_round(k, 1, 1 + tokens.len(), expected.as_mut_ptr())
+                    .unwrap();
+                assert_eq!(&slots[k as usize][..expected.len()], expected);
+            }
+        }
+
+        // A bad second layer must stop the consumer and survive teardown.
+        feed.core.lock().unwrap().rows[1] = 0;
+        feed.prepare(0, &[2], &dst).unwrap();
+        assert!(feed.wait_layer(1).unwrap_err().contains("out of range"));
+        assert!(feed.drain().is_err());
+        drop(feed);
+        std::fs::remove_file(path).unwrap();
     }
 
     /// The server keeps the feed's assets across requests, so a short block

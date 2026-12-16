@@ -6,7 +6,7 @@ param(
     [string]$Action = 'status',
     [Parameter(Position = 1)]
     [string]$Prompt,
-    [ValidateSet('ds41f','ds41f-1017','ds41f-1214','ds41f-1214-2.19', 'qwen38fn-best')]
+    [ValidateSet('ds41f','ds41f-1017','ds41f-1214','ds41f-1214-2.19','ds41f-1214-hVQ','qwen38fn-best')]
     [string]$Profile = 'qwen38fn-best',
     [string]$Model = "$HOME/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/unsloth/UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
     [ValidateSet('cuda', 'cpu')]
@@ -24,6 +24,8 @@ param(
     [string]$DraftModel,
     [ValidateRange(1, 5)]
     [int]$MtpDraft = 3,
+    [ValidateRange(0, 5)]
+    [int]$DSparkVerify = 0,
     [ValidateSet('1','2','3','4','auto','auto3','auto4')]
     [string]$LoopPasses = '1',
     [ValidateRange(0.0, 1.0)]
@@ -39,7 +41,8 @@ $stcLog = Join-Path $PSScriptRoot 'target/stc-test/server.stderr.log'
 $port = 8081
 $url = "http://127.0.0.1:$port"
 $stcResident = @(Get-Process -Name ds4-stc -ErrorAction SilentlyContinue)
-$qwenServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
+$nativeServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
+$hvqId = 'DeepSeek-V4.1-Flash-1214-hVQ'
 $ggufServer = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
 
 function Get-ProfileModel {
@@ -64,9 +67,12 @@ function Get-N1xOwners {
         if ($item.ExecutablePath -eq $stcExe) {
             if ($cmd -notmatch '^(?:"[^"]+"|\S+)\s+(?<fixed>--stc2\s+)?(?:--reasoning-effort\s+\S+\s+)?serve\s+') { continue }
             $name = if ($Matches.fixed) { 'ds41f-1214-2.19' } else { 'ds41f-1214' }
-        } elseif ($item.ExecutablePath -eq $qwenServer) {
-            if ($cmd -notmatch '(?:^|\s)--profile\s+"?qwen38fn-best"?(?:\s|$)') { continue }
-            $name = 'qwen38fn-best'
+        } elseif ($item.ExecutablePath -eq $nativeServer) {
+            if ($cmd -match '(?:^|\s)--profile\s+"?qwen38fn-best"?(?:\s|$)') {
+                $name = 'qwen38fn-best'
+            } elseif ($cmd -match ('(?:^|\s)--model-id\s+"?{0}"?(?:\s|$)' -f [regex]::Escape($hvqId))) {
+                $name = 'ds41f-1214-hVQ'
+            } else { continue }
         } elseif ($item.ExecutablePath -eq $ggufServer) {
             # A native wrapper can own a GGUF child. Only count the parent.
             if ($cmd -match '(?:^|\s)--native-(?:profile|one-shot)(?:\s|$)') { continue }
@@ -86,10 +92,16 @@ if ($Action -in @('status','stop') -and !$PSBoundParameters.ContainsKey('Profile
 $fixedStc = $Profile -in @('ds41f','ds41f-1214-2.19')
 $loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 $isStc = $fixedStc -or $Profile -eq 'ds41f-1214'
-if ($ReasoningEffort -and (!$isStc -or $Action -notin @('start','run'))) {
-    throw 'Use -ReasoningEffort with start or run for a 1214 profile.'
+$hvq = $Profile -eq 'ds41f-1214-hVQ'
+if ($PSBoundParameters.ContainsKey('DSparkVerify')) {
+    if (!$hvq -or $Action -ne 'start') { throw 'Use -DSparkVerify with start -Profile ds41f-1214-hVQ.' }
+    if ($DSparkVerify -gt 0 -and $MtpMode -eq 'off') { throw 'Fixed verification requires enabled MTP.' }
 }
-if (!$isStc -and $Action -eq 'bench') { throw 'Select a 1214 profile for the 8K benchmark.' }
+$canSetEffort = ($isStc -and $Action -in @('start','run')) -or ($hvq -and $Action -eq 'run')
+if ($ReasoningEffort -and !$canSetEffort) {
+    throw 'Use -ReasoningEffort with STC start/run or hVQ run.'
+}
+if (!$isStc -and !$hvq -and $Action -eq 'bench') { throw 'Select a 1214 profile for the 8K benchmark.' }
 if (!$isStc -and $stcResident -and $Action -in @('start','test','run')) {
     throw 'Stop the 1214 process before loading a different model.'
 }
@@ -197,8 +209,21 @@ if ($LoopPasses -eq '1' -and $LoopCD -ne 0) { throw 'LoopCD needs at least two p
 $LoopPasses = $LoopPasses.ToLowerInvariant()
 if ($LoopPasses -like 'auto*' -and $MaxSeqs -gt 1) { throw 'Automatic depth needs one slot.' }
 $modelId = 'DeepSeek-V4.1-Flash-1017-unsloth-UD-IQ2_XXS'
-if ($qwen) {
-    $server = $qwenServer
+if ($hvq) {
+    if ($Backend -ne 'cuda' -or $MaxSeqs -gt 1 -or $PSBoundParameters.ContainsKey('Context')) {
+        throw '1214 hVQ uses CUDA, one sequence and the checkpoint context. Omit -Context.'
+    }
+    $server = $nativeServer
+    $log = Join-Path $PSScriptRoot 'target/n1x/ds41f-1214-hVQ.stderr.log'
+    $modelId = $hvqId
+    if (!$PSBoundParameters.ContainsKey('Model')) {
+        $Model = Join-Path $HOME 'models/Baekpica/DeepSeek-V4.1-Flash-1214-VQ-GGUF'
+    }
+    if (Test-Path -LiteralPath $Model -PathType Container) {
+        $Model = Join-Path $Model 'DeepSeek-V4.1-Flash-vq8sh14-q4k-mtpnative.gguf'
+    }
+} elseif ($qwen) {
+    $server = $nativeServer
     $log = Join-Path $PSScriptRoot 'target/n1x/qwen38fn-best.stderr.log'
     $modelId = 'qwen/qwen38fn-best'
     if (!$PSBoundParameters.ContainsKey('Model')) {
@@ -208,22 +233,21 @@ if ($qwen) {
     }
 }
 function Get-ResidentServer([switch]$OtherProfile) {
-    $target = if ($OtherProfile) {
-        if ($qwen) { $ggufServer } else { $qwenServer }
-    } else { $server }
     foreach ($candidate in $owners) {
-        if ($candidate.ExecutablePath -ne $target) { continue }
+        # Qwen and hVQ run the same executable. Match the selected model before stopping either.
+        $sameProfile = $candidate.Profile -eq $Profile
+        if ($sameProfile -eq $OtherProfile.IsPresent) { continue }
         $proc = Get-Process -Id $candidate.ProcessId -ErrorAction SilentlyContinue
-        if ($proc -and $proc.Path -eq $target) { $proc }
+        if ($proc -and $proc.Path -eq $candidate.ExecutablePath) { $proc }
     }
 }
 function Test-ProfileReady {
     try {
-        if ((Invoke-RestMethod "$url/health" -TimeoutSec 2).status -ne 'ok') { return $false }
+        if (!$hvq -and (Invoke-RestMethod "$url/health" -TimeoutSec 2).status -ne 'ok') { return $false }
         return [bool](Get-ProfileModel)
     } catch { return $false }
 }
-if (!$qwen -and $PSBoundParameters.ContainsKey('Profile') -and $PSBoundParameters.ContainsKey('Model') -and
+if (!$qwen -and !$hvq -and $PSBoundParameters.ContainsKey('Profile') -and $PSBoundParameters.ContainsKey('Model') -and
     $Action -in @('start', 'run', 'test', 'status')) {
     & $exe --profile $ggufProfile -m $Model --identify | Out-Host
     if ($LASTEXITCODE) { throw 'Model does not match the selected profile.' }
@@ -287,6 +311,9 @@ switch ($Action) {
 .\ds4-n1x.ps1 start -Profile ds41f-1214-2.19  Experimental fixed STC2 text server with embedded DSpark
 .\ds4-n1x.ps1 bench -Profile ds41f-1214-2.19  8K retrieval, reuse and 128-token decode (also accepts ds41f-1214)
 .\ds4-n1x.ps1 start -Profile ds41f        Alias for ds41f-1214-2.19
+.\ds4-n1x.ps1 start -Profile ds41f-1214-hVQ   Native Baekpica 1214 GGUF with its own Engram and vision files
+.\ds4-n1x.ps1 test -Profile ds41f-1214-hVQ    Check the resident hVQ server
+.\ds4-n1x.ps1 bench -Profile ds41f-1214-hVQ   Measure retrieval, resend and 128-token decode over HTTP
 .\ds4-n1x.ps1 start -Profile ds41f-1017   Original GGUF server for tools and multiple slots
 .\ds4-n1x.ps1 status                       Detect the running server or check a specific -Profile
 .\ds4-n1x.ps1 start                        Serve Qwen3.8 Flash Next on localhost:8081
@@ -302,7 +329,9 @@ switch ($Action) {
 Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
-The 1214 profiles use CUDA, a single text sequence and embedded DSpark.
+1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
+Use -DSparkVerify 1 through 5 to pin hVQ verification width for comparisons. Zero selects automatic.
+The 1214 STC profiles use CUDA, a single text sequence and embedded DSpark.
 Start and run default to high reasoning (75). Use -ReasoningEffort none, low, high, max or 1-100.
 An API reasoning_effort overrides the server default for one request.
 They default to 262144 total tokens. Replies can use all remaining context unless you set -MaxTokens.
@@ -331,6 +360,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     }
     'status' {
         $running = Get-Process -Name ds4 -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }
+        $executable = if ($hvq) { $server } else { $exe }
         $resident = Get-ResidentServer
         $ready = $false
         if ($resident) {
@@ -338,12 +368,13 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
         }
         [pscustomobject]@{
             Profile = $Profile
+            ModelId = $modelId
             ServerPid = @($resident | Select-Object -ExpandProperty Id) -join ', '
             Endpoint = "$url/v1"
             Ready = $ready
             ServerLog = $log
-            Executable = $exe
-            Built = Test-Path -LiteralPath $exe -PathType Leaf
+            Executable = $executable
+            Built = Test-Path -LiteralPath $executable -PathType Leaf
             ServerBuilt = Test-Path -LiteralPath $server -PathType Leaf
             Target = $Model
             FirstShard = $Model
@@ -371,7 +402,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     'start' {
         $resident = Get-ResidentServer
         if ($resident) {
-            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft','LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft','DSparkVerify','LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
@@ -398,14 +429,34 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 RedirectStandardOutput = "$log.stdout"
                 PassThru = $true
             }
-            if ($qwen) {
+            if ($hvq) {
+                # 1017 uses identical sidecar names. Resolve both beside this checkpoint.
+                $root = Split-Path -LiteralPath $shard
+                $vision = Join-Path $root 'DeepSeek-V4.1-Flash.vision.gguf'
+                $engram = Join-Path $root 'deepseek-engram'
+                foreach ($file in @($vision, "$engram/model-00047-of-00048.safetensors", "$engram/model-00048-of-00048.safetensors")) {
+                    if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing 1214 sidecar: $file" }
+                }
+                $launch.ArgumentList = @('--cuda', '-m', ('"{0}"' -f $shard), '--model-id', $modelId,
+                    '--engram-dir', ('"{0}"' -f $engram), '--vision-gguf', ('"{0}"' -f $vision),
+                    '--port', $port, '--mtp-mode', $MtpMode.ToLowerInvariant(), '--mem-budget-mb', 110000, '--mem-floor-gb', 2)
+                # The embedded drafter always proposes five. Only verification width varies.
+                if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
+                # Read through the native staging pool. Realigning each layer retains mapped pages on Windows.
+                $settings = @{
+                    DS4_CUDA_NO_VQ_ALIGN = '1'
+                    DS4_WEIGHT_RESIDENCY = 'eager'
+                    # Stream the large weights without evicting cached Engram rows.
+                    DS4_N1X_DIRECT_WEIGHTS = $(if ($env:DS4_N1X_DIRECT_WEIGHTS -ne '0') { '1' })
+                    DS41_N1X_ENGRAM = $(if ($env:DS41_N1X_ENGRAM -ne '0') { '1' })
+                    Path = "$env:CUDA_PATH/bin/arm64;$env:Path"
+                }
+            } elseif ($qwen) {
                 $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)
                 if ($PSBoundParameters.ContainsKey('MtpMode')) { $launch.ArgumentList += @('--mtp-mode', $MtpMode.ToLowerInvariant()) }
                 if ($LoopPasses -like 'auto*') { $launch.ArgumentList += @('--max-seqs', 1) }
                 if ($PSBoundParameters.ContainsKey('Context')) { $launch.ArgumentList += @('--ctx', $Context) }
                 if ($PSBoundParameters.ContainsKey('MaxSeqs') -and $LoopPasses -notlike 'auto*') { $launch.ArgumentList += @('--max-seqs', $MaxSeqs) }
-            } elseif ($PSBoundParameters.ContainsKey('MaxSeqs')) { $launch.ArgumentList += $MaxSeqs }
-            if ($qwen) {
                 $adapter = $null
                 if ($LoopPasses -ne '1') {
                     $depth = if ($LoopPasses -eq 'auto') { 2 } else { [int]($LoopPasses -replace '^auto', '') }
@@ -418,6 +469,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     DS4_QFN_LOOP_CD = $LoopCD.ToString([Globalization.CultureInfo]::InvariantCulture)
                 }
             } else {
+                if ($PSBoundParameters.ContainsKey('MaxSeqs')) { $launch.ArgumentList += $MaxSeqs }
                 $quantDir = (Get-Item -LiteralPath $shard).Directory
                 $draftName = 'dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf'
                 $candidate = Join-Path $quantDir.Parent.FullName $draftName
@@ -481,10 +533,16 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
 if ($Action -eq 'run' -and [string]::IsNullOrWhiteSpace($Prompt)) {
     throw 'Supply a prompt, for example: .\ds4-n1x.ps1 run "What is two plus two?"'
 }
-if (Get-ResidentServer) {
+$resident = Get-ResidentServer
+if ($hvq -and !$resident) { throw "Run .\ds4-n1x.ps1 start -Profile $Profile first." }
+if ($resident) {
     if (!(Test-ProfileReady)) { throw "Profile $Profile is not ready on $url." }
     if ($PSBoundParameters.ContainsKey('Model') -or $PSBoundParameters.ContainsKey('Backend') -or
         $PSBoundParameters.ContainsKey('Context')) { throw 'Choose the model, backend and context when starting the server.' }
+    if ($hvq -and $Action -in @('test','bench')) {
+        & "$PSScriptRoot/native/windows/hvq-check.ps1" -Endpoint $url -ModelId $modelId -Action $Action
+        return
+    }
     if ($qwen -and $Action -eq 'test') {
         $payload = @{model=$modelId; messages=@(@{role='user';content='What is two plus two? Reply with just the digit.'});
             temperature=0; max_tokens=12; chat_template_kwargs=@{enable_thinking=$false}} | ConvertTo-Json -Depth 5
@@ -504,6 +562,11 @@ if (Get-ResidentServer) {
         temperature = 0
     }
     if ($qwen) { $request.chat_template_kwargs = @{enable_thinking=$false} }
+    if ($hvq) {
+        $request.reasoning_effort = if (!$ReasoningEffort) { 'none' }
+            elseif ($ReasoningEffort -match '^\d+$') { [int]$ReasoningEffort }
+            else { $ReasoningEffort.ToLowerInvariant() }
+    }
     $request = $request | ConvertTo-Json -Depth 4 -Compress
     $answer = Invoke-RestMethod "$url/v1/chat/completions" -Method Post -Body $request -ContentType 'application/json; charset=utf-8' -TimeoutSec 3600
     $answer.choices[0].message.content
