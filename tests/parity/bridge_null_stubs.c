@@ -768,6 +768,7 @@ void ds4_engine_v41_set_dspark(int mode) { (void)mode; }
 void ds4_engine_v41_set_graph(int on) { (void)on; }
 void ds4_engine_v41_set_emit_trace(int on) { (void)on; }
 void ds4_engine_v41_set_prof(int on) { (void)on; }
+int ds4_engine_v41_last_decode_steps(void) { return 0; }
 void ds4_engine_v41_last_spec_stats(int *rounds, int *offered, int *accepted) {
     if (rounds) *rounds = 0;
     if (offered) *offered = 0;
@@ -786,6 +787,7 @@ ds4_v41_feed *ds4_v41_feed_open(void *engine, int n_prompt, ds4_v41_rows_fn fn, 
     (void)next; (void)next_ud;
     return NULL;
 }
+void ds4_v41_feed_finish(ds4_v41_feed *f) { ds4_v41_feed_close(f); }
 void ds4_v41_feed_close(ds4_v41_feed *f) { (void)f; }
 const ds41_engram_feed *ds4_v41_feed_handle(const ds4_v41_feed *f) {
     (void)f;

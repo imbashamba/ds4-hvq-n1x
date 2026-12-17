@@ -761,6 +761,23 @@ impl ToolProjection {
             })
     }
 
+    // A token limit can land after a complete parameter but before the
+    // closing invoke tag. Test the missing brace against the final parse
+    // before committing anything to the wire. Never complete a value.
+    fn can_close(&mut self, tool: &DsmlToolStream, calls: &[ToolCall], finish: &str) -> bool {
+        if finish != "tool_calls" || !tool.awaiting_invoke_end() || tool.index < 0 {
+            return false;
+        }
+        let i = tool.index as usize;
+        if self.calls.len() != i + 1 {
+            return false;
+        }
+        self.calls[i].arguments.push('}');
+        let matches = self.agrees(calls, None);
+        self.calls[i].arguments.pop();
+        matches
+    }
+
     fn failed(&self, calls: &[ToolCall], repair: Option<i32>, finish: &str) -> bool {
         (self.invalid || !self.calls.is_empty())
             && finish != "length"
@@ -1111,6 +1128,17 @@ pub fn openai_sse_finish_live(
     }
     if !openai_sse_stream_update(w, r, id, st, raw, true) {
         return false;
+    }
+    if st.sent.can_close(&st.tool, calls, finish) {
+        let mut sink = OpenaiToolSink {
+            w,
+            r,
+            job: id,
+            sent: &mut st.sent,
+        };
+        if !st.tool.close_invoke(&mut sink) {
+            return false;
+        }
     }
     let repair = st
         .tool
@@ -1581,6 +1609,18 @@ pub fn anthropic_sse_finish_live(
     }
     if !anthropic_sse_stream_update(w, r, id, st, raw, true) {
         return false;
+    }
+    if st.sent.can_close(&st.tool, calls, finish) {
+        let mut sink = AnthropicToolSink {
+            w,
+            next_index: &mut st.next_index,
+            open_block: &mut st.open_block,
+            job: id,
+            sent: &mut st.sent,
+        };
+        if !st.tool.close_invoke(&mut sink) {
+            return false;
+        }
     }
     if st.sent.failed(calls, None, finish) {
         st.failed = true;
@@ -3134,6 +3174,79 @@ mod stream_failure_tests {
             let wire = std::str::from_utf8(&w.out).unwrap();
             assert!(wire.contains("\"error\""), "{wire}");
             assert!(!wire.contains("[DONE]"));
+        }
+    }
+
+    #[test]
+    fn dsml_cut_after_parameter_only_closes_a_matching_final_call() {
+        let param =
+            r#"<tool_calls><invoke name="f"><parameter name="x" string="true">abc</parameter>"#;
+        for api in [Api::Openai, Api::Anthropic] {
+            let r = StreamReq {
+                api,
+                has_tools: true,
+                think_mode: ThinkMode::None,
+                ..StreamReq::default()
+            };
+            for (suffix, finish, value, closes) in [
+                ("", "tool_calls", "abc", true),
+                ("</inv", "tool_calls", "abc", true),
+                ("", "tool_calls", "other", false),
+                ("", "length", "", false),
+                (
+                    r#"<parameter name="y" string="true">a"#,
+                    "tool_calls",
+                    "abc",
+                    false,
+                ),
+            ] {
+                let raw = format!("{param}{suffix}");
+                let calls = if finish == "length" {
+                    vec![]
+                } else {
+                    vec![ToolCall {
+                        name: "f".into(),
+                        arguments: serde_json::json!({"x":value}).to_string(),
+                        ..Default::default()
+                    }]
+                };
+                let mut w = Writer::new(CREATED_TEST);
+                let raw = raw.as_bytes();
+                let anthropic = api == Api::Anthropic;
+                if anthropic {
+                    let mut st = anthropic_sse_start_live(&mut w, &r, "test", 1);
+                    anthropic_sse_stream_update(&mut w, &r, "test", &mut st, raw, false);
+                    w.out.clear();
+                    anthropic_sse_finish_live(
+                        &mut w, &r, "test", &mut st, raw, finish, None, 1, &calls,
+                    );
+                } else {
+                    let mut st = openai_stream_start(&r);
+                    openai_sse_stream_update(&mut w, &r, "test", &mut st, raw, false);
+                    w.out.clear();
+                    openai_sse_finish_live(&mut w, &r, "test", &mut st, raw, finish, 1, 1, &calls);
+                }
+                let wire = std::str::from_utf8(&w.out).unwrap();
+                let brace = if anthropic {
+                    r#""partial_json":"}""#
+                } else {
+                    r#""arguments":"}""#
+                };
+                assert_eq!(wire.matches(brace).count(), usize::from(closes), "{wire}");
+                assert_eq!(
+                    wire.contains("\"error\""),
+                    !closes && finish != "length",
+                    "{wire}"
+                );
+                if closes && anthropic {
+                    assert_eq!(wire.matches("event: content_block_stop").count(), 1);
+                    assert!(!wire.contains("content_block_start"));
+                    assert!(wire.contains("\"stop_reason\":\"tool_use\""));
+                } else if closes {
+                    assert!(wire.contains("\"finish_reason\":\"tool_calls\""));
+                    assert!(wire.contains("[DONE]"));
+                }
+            }
         }
     }
 

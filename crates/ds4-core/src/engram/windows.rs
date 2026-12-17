@@ -223,7 +223,11 @@ impl EngramShard {
             width: width as usize,
         };
         if state.budget == 0 {
-            return state.pool.as_ref()?.gather(layout, rows);
+            let data = state.pool.as_ref()?.gather(layout, rows)?;
+            if trace() {
+                eprintln!("ds41: rows={} hits=0 reads={}", rows.len(), 2 * rows.len());
+            }
+            return Some(data);
         }
         state
             .cache

@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #define DS4_N_EMBD 256u
 #define DS4_N_FF_EXP 256u
@@ -38,6 +40,8 @@ static ds4_gpu_tensor *g_v41_bias_vl[DS4_N_LAYER];  /* ds4_ds41_vision.inc:22 */
 static int g_steps, g_fail_step, g_fork_enabled, g_active, g_joins, g_begins;
 
 static int step_ok(void) { return ++g_steps != g_fail_step; }
+static int ds4_gpu_flush_commands(void) { return 1; }
+static double now_sec(void) { return 0; }
 static int ds4_gpu_side_mark(void) { return g_fork_enabled; }
 static int ds4_gpu_side_begin(void) { g_active = 1; g_begins++; return 1; }
 static int ds4_gpu_side_main(void) { return 1; }
@@ -73,7 +77,11 @@ static int run_case(uint32_t n, uint32_t gate_type, int fork_enabled, int fail_s
     const int expected_joins = g_begins ? 1 : 0;
     /* Prefill blocks (n > 8) never fork the shared expert. */
     const int expected_begins = n <= DS4_V41_GEMV_MAX_TOK ? fork_enabled : 0;
-    if (ok != (fail_step == 0) || g_active || g_begins != expected_begins || g_joins != expected_joins) {
+    /* A pair replaces two projections. A failed launch must never retry
+     * the scalar path or submit another operation. */
+    const int expected_steps = fail_step ? fail_step : (n <= DS4_V41_GEMV_MAX_TOK ? 8 : 7);
+    if (ok != (fail_step == 0) || g_steps != expected_steps || g_active ||
+        g_begins != expected_begins || g_joins != expected_joins) {
         printf("FAIL n=%u gate=%u fork=%d fail_step=%d result=%d active=%d begins=%d joins=%d/%d\n",
                n, gate_type, fork_enabled, fail_step, ok, g_active, g_begins, g_joins, expected_joins);
         return 1;
@@ -83,7 +91,7 @@ static int run_case(uint32_t n, uint32_t gate_type, int fork_enabled, int fail_s
 
 int main(void) {
     const uint32_t gate_types[] = {DS4_TENSOR_BF16, DS4_TENSOR_F32};
-    const uint32_t widths[] = {1u, DS4_V41_GEMV_MAX_TOK + 1u};   /* a decode batch, a prefill block */
+    const uint32_t widths[] = {1u, DS4_V41_GEMV_MAX_TOK, DS4_V41_GEMV_MAX_TOK + 1u, 2048u};
     int failures = 0, cases = 0;
     for (unsigned w = 0; w < sizeof widths / sizeof widths[0]; w++) {
         for (unsigned gate = 0; gate < sizeof gate_types / sizeof gate_types[0]; gate++) {

@@ -201,6 +201,18 @@ static bool dg_capture(ds4_engine *e, ds4_v41_state *st, uint32_t n) {
     dg_inst *in = &g->g[n];
     if (in->exec) { ds4_gpu_decode_graph_free(in->exec); in->exec = NULL; }
     in->lo = st->n_past;
+#ifdef _WIN32
+    /* The short slot spans one bucket. All positions come from posd and
+     * every eligible prompt has at least nine rows. A skipped window
+     * prefix must retain the original lower bound. */
+    if (st->reusable) {
+        uint32_t first = 9u;
+        for (uint32_t l = 0; l < DS4_N_LAYER; ++l) {
+            if (st->win_from[l]) { first = st->n_past; break; }
+        }
+        in->lo = first;
+    }
+#endif
     uint32_t cap = (st->n_past / DGRAPH_BUCKET + 1u) * DGRAPH_BUCKET - 1u;   /* bucket cap = first row's upper bound; last row reaches cap+n-1 */
     if (cap > st->ctx - n) cap = st->ctx - n;
     in->cap = cap;
@@ -475,4 +487,66 @@ static bool v41_graph_batch_launch(ds4_engine *e, ds4_v41_state *st, const int32
 }
 static bool v41_graph_batch_wait(ds4_engine *e, ds4_v41_state *st, int32_t *next) { return dg_wait(e, st, next); }
 
+#ifdef _WIN32
+/* The pins and verification graphs share one lifetime. */
+static void v41_workspace_free(void *workspace) {
+    if (workspace) {
+        v41_state_free((ds4_v41_state *)workspace);
+        free(workspace);
+    }
+}
+static bool v41_workspace_start(ds4_v41_state *st, ds4_v41_feed *f) {
+    ds4_v41_state *prev = f->workspace;
+    f->workspace = NULL;
+    if (!prev) {
+        if (!v41_state_alloc(st, V41_SLOT_ROWS, V41_SLOT_CTX, DS4_MTP_MAX_BLOCK + 2u, NULL)) return false;
+        /* Grow once before capture. Larger prompts must never move a warmed
+         * short slot's score or candidate pointers (128 KiB of scores). */
+        if (!v41_index_scratch_prepare(st, V41_SLOT_CTX, V41_SLOT_ROWS, V41_SLOT_ROWS)) {
+            v41_state_free(st);
+            return false;
+        }
+        st->reusable = true;
+        return true;
+    }
+    *st = *prev;
+    free(prev);
+    /* Restore fresh logical state. Only the allocation sizes, warmed widths,
+     * pointer generations and graph executables survive. */
+    st->n_past = st->n = st->pos0 = st->last_logit_row = 0;
+    st->mainh_n = st->mainh_wrote = 0; st->mainh_end = -1;
+    st->egraph_uploaded = st->snap_on = st->snap_n = st->snap_past = 0;
+    st->ced_skip = st->ced_done = st->vrows_on = 0;
+    st->idx_topk = st->idx_ratio = 0; st->idx_owner = st->cand_owner = -1;
+    st->graph = st->graph_pos_lo = st->graph_pos_cap = 0;
+    memset(st->himg, 0, st->ctx);
+    memset(st->ng_src, 0, sizeof st->ng_src);
+    memset(st->win_from, 0, sizeof st->win_from);
+    memset(st->cpend, 0, sizeof st->cpend);
+    memset(st->snap_cpend, 0, sizeof st->snap_cpend);
+    for (uint32_t i = 0; i < DS4_N_LAYER; i++) {
+        if (!v41_clear_window(st, i)) {
+            v41_state_free(st);
+            return false;
+        }
+    }
+    fprintf(stderr, "[graph] restored verification workspace cap=%u ctx=%u\n", st->cap_tok, st->ctx);
+    return true;
+}
+static bool v41_workspace_park(ds4_v41_state *st, ds4_v41_feed *f) {
+    decode_graph *g = st->dgraph;
+    if (!g || g->batch_off || g->n1_off || g->direct_pending || !g->bsteps || !f) return false;
+    ds4_v41_state *saved = malloc(sizeof *saved);
+    if (!saved) return false;
+    fprintf(stderr, "ds4: [graph] verify batches walked %u rounds, k=0 rounds walked %u steps on the n=1 graph\n", g->bsteps, g->k0steps);
+    /* Keep persistent slots and the feed identity. Clear the per-turn counters. */
+    const size_t begin = offsetof(decode_graph, steps);
+    memset((unsigned char *)g + begin, 0, offsetof(decode_graph, feed_raw) - begin);
+    *saved = *st;
+    saved->blk_ids = NULL; saved->efeed = NULL; saved->vimg = NULL;
+    saved->spec_q = NULL; saved->dump_prefix = NULL;
+    f->workspace = saved;
+    return true;
+}
+#endif /* _WIN32 */
 #endif /* DS4_DS41_GRAPH_INC */

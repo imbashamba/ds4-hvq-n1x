@@ -17,9 +17,14 @@ median of three such means per metric. N1X has one pass.
 
 | Platform and model | Prefill tok/s | Decode tok/s | First token s | Wall s | Tokens/step |
 |---|---:|---:|---:|---:|---:|
-| N1X Windows ARM64, 1214 hVQ | 675.70 | 19.51 | 50.90 | 57.41 | 2.36 |
+| N1X Windows ARM64, 1214 hVQ | 675.70 | 19.51 | 50.90 | 57.41 | 1.71 |
 | GB10 Linux, [1017 hVQ](../ds41-hvq-spark-64k-2026-11-12-dense/README.md) | 1,662.18 | 32.52 | 20.36 | 24.27 | 2.10 |
 | GB10 Linux, [VQ + code GR](../ds41-spark-64k-2026-10-13/README.md) | 1,039.65 | 38.17 | 33.12 | 36.52 | 2.55 |
+
+The [step audit](steps.md) corrected the N1X mean from 2.36 to 1.71.
+The original server omitted single-token rounds from the denominator.
+The raw CSVs preserve those readings. The GB10 step counts have not been
+audited and may use different accounting. Throughput and latency are unchanged.
 
 The N1X run averaged 59.3% lower prefill and 40.0% lower decode throughput
 than the archived 1017 hVQ runs. This comparison cannot isolate the
@@ -34,7 +39,42 @@ readers separately on the same novel excerpt.
 The [CUDA graph comparison](graphs.md) separates direct verification,
 first launches and replays on repeated short requests.
 The [follow-up trials](graph-reuse.md) measure verification width changes
-and a prototype that retains a workspace between requests.
+and retaining a workspace between requests. The [launcher comparison](graph-reuse.md#combined-launcher-defaults)
+tests guarded reuse and Engram prefetch together on 18 requests.
+The [VQ verification trial](verification.md) measures shared BF16
+inputs in isolated CUDA kernels and a 17-request server workload.
+The [grouping comparison](verification.md#grouped-verification-on-n1x)
+tests parallel expert grouping and staged down projections on 48 requests.
+The [short-context indexer trial](indexer.md) checks a direct visible
+index fill against the scored path through both compression cutoffs.
+The [shared selector](indexer.md#parallel-block-and-token-selection)
+uses a common tie rule for blocks and tokens and checks 8K, 32K and
+64K against the previous server.
+The [streaming trial](stream.md) measures client-visible gaps and checks
+the tool-call fix at seven token budgets, including a mid-call disconnect.
+The [BF16 prefill trials](prefill.md) compare weight layouts and
+overlapping the next prompt block's Engram reads with GPU work.
+The [cached-turn trials](prefill.md#adaptive-sizing) measure temporary
+buffer sizes from exact resend through 2,048 new tokens.
+The [startup trials](startup.md) compare a short warmup and queued
+weight reads from process launch to the first useful 8K token.
+The [attention reuse trial](attention.md) covers a 512 MiB pair,
+low-memory release, idle expiry and short-to-long transitions.
+The [text admission check](admission.md) covers cold and cached requests,
+cold fallback and a 262K context sizing estimate.
+The [DSpark verification study](pricing.md) compares predicted batch
+costs with measured decode times in both run orders.
+The [untraced comparison](pricing.md#follow-up-without-diagnostics)
+tests the same cost adjustment with HTTP token IDs and reversed prompts.
+The [guarded recovery trial](recovery.md) checks a one-time correction
+after repeated single-token rounds across 16 cold launches.
+The [Engram demand trace](demand.md) compares four and eight readers,
+cache hits, host waits and volume reads across 72 requests.
+The [message prefix comparison](message.md) measures first-token
+latency after changing the requested file, instructions and tool schema.
+The [clock comparison](prefill.md#gpu-clocks-on-full-appends) checks
+64 full appends after short and full turns. A [2,100 MHz repeat](prefill.md#temporary-2100-mhz-target)
+adds 32 full appends with closely matched sustained clocks.
 
 Each pair below gives N1X 1214 first and the GB10 1017 hVQ median second.
 The nominal sizes refer to target lengths before tokenization.

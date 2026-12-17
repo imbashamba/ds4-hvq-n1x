@@ -50,6 +50,10 @@ had zero cached tokens. Decode and tokens per step are medians of the
 identical request hashes. The response hash includes the whole assistant
 message, including reasoning and generated tool call IDs.
 
+The [step audit](steps.md) corrected 33 of the 132 readings. The three
+overall medians above stayed the same using the server's two-decimal
+precision. The task medians below use the corrected counts.
+
 With alignment and readers held fixed, FP8 cut 5.32 seconds from the
 retrieval wait. Small differences in sampled decode rates are harder to
 interpret. The sampled continuations vary and the Spark arithmetic outputs
@@ -67,8 +71,8 @@ did not use a verification graph, divided by all rounds with drafts.
 | Task | Requests | Output tokens | Tokens/step | Decode tok/s | Direct verification |
 |---|---:|---:|---:|---:|---:|
 | Arithmetic | 24 | 19 | 2.47 | 26.60 | 48.7% |
-| Tool calls | 12 | 53 | 5.30 | 50.15 | 22.0% |
-| Chat, code and translation | 8 | 37.5 | 2.31 | 25.55 | 17.8% |
+| Tool calls | 12 | 53 | 4.82 | 50.15 | 22.0% |
+| Chat, code and translation | 8 | 37.5 | 2.12 | 25.55 | 17.8% |
 
 Short answers have fewer chances to reuse graphs. The [verification
 path](../../../ds4_ds41_draft.inc) warms a new batch width by dispatching

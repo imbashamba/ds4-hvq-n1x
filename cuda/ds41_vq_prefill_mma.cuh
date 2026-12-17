@@ -292,7 +292,11 @@ template <int N> __device__ __forceinline__ static void vqs_wait() { asm volatil
  * identical; sm_121 compiles the engine's asm verbatim. */
 __device__ __forceinline__ static void vqs_pf_l2(const void *p, uint32_t bytes) {
 #if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
-    asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" :: "l"(p), "r"(bytes) : "memory");
+    /* Flat slots can start 8 bytes into a 16-byte line. Round only the
+     * hint down into the preceding gain/bitstream bytes. The actual
+     * transfers below still use the exact source address. */
+    const uintptr_t aligned = (uintptr_t)p & ~(uintptr_t)15;
+    asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" :: "l"(aligned), "r"(bytes) : "memory");
 #endif
 }
 __device__ __forceinline__ static uint32_t vqs_e4m3x2_bf16x2(uint32_t two) {
@@ -465,25 +469,28 @@ __global__ __launch_bounds__(VQS_THREADS, 1) static void vqs_kernel(
 }
 
 static uint32_t vqs_item_tokens(void) { return VQS_NTM; }
-/* vqs/vqst preconditions: bitstream 16 B aligned + device memory (cp.async's
- * 16 B copies and the L2 bulk prefetch both need it).  Only the boot-cached
- * device copy (the vq-align relocation) satisfies them; a flat copy of the
- * raw GGUF bytes is 8 B aligned.  Checked once per (layer, blob pointer). */
-static struct { const uint8_t *blob; int ok; } g_vqs_fit[64];
-static int vqs_blob_fits(uint32_t layer, const uint8_t *blob, uint32_t n_total, uint32_t IN, uint32_t MID, uint32_t OUT) {
+/* Two-round segments copy 8 bytes at a time. Four rounds and FP8 need
+ * 16-byte bitstreams. Check every matrix before selecting the kernel. */
+static struct { const uint8_t *blob; int alignment; } g_vqs_fit[64];
+static int vqs_blob_alignment(uint32_t layer, const uint8_t *blob, uint32_t n_total, uint32_t IN, uint32_t MID, uint32_t OUT) {
     if (layer >= 64u) return 0;
-    if (g_vqs_fit[layer].blob == blob) return g_vqs_fit[layer].ok;
+    if (g_vqs_fit[layer].blob == blob) return g_vqs_fit[layer].alignment;
     if (!g_vqp_hdr[layer] && !vqp_hdr_build(layer, blob, n_total, IN, MID, OUT, 3u)) return 0;
-    int ok = ((uintptr_t)blob & 15u) == 0u;
+    int alignment = ((uintptr_t)blob & 15u) ? 0 : 16;
     cudaPointerAttributes at;
-    if (ok && (cudaPointerGetAttributes(&at, blob) != cudaSuccess || at.type != cudaMemoryTypeDevice)) { (void)cudaGetLastError(); ok = 0; }
-    for (uint32_t k = 0; ok && k < n_total * 3u; k++) {   /* bitstream start = payload + 32 + row gains rows*2 */
+    if (alignment && (cudaPointerGetAttributes(&at, blob) != cudaSuccess || at.type != cudaMemoryTypeDevice)) { (void)cudaGetLastError(); alignment = 0; }
+    for (uint32_t k = 0; alignment && k < n_total * 3u; k++) {
         const uint64_t off = g_vqp_hdr[layer][k].off;
-        if (off && ((off + 32u + (uint64_t)((k % 3u) == 2u ? OUT : MID) * 2u) & 15u)) ok = 0;
+        if (!off) continue;
+        const uint64_t ix = off + 32u + (uint64_t)((k % 3u) == 2u ? OUT : MID) * 2u;
+        if ((ix | g_vqp_hdr[layer][k].cb_off) & 7u) alignment = 0;
+        else if (ix & 8u) alignment = 8;
     }
-    if (!ok) { static int said; if (!said++) fprintf(stderr, "ds4: [ds41] vq-prefill L%u expert blob is not an aligned device copy (mapping/flat copy), those layers take the tile kernel\n", layer); }
-    g_vqs_fit[layer].blob = blob; g_vqs_fit[layer].ok = ok;
-    return ok;
+    g_vqs_fit[layer] = {blob, alignment};
+    return alignment;
+}
+static int vqs_blob_fits(uint32_t layer, const uint8_t *blob, uint32_t n_total, uint32_t IN, uint32_t MID, uint32_t OUT) {
+    return vqs_blob_alignment(layer, blob, n_total, IN, MID, OUT) == 16;
 }
 /* What vqs accepts: M (MID for gate/up, OUT for down) a multiple of 256, K a multiple of one segment (64*RS columns) */
 static bool vqs_shape_ok(uint32_t IN, uint32_t MID, uint32_t OUT, uint32_t nbit) {
@@ -493,12 +500,12 @@ static bool vqs_shape_ok(uint32_t IN, uint32_t MID, uint32_t OUT, uint32_t nbit)
 /* Three launches (gate -> up -> down).  13-bit layers: 64 KB codebook, shared fits one 2-round segment; 12-bit layers: 32 KB codebook, 4-round segments (half the barriers, 7% faster in the microbench). */
 static int vqs_launch3(float *g32, uint16_t *h16, float *hu, float *ys, const uint8_t *blob, const vqp_item *items, uint32_t nitems,
                        const uint16_t *xs, const uint32_t *doff, uint32_t IN, uint32_t MID, uint32_t OUT, uint32_t nc, uint32_t nbit,
-                       float clamp, const float *gr, uint32_t layer_index) {
-    static int occ[2][3];
+                       float clamp, const float *gr, uint32_t layer_index, bool flat) {
+    static int occ[3];
     const uint32_t cbb = nc * 8u;
 #define VQS_GO(E, RS_) do { \
         const uint32_t shb = vqs_smem(cbb, E, RS_, 2u); \
-        int *oc = occ[E]; \
+        int *oc = &occ[(E) ? 1 : ((RS_) == 2u ? 2 : 0)]; \
         if (!oc[0]) { \
             const bool ok = cudaFuncSetAttribute(vqs_kernel<E, 0, RS_, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shb) == cudaSuccess && \
                             cudaFuncSetAttribute(vqs_kernel<E, 1, RS_, 2>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int)shb) == cudaSuccess && \
@@ -509,13 +516,14 @@ static int vqs_launch3(float *g32, uint16_t *h16, float *hu, float *ys, const ui
         if (oc[0] < 0) { fprintf(stderr, "ds4: [ds41] vq-prefill L%u register-direct instance cannot open %u KB shared\n", layer_index, shb >> 10); return 0; } \
         const uint32_t gcap = (uint32_t)g_vqm.nsm * (uint32_t)oc[0], ng = nitems * (MID / VQS_BM), nd = nitems * (OUT / VQS_BM); \
         vqs_kernel<E, 0, RS_, 2><<<ng < gcap ? ng : gcap, VQS_THREADS, shb, ds4_current_stream()>>>(g32, NULL, NULL, blob, items, nitems, xs, doff, MID, IN, clamp, cbb, NULL); \
-        if (!cuda_ok(cudaGetLastError(), "vq prefill reg gate")) return 0; \
+        if (!cuda_ok(cudaGetLastError(), "vq prefill reg gate") || !vqp_stamp(4)) return 0; \
         vqs_kernel<E, 1, RS_, 2><<<ng < gcap ? ng : gcap, VQS_THREADS, shb, ds4_current_stream()>>>(g32, h16, hu, blob, items, nitems, xs, doff, MID, IN, clamp, cbb, NULL); \
-        if (!cuda_ok(cudaGetLastError(), "vq prefill reg up")) return 0; \
+        if (!cuda_ok(cudaGetLastError(), "vq prefill reg up") || !vqp_stamp(5)) return 0; \
         vqs_kernel<E, 2, RS_, 2><<<nd < gcap ? nd : gcap, VQS_THREADS, shb, ds4_current_stream()>>>(NULL, NULL, ys, blob, items, nitems, h16, doff, OUT, MID, clamp, cbb, gr); \
-        return cuda_ok(cudaGetLastError(), "vq prefill reg down"); \
+        return cuda_ok(cudaGetLastError(), "vq prefill reg down") && vqp_stamp(6); \
     } while (0)
     if (nbit == 13u) VQS_GO(1, 2u);
+    if (flat) VQS_GO(0, 2u);
     VQS_GO(0, 4u);
 #undef VQS_GO
 }
@@ -548,7 +556,14 @@ static int vqm_run_impl(const uint8_t *blob, const uint32_t *cnt, const uint32_t
                 VQM_BN, VQM_THREADS, ok ? "ready" : "unavailable", nsm);
     }
     if (g_vqm.ready != 1) return 0;
-    const bool rs = vqs_shape_ok(IN, MID, OUT, nbit) && vqs_blob_fits(layer_index, blob, n_total_expert, IN, MID, OUT);
+    const int alignment = vqs_shape_ok(IN, MID, OUT, nbit) ?
+        vqs_blob_alignment(layer_index, blob, n_total_expert, IN, MID, OUT) : 0;
+    static const int use_flat = [] {
+        const char *v = getenv("DS41_N1X_FLAT_MMA");
+        return !v ? 0 : !strcmp(v, "1") ? 1 : !strcmp(v, "12") ? 12 : !strcmp(v, "13") ? 13 : 0;
+    }();
+    const bool flat = alignment == 8 && (use_flat == 1 || use_flat == (int)nbit);
+    const bool rs = alignment == 16 || flat;
     const uint32_t bn = rs ? vqs_item_tokens() : VQM_BN;   /* tokens per work item: the two kernels cut differently */
     uint32_t nit = 0;
     for (uint32_t e = 0; e < n_total_expert; e++) nit += (cnt[e] + bn - 1u) / bn;
@@ -560,32 +575,54 @@ static int vqm_run_impl(const uint8_t *blob, const uint32_t *cnt, const uint32_t
         for (uint32_t t0 = 0; t0 < cnt[e]; t0 += bn) {
             ih[k].e = (int32_t)e; ih[k].t0 = (int32_t)t0; ih[k].nt = (int32_t)(cnt[e] - t0 < bn ? cnt[e] - t0 : bn); k++;
         }
-    int ok = v41_grow(&g_vqm.d, (uint64_t)nit * sizeof(vqp_item), "vq prefill mma items") &&
-             v41_grow(&g_vqm.doff, ((uint64_t)n_total_expert + 1u) * sizeof(uint32_t), "vq prefill mma off") &&
-             v41_grow(&g_vqm.xs16, (uint64_t)nvalid * IN * sizeof(uint16_t), "vq prefill mma xs16") &&
-             (ha || v41_grow(&g_vqm.h16, (uint64_t)nvalid * MID * sizeof(uint16_t), "vq prefill mma h16")) &&
-             (hg || v41_grow(&g_vqm.g32, (uint64_t)nvalid * MID * sizeof(float), "vq prefill mma g32"));
-    float *g32 = hg ? hg : (float *)g_vqm.g32.p;
+    /* Gather, gate, up and down are ordered on ds4_current_stream().
+     * Down reads h16 only, so it may overwrite both xs16 and g32.
+     * Preserve separate buffers for callers requesting intermediates. */
+    const bool packed = !hg && !ha && !hu && vqp_pack_mma(IN, MID, OUT);
+    const uint64_t elements = (uint64_t)nvalid * IN;
+    /* Each nonempty expert adds at most one partial item. Reserve for
+     * the narrower of the two kernels to avoid regrowing between layers. */
+    const uint64_t capacity = packed ? (uint64_t)n_total_expert + nvalid / VQS_NTM : nit;
+    int ok = vqp_grow(&g_vqm.d, capacity * sizeof(vqp_item), "vq prefill mma items") &&
+             vqp_grow(&g_vqm.doff, ((uint64_t)n_total_expert + 1u) * sizeof(uint32_t), "vq prefill mma off") &&
+             (packed || vqp_grow(&g_vqm.xs16, elements * sizeof(uint16_t), "vq prefill mma xs16")) &&
+             (ha || vqp_grow(&g_vqm.h16, (uint64_t)nvalid * MID * sizeof(uint16_t), "vq prefill mma h16")) &&
+             (packed || hg || vqp_grow(&g_vqm.g32, (uint64_t)nvalid * MID * sizeof(float), "vq prefill mma g32"));
+    uint16_t *xs16 = packed ? (uint16_t *)ys : (uint16_t *)g_vqm.xs16.p;
+    float *g32 = packed ? ys + elements / 2u : (hg ? hg : (float *)g_vqm.g32.p);
     uint16_t *h16 = ha ? ha : (uint16_t *)g_vqm.h16.p;
+    const bool first = g_vqp_timer.active && layer_index == 0;
+    const double upload = first ? cuda_wall_sec() : 0;
     if (ok) ok = cudaMemcpyAsync(g_vqm.d.p, ih, (size_t)nit * sizeof(vqp_item), cudaMemcpyHostToDevice, ds4_current_stream()) == cudaSuccess &&
                  cudaMemcpyAsync(g_vqm.doff.p, off_h, (size_t)(n_total_expert + 1u) * sizeof(uint32_t), cudaMemcpyHostToDevice, ds4_current_stream()) == cudaSuccess;
     /* ih is the source of an async H2D from pageable memory => the runtime
      * staged it before returning, freeing here is safe (same as the fused path) */
     free(ih);
     if (!ok) { (void)cudaGetLastError(); fprintf(stderr, "ds4: [ds41] vq-prefill L%u tensor-core scratch/copy failed\n", layer_index); return 0; }
-    vqm_gather16_kernel<<<nvalid, 256, 0, ds4_current_stream()>>>((uint16_t *)g_vqm.xs16.p, x, perm, n_expert, IN);
-    if (!cuda_ok(cudaGetLastError(), "vq prefill mma gather16")) return 0;
-    if (rs) return vqs_launch3(g32, h16, hu, ys, blob, (const vqp_item *)g_vqm.d.p, nit, (const uint16_t *)g_vqm.xs16.p, (const uint32_t *)g_vqm.doff.p, IN, MID, OUT, nc, nbit, clamp, gr, layer_index);
+    if (!vqp_stamp(2)) return 0;
+    if (first) fprintf(stderr, "[vq-upload] pairs=%u items_off_us=%.0f\n", nvalid, (g_vqp_timer.last - upload) * 1e6);
+    static const bool trace = getenv("DS41_N1X_VQ_TRACE") != NULL;
+    if (trace) {
+        static bool seen[64];
+        if (layer_index < 64 && !seen[layer_index]) {
+            seen[layer_index] = true;
+            fprintf(stderr, "[vq-mma] L%u bits=%u alignment=%d register=%d\n", layer_index, nbit, alignment, (int)rs);
+            fprintf(stderr, "[vq-pack] L%u packed=%d\n", layer_index, (int)packed);
+        }
+    }
+    vqm_gather16_kernel<<<nvalid, 256, 0, ds4_current_stream()>>>(xs16, x, perm, n_expert, IN);
+    if (!cuda_ok(cudaGetLastError(), "vq prefill mma gather16") || !vqp_stamp(3)) return 0;
+    if (rs) return vqs_launch3(g32, h16, hu, ys, blob, (const vqp_item *)g_vqm.d.p, nit, xs16, (const uint32_t *)g_vqm.doff.p, IN, MID, OUT, nc, nbit, clamp, gr, layer_index, flat);
     const uint32_t tg = (MID + VQM_BM - 1u) / VQM_BM, td = (OUT + VQM_BM - 1u) / VQM_BM;
 #define VQM_LAUNCH(E, CB) do { \
         const int bg = vqm_grid_of<E, 0, CB>(shb, nit * tg), bu = vqm_grid_of<E, 1, CB>(shb, nit * tg), bd = vqm_grid_of<E, 2, CB>(shb, nit * td); \
         if (bg <= 0 || bu <= 0 || bd <= 0) { fprintf(stderr, "ds4: [ds41] vq-prefill L%u tensor-core instance cannot open %u KB shared\n", layer_index, shb >> 10); return 0; } \
-        vqm_kernel<E, 0, CB><<<bg, VQM_THREADS, shb, ds4_current_stream()>>>(g32, NULL, NULL, blob, (const vqp_item *)g_vqm.d.p, nit, (const uint16_t *)g_vqm.xs16.p, (const uint32_t *)g_vqm.doff.p, MID, IN, clamp, cbb, NULL); \
-        if (!cuda_ok(cudaGetLastError(), "vq prefill mma gate")) return 0; \
-        vqm_kernel<E, 1, CB><<<bu, VQM_THREADS, shb, ds4_current_stream()>>>(g32, h16, hu, blob, (const vqp_item *)g_vqm.d.p, nit, (const uint16_t *)g_vqm.xs16.p, (const uint32_t *)g_vqm.doff.p, MID, IN, clamp, cbb, NULL); \
-        if (!cuda_ok(cudaGetLastError(), "vq prefill mma up")) return 0; \
+        vqm_kernel<E, 0, CB><<<bg, VQM_THREADS, shb, ds4_current_stream()>>>(g32, NULL, NULL, blob, (const vqp_item *)g_vqm.d.p, nit, xs16, (const uint32_t *)g_vqm.doff.p, MID, IN, clamp, cbb, NULL); \
+        if (!cuda_ok(cudaGetLastError(), "vq prefill mma gate") || !vqp_stamp(4)) return 0; \
+        vqm_kernel<E, 1, CB><<<bu, VQM_THREADS, shb, ds4_current_stream()>>>(g32, h16, hu, blob, (const vqp_item *)g_vqm.d.p, nit, xs16, (const uint32_t *)g_vqm.doff.p, MID, IN, clamp, cbb, NULL); \
+        if (!cuda_ok(cudaGetLastError(), "vq prefill mma up") || !vqp_stamp(5)) return 0; \
         vqm_kernel<E, 2, CB><<<bd, VQM_THREADS, shb, ds4_current_stream()>>>(NULL, NULL, ys, blob, (const vqp_item *)g_vqm.d.p, nit, h16, (const uint32_t *)g_vqm.doff.p, OUT, MID, clamp, cbb, gr); \
-        return cuda_ok(cudaGetLastError(), "vq prefill mma down"); \
+        return cuda_ok(cudaGetLastError(), "vq prefill mma down") && vqp_stamp(6); \
     } while (0)
     if (nbit == 13u) VQM_LAUNCH(1, 0);
     VQM_LAUNCH(0, 1);

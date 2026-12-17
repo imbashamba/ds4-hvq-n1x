@@ -37,6 +37,11 @@ use crate::{
     identify_file, Error, GgufFile, Model, Result, TensorInventory, V41Wire, V41Zchain, ZchainGeom,
 };
 
+/// Number of output groups in the last generation, including single-token steps.
+pub fn v41_last_decode_steps() -> i32 {
+    unsafe { ds4_sys::ds4_bridge_v41_last_decode_steps() }
+}
+
 /// The last V4.1 run's speculation account: (rounds, offered, accepted), the
 /// engine's `ds4_engine_v41_last_spec_stats` (`core_v41_api.c:41-46`; the
 /// counters are cleared by the next generate entry).  The server reports the
@@ -674,7 +679,13 @@ impl V41Feed {
         tokens: &[i32],
         dst: &[*mut u8],
     ) -> std::result::Result<(), String> {
+        #[cfg(windows)]
+        let before = (tokens.len() > 6 && trace_io()).then(Instant::now);
         let r = self.prepare_inner(pos0, tokens, dst);
+        #[cfg(windows)]
+        if let Some(start) = before {
+            eprintln!("ds41: engram prepare_us={}", start.elapsed().as_micros());
+        }
         if let Err(e) = &r {
             self.err = Some(e.clone());
         }
@@ -725,7 +736,7 @@ impl V41Feed {
         // tail.  Only an oversize block can have one (the chunk loop
         // declares prefill chunks only); a stale or mismatched shadow is
         // dropped and the round runs normally.
-        let shadow_hit = {
+        let mut shadow_hit = {
             let (m, _) = &*self.ctl;
             let mut g = m.lock().unwrap();
             let hit = self.io_mode && g.pf == Some((pos0, end));
@@ -734,6 +745,9 @@ impl V41Feed {
         };
         {
             let mut c = self.core.lock().unwrap();
+            // A caller can replace a declared block without changing its
+            // extent. Check the declared IDs before overwriting the history.
+            shadow_hit = shadow_hit && c.hist.get(start..end) == Some(tokens);
             c.splice_hist(start, tokens);
             if !self.async_on {
                 if self.has_ring {
@@ -744,7 +758,7 @@ impl V41Feed {
                 } else {
                     for k in 0..self.n_layers {
                         #[cfg(windows)]
-                        let before = io_timer(tokens.len());
+                        let before = trace_io().then(Instant::now);
                         c.serial_round(k as u32, start, end, dst[k])?;
                         #[cfg(windows)]
                         log_io(before, k, tokens.len());
@@ -759,6 +773,10 @@ impl V41Feed {
                 // by the forward's per-block synchronize).
                 let bytes = tokens.len() * self.cols as usize * self.stride as usize;
                 unsafe { std::ptr::copy_nonoverlapping(c.shadow.as_ptr(), dst[0], bytes) };
+                #[cfg(windows)]
+                if trace_io() {
+                    eprintln!("ds41: engram prefetched pos={start} n={}", tokens.len());
+                }
             }
         }
         if self.io_mode {
@@ -776,6 +794,8 @@ impl V41Feed {
                 n_eng: self.n_layers,
                 first: usize::from(shadow_hit),
                 next: self.next.take(),
+                #[cfg(windows)]
+                queued: trace_io().then(Instant::now),
             };
             let sent = self
                 .worker
@@ -812,7 +832,7 @@ impl V41Feed {
     /// waits the layer's completion bit instead (`:350-358`).
     pub fn wait_layer(&mut self, k: u32) -> std::result::Result<(), String> {
         #[cfg(windows)]
-        let before = io_timer(self.block_end - self.block_start);
+        let before = trace_io().then(Instant::now);
         let r = self.wait_layer_inner(k);
         #[cfg(windows)]
         log_io(before, k as usize, self.block_end - self.block_start);
@@ -922,6 +942,8 @@ impl V41Feed {
         let start = pos0 as usize;
         let end = start + tokens.len();
         let need = tokens.len() * self.cols as usize * self.stride as usize;
+        #[cfg(windows)]
+        let before = trace_io().then(Instant::now);
         let mut c = self.core.lock().unwrap();
         // The worker writes the shadow only while it holds this lock, so no
         // read is in flight here; a finished prefetch survives the resize.
@@ -930,6 +952,10 @@ impl V41Feed {
         }
         c.splice_hist(start, tokens);
         drop(c);
+        #[cfg(windows)]
+        if let Some(start) = before {
+            eprintln!("ds41: engram declare_us={}", start.elapsed().as_micros());
+        }
         self.next = Some((start, end));
         Ok(())
     }
@@ -945,6 +971,8 @@ impl V41Feed {
         if self.prev_worker {
             let (m, cv) = &*self.ctl;
             let mut g = m.lock().unwrap();
+            #[cfg(windows)]
+            let blocked = (g.go && trace_io()).then(Instant::now);
             while g.go {
                 if self.worker_is_dead() {
                     return Err("engram fetch worker died with rounds in flight".into());
@@ -952,6 +980,10 @@ impl V41Feed {
                 g = cv.wait(g).unwrap();
             }
             let err = g.err.clone();
+            #[cfg(windows)]
+            if let Some(t) = blocked {
+                eprintln!("ds41: engram retire_us={}", t.elapsed().as_micros());
+            }
             for k in 0..self.n_layers {
                 self.joined[k] = true;
             }
@@ -1061,10 +1093,9 @@ struct FeedCore {
 }
 
 #[cfg(windows)]
-fn io_timer(n: usize) -> Option<Instant> {
+fn trace_io() -> bool {
     static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    (n <= 6 && *TRACE.get_or_init(|| std::env::var_os("DS41_N1X_IO_TRACE").is_some()))
-        .then(Instant::now)
+    *TRACE.get_or_init(|| std::env::var_os("DS41_N1X_IO_TRACE").is_some())
 }
 
 #[cfg(windows)]
@@ -1289,6 +1320,8 @@ enum FeedCmd {
         /// The declared next block's token range: after this block's last
         /// round the worker reads its layer-0 rows into the shadow.
         next: Option<(usize, usize)>,
+        #[cfg(windows)]
+        queued: Option<Instant>,
     },
     Stop,
 }
@@ -1314,6 +1347,22 @@ fn worker_loop(
             Ok(c) => c,
             Err(_) => break,
         };
+        // Keep logging outside the interval from submit to worker wakeup.
+        // The wall clock aligns this block with the volume read counters.
+        #[cfg(windows)]
+        let timing = match &cmd {
+            FeedCmd::Rounds {
+                queued: Some(t), ..
+            } => {
+                let queue_us = t.elapsed().as_micros();
+                let at_us = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_micros();
+                Some((Instant::now(), queue_us, at_us))
+            }
+            _ => None,
+        };
         let (start, end, bases, n_eng, first, next) = match cmd {
             FeedCmd::Rounds {
                 start,
@@ -1322,6 +1371,7 @@ fn worker_loop(
                 n_eng,
                 first,
                 next,
+                ..
             } => (start, end, bases, n_eng, first, next),
             FeedCmd::Stop => break,
         };
@@ -1353,8 +1403,17 @@ fn worker_loop(
                 break;
             }
         }
+        #[cfg(windows)]
+        if let Some((t, queue_us, at_us)) = timing {
+            eprintln!(
+                "ds41: engram demand pos={start} n={} first={first} at_us={at_us} queue_us={queue_us} work_us={}",
+                end - start, t.elapsed().as_micros()
+            );
+        }
         if !failed {
             if let Some((ns, ne)) = next {
+                #[cfg(windows)]
+                let prefetch = timing.map(|_| Instant::now());
                 let r = catch_unwind(AssertUnwindSafe(|| {
                     let mut c = core.lock().unwrap();
                     let base = c.shadow.as_mut_ptr();
@@ -1375,6 +1434,14 @@ fn worker_loop(
                 }
                 cv.notify_all();
                 drop(g);
+                #[cfg(windows)]
+                if let Some(t) = prefetch {
+                    eprintln!(
+                        "ds41: engram lookahead pos={ns} n={} work_us={}",
+                        ne - ns,
+                        t.elapsed().as_micros()
+                    );
+                }
             }
         }
         let (m, cv) = &*ctl;
@@ -1823,6 +1890,12 @@ fn zchain_load_for_run(
 }
 
 impl Model {
+    /// Check parked graph storage on the inference owner between requests.
+    #[cfg(windows)]
+    pub fn v41_idle_wait_ms(&self) -> u32 {
+        unsafe { ds4_sys::ds4_bridge_v41_idle_wait_ms(self.raw_ptr()) }
+    }
+
     /// Run the engine's one-shot V4.1 generate
     /// (`ds4_engine_v41_generate_argmax`, `core_v41_api.c:426-470` + the
     /// round drive `:175-425`) with the host feed.
@@ -1980,14 +2053,15 @@ impl Model {
         // the restore will adopt (the engine's st->hist memcpy,
         // core_v41_kvreuse.c:118).  The native restore re-runs the memcmp, so
         // a stale peek only ever seeds this prompt's own prefix.
-        if let Some(f) = feed.as_mut() {
+        let seeded = feed.as_mut().map_or(0, |f| {
             let reused = unsafe {
                 ds4_bridge_v41_kvreuse_peek(prompt.as_ptr(), prompt.len() as i32, sig_ptr)
             };
             if reused > 0 {
                 f.seed_prefix(&prompt[..reused as usize]);
             }
-        }
+            reused
+        });
         // The tramp borrows the feed for the duration of the call only; the
         // native never retains the pointer past it (ds4_bridge.h).
         let mut feed_tramp = feed.as_mut().map(|f| FeedTramp {
@@ -1996,8 +2070,8 @@ impl Model {
         });
         // The wait hook is installed only for the async protocol (P2); the
         // synchronous feed leaves it NULL and the native keeps the old path.
-        // The prefetch hook rides the same condition: without the worker
-        // there is no ring to chain the next block's round into.
+        // The Windows fetch worker can also fill the shadow while the GPU
+        // finishes the current chunk. Leave synchronous feeds untouched.
         let (rows_fn, wait_fn, next_fn, rows_ud): (
             ds4_sys::ds4_bridge_v41_rows_fn,
             ds4_sys::ds4_bridge_v41_wait_fn,
@@ -2006,11 +2080,13 @@ impl Model {
         ) = match feed_tramp.as_mut() {
             Some(t) => {
                 let ud = t as *mut FeedTramp<'_> as *mut c_void;
-                if t.feed.async_protocol() && !t.feed.has_ring {
-                    // Keep cross-block prefetch on the ring path.
-                    (Some(rows_tramp), Some(wait_tramp), None, ud)
-                } else if t.feed.async_protocol() {
-                    (Some(rows_tramp), Some(wait_tramp), Some(next_tramp), ud)
+                if t.feed.async_protocol() {
+                    let prefetch = t.feed.has_ring
+                        || (cfg!(windows)
+                            && std::env::var("DS41_N1X_PREFETCH").as_deref() == Ok("1"));
+                    let next: ds4_sys::ds4_bridge_v41_next_fn =
+                        if prefetch { Some(next_tramp) } else { None };
+                    (Some(rows_tramp), Some(wait_tramp), next, ud)
                 } else {
                     (Some(rows_tramp), None, None, ud)
                 }
@@ -2056,10 +2132,44 @@ impl Model {
         // backend scratch and the index draft's transient); otherwise refuse
         // this request rather than risk an OOM.
         {
-            let peak = unsafe { ds4_bridge_v41_prefill_bytes(self.raw_ptr(), prompt.len() as i32) }
-                + unsafe { ds4_bridge_v41_images_bytes(images_ptr) };
+            let full =
+                || unsafe { ds4_bridge_v41_prefill_bytes(self.raw_ptr(), prompt.len() as i32) };
+            #[cfg(windows)]
+            let peak = if images_ptr.is_null() {
+                // Cold and restored requests share the same KV position limit.
+                // Reserve all cold rows even when the prefix looks reusable.
+                unsafe {
+                    ds4_sys::ds4_bridge_v41_text_prefill_bytes(
+                        self.raw_ptr(),
+                        prompt.len() as i32,
+                        n_predict,
+                    )
+                }
+            } else {
+                full()
+            };
+            #[cfg(not(windows))]
+            let peak = full();
+            let peak = peak + unsafe { ds4_bridge_v41_images_bytes(images_ptr) };
             let peak_mb = peak >> 20;
             if let Some(avail_mb) = mem_available_mb() {
+                // Idle scratch must never turn an admissible request into a refusal.
+                #[cfg(windows)]
+                let avail_mb = if avail_mb >= 0
+                    && (avail_mb as u64) < 2 * peak_mb
+                    && unsafe { ds4_sys::ds4_bridge_v41_trim_attention(self.raw_ptr()) != 0 }
+                {
+                    mem_available_mb().unwrap_or(avail_mb)
+                } else {
+                    avail_mb
+                };
+                if opts.emit_trace {
+                    eprintln!(
+                        "[v41-admit] seeded={seeded} full={} peak={peak_mb} available={avail_mb} text={}",
+                        full() >> 20,
+                        u8::from(cfg!(windows) && images_ptr.is_null())
+                    );
+                }
                 if avail_mb >= 0 && (avail_mb as u64) < 2u64 * peak_mb {
                     return Err(asset_error(&format!(
                         "prefill needs {peak_mb} MB peak (admission 2x), only {avail_mb} MB available"
@@ -2499,7 +2609,7 @@ mod tests {
         let bytes = (0..ROWS * STRIDE)
             .map(|i| (i % 251) as u8)
             .collect::<Vec<_>>();
-        std::fs::write(&path, bytes).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
 
         // Keep both destinations alive until drain, including on assertion failure.
         let mut slots = [[0u8; STRIDE * 6]; 2];
@@ -2551,6 +2661,28 @@ mod tests {
                     prior = token;
                 }
                 assert_eq!(&slots[k as usize][..expected.len()], expected);
+            }
+        }
+
+        // A block transition must preserve the n-gram straddling the
+        // boundary. Replace one declaration with a same-length edit too.
+        for (declared, actual, hit) in [([1, 3, 2], [1, 3, 2], true), ([1, 3, 2], [2, 3, 2], false)]
+        {
+            feed.prefetch_next(2, &declared).unwrap();
+            feed.prepare(0, &[2, 1], &dst).unwrap();
+            feed.wait_layer(1).unwrap();
+            feed.prepare(2, &actual, &dst).unwrap();
+            assert_eq!(feed.joined[0], hit);
+            for (k, (now, prev)) in [(1, 3), (5, 7)].into_iter().enumerate() {
+                feed.wait_layer(k as u32).unwrap();
+                let mut prior = 1;
+                for (i, token) in actual.into_iter().enumerate() {
+                    let row = ((token * now) ^ (prior * prev)) as usize % ROWS;
+                    let slot = &slots[k][i * STRIDE..(i + 1) * STRIDE];
+                    assert_eq!(&slot[..WIDTH], &bytes[row * WIDTH..(row + 1) * WIDTH]);
+                    assert_eq!(slot[WIDTH], bytes[ROWS * WIDTH + row]);
+                    prior = token;
+                }
             }
         }
 

@@ -344,6 +344,13 @@ static int turn_cases(ds4_v41_state *st) {
         prefix_ok = filled_prefix(spans[i].t, spans[i].bytes, 0x5a);
     }
     failures += check_result("edited suffix restores compressed rows and a complete window", prefix_ok);
+    edited[KEY] ^= 1;
+    failures += check_result("changing the first token after the cut preserves prefix reuse",
+        v41_kvreuse_peek(edited, KEY + DS4_N_SWA, NULL) == KEY);
+    uint64_t image_key[KEY + DS4_N_SWA] = {0};
+    image_key[KEY - 1] = 99;
+    failures += check_result("an image inside a saved text prefix misses",
+        v41_kvreuse_peek(edited, KEY + DS4_N_SWA, image_key) == 0);
     edited[KEY - 1] ^= 1;
     failures += check_result("edit before the saved boundary misses",
         v41_kvreuse_peek(edited, KEY + DS4_N_SWA, NULL) == 0);

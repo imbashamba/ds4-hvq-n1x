@@ -60,8 +60,8 @@ extern "C" int ds4_gpu_v41_set_gr_override(uint32_t layer, const float *host, ui
 /* The NVFP4 prefill path's n-alignment pad (cuda_vq_prefill_nvfp4.inc.cu:24).
  * That path is retired in the engine itself (2026-09-20: measured 0.013 Σmin
  * quality loss, see the fused file's account) and is not ported; the +PAD
- * allocation stays because the engine's buffers still carry it, and the pad
- * rows are never written by any live path. */
+ * allocation remains on the legacy layout. The BF16 tile and register
+ * kernels write only the nvalid output rows. */
 #define V41_VQN_PAD 2048u
 
 /* ---- per-layer slot header cache (cuda_vq_prefill.inc.cu:74-136) ----
@@ -139,6 +139,42 @@ static int vqp_hdr_build(uint32_t layer, const uint8_t *blob, uint32_t n_total,
 /* ---- sorted-run scratch + the reduce (:29-38, :60-73) ---- */
 static struct { v41_scratch ys, perm, inv; } g_vqp;
 
+/* xs16 and g32 are both dead before down writes ys. Test the space per
+ * pair so the fit cannot depend on batch size or a previous allocation. */
+static bool vqp_pack_mma(uint32_t in, uint32_t mid, uint32_t out) {
+    static const bool enabled = [] {
+        const char *value = getenv("DS41_N1X_PACK_MMA");
+        return value && !strcmp(value, "1");
+    }();
+    return enabled && in % 8u == 0 && (uint64_t)in + 2ull * mid <= 2ull * out;
+}
+
+/* Only the diagnostic prefill run drains the stream at kernel boundaries.
+ * This scheduler already owns exclusive access to g_vqp. */
+static struct {
+    bool active;
+    double last, us[8];
+} g_vqp_timer;
+static bool vqp_stamp(int stage, bool sync = true) {
+    if (!g_vqp_timer.active) return true;
+    if (sync && !cuda_ok(cudaStreamSynchronize(ds4_current_stream()), "vq prefill timing")) return false;
+    const double now = cuda_wall_sec();
+    if (stage >= 0) g_vqp_timer.us[stage] = (now - g_vqp_timer.last) * 1e6;
+    g_vqp_timer.last = now;
+    return true;
+}
+
+/* Split the existing setup timer on layer zero. Growth includes the
+ * allocator's wait and release. Reused slots have no allocation cost. */
+static void *vqp_grow(v41_scratch *slot, uint64_t bytes, const char *name) {
+    if (!g_vqp_timer.active || bytes <= slot->cap) return v41_grow(slot, bytes, name);
+    const double start = cuda_wall_sec();
+    void *p = v41_grow(slot, bytes, name);
+    if (p) fprintf(stderr, "[vq-grow] %s bytes=%llu us=%.0f\n", name, (unsigned long long)bytes,
+                   (cuda_wall_sec() - start) * 1e6);
+    return p;
+}
+
 // For wide batches Engram WKV, Q4 projections and the routed expert
 // reduction run successively on the main stream. The final reduction
 // consumes ys before the next projection. Never share a side-stream
@@ -202,6 +238,12 @@ static int cuda_vq_moe_prefill_gemm(
     if (!vqp_hdr_build(layer_index, blob, n_total_expert, IN, MID, OUT, ver)) return 0;
     const vqp_slot_hdr *tab = g_vqp_hdr[layer_index];
     const uint64_t npair = (uint64_t)n_tokens * n_expert;
+    static const bool timing = [] {
+        const char *v = getenv("DS41_N1X_PREFILL_SYNC");
+        return v && !strcmp(v, "trace");
+    }();
+    g_vqp_timer.active = timing && n_tokens >= 64u && ver == 3u;
+    if (!vqp_stamp(-1)) return 0;
     int32_t *sel_h = (int32_t *)malloc(npair * sizeof(int32_t));
     int32_t *perm_h = (int32_t *)malloc(npair * sizeof(int32_t));
     int32_t *inv_h = (int32_t *)malloc(npair * sizeof(int32_t));
@@ -214,15 +256,14 @@ static int cuda_vq_moe_prefill_gemm(
         if (cudaMemcpy(sel_h, selected->ptr, npair * sizeof(int32_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
             (void)cudaGetLastError(); break;
         }
+        vqp_stamp(0, false);
         for (uint64_t k = 0; k < npair; k++) {
             const int32_t e = sel_h[k];
             if (e >= 0 && (uint32_t)e < n_total_expert) cnt[e]++;
         }
         off[0] = 0;
-        uint32_t ne_max = 0;
         for (uint32_t e = 0; e < n_total_expert; e++) {
             off[e + 1] = off[e] + cnt[e];
-            if (cnt[e] > ne_max) ne_max = cnt[e];
         }
         const uint32_t nvalid = off[n_total_expert];
         if (nvalid == 0) {   /* every pick empty: the routed output is 0 */
@@ -237,6 +278,7 @@ static int cuda_vq_moe_prefill_gemm(
             perm_h[pos] = (int32_t)k;
             inv_h[k] = (int32_t)pos;
         }
+        vqp_stamp(1, false);
         /* v3 layers in the aligned device copy take the FP8 tensor cores
          * (named deviation, ds41_vq_prefill_fp8.cuh); it keeps its own bf16 ys. */
         const float *gr = g_v41_gr[layer_index < 64u ? layer_index : 0];
@@ -250,14 +292,17 @@ static int cuda_vq_moe_prefill_gemm(
                     layer_index, ver, tab[0].nbit, tab[0].nc, gr != NULL, fp8);
         }
 #endif
-        if ((!fp8 && !v41_grow(&g_vqp.ys, ((uint64_t)nvalid + V41_VQN_PAD) * OUT * sizeof(float), "vq prefill ys")) ||
-            !v41_grow(&g_vqp.perm, (uint64_t)nvalid * sizeof(int32_t), "vq prefill perm") ||
-            !v41_grow(&g_vqp.inv, npair * sizeof(int32_t), "vq prefill inv")) break;
-        (void)ne_max;   /* the fused run accumulates per work item, not per max expert width */
+        const uint32_t pad = ver == 3u && vqp_pack_mma(IN, MID, OUT) ? 0u : V41_VQN_PAD;
+        if ((!fp8 && !vqp_grow(&g_vqp.ys, ((uint64_t)nvalid + pad) * OUT * sizeof(float), "vq prefill ys")) ||
+            !vqp_grow(&g_vqp.perm, (uint64_t)nvalid * sizeof(int32_t), "vq prefill perm") ||
+            !vqp_grow(&g_vqp.inv, npair * sizeof(int32_t), "vq prefill inv")) break;
+        const bool first = g_vqp_timer.active && layer_index == 0 && !fp8;
+        const double upload = first ? cuda_wall_sec() : 0;
         if (cudaMemcpy(g_vqp.perm.p, perm_h, (size_t)nvalid * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess ||
             cudaMemcpy(g_vqp.inv.p, inv_h, (size_t)npair * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess) {
             (void)cudaGetLastError(); break;
         }
+        if (first) fprintf(stderr, "[vq-upload] n=%u perm_inv_us=%.0f\n", n_tokens, (cuda_wall_sec() - upload) * 1e6);
         /* Walk the slot table on the host first: an expert with tokens but a
          * missing w1/w3/w2 slot is a hard failure — never a kernel that
          * writes zeros into the quality silently (:196-208). */
@@ -284,6 +329,12 @@ static int cuda_vq_moe_prefill_gemm(
         vqp_reduce_kernel<<<dim3((OUT + 255u) / 256u, n_tokens, 1), 256, 0, ds4_current_stream()>>>(
             (float *)out->ptr, (const float *)g_vqp.ys.p, (const int32_t *)g_vqp.inv.p, (const float *)weights->ptr, n_expert, OUT);
         ok = cuda_ok(cudaGetLastError(), "vq prefill reduce launch");
+        if (ok && g_vqp_timer.active) {
+            ok = vqp_stamp(7);
+            const double *u = g_vqp_timer.us;
+            if (ok) fprintf(stderr, "[vq-us] L%u n=%u read=%.0f sort=%.0f setup=%.0f gather=%.0f gate=%.0f up=%.0f down=%.0f reduce=%.0f\n",
+                            layer_index, n_tokens, u[0], u[1], u[2], u[3], u[4], u[5], u[6], u[7]);
+        }
     } while (0);
     free(sel_h); free(perm_h); free(inv_h); free(cnt); free(off); free(cur);
     return ok;

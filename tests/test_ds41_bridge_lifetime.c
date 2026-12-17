@@ -9,6 +9,7 @@
 
 static int pending;
 static int closed;
+static int finished;
 static int drain_calls;
 static int run_rc;
 static int drain_rc;
@@ -39,6 +40,11 @@ void ds4_v41_feed_close(ds4_v41_feed *feed) {
     assert(feed);
     assert(!pending && "native rows freed while provider writes are pending");
     closed++;
+}
+
+void ds4_v41_feed_finish(ds4_v41_feed *feed) {
+    assert(feed && !pending && drain_calls == 1);
+    finished++;
 }
 
 void ds4_engine_v41_set_progress(int (*cb)(void *, const char *, int, int), void *ud) {
@@ -95,21 +101,22 @@ int main(void) {
     char err[128];
     for (run_rc = 0; run_rc <= 1; run_rc++) {
         for (drain_rc = 0; drain_rc <= 1; drain_rc++) {
-            closed = drain_calls = 0;
+            closed = finished = drain_calls = 0;
             const int rc = ds4_bridge_v41_generate(&model, prompt, 1, 1,
                 0, 0, NULL, NULL, NULL, wait_rows, NULL, drain_rows, NULL, NULL, NULL, NULL,
                 err, sizeof err);
-            assert(closed == 1);
+            assert(finished == (!run_rc && !drain_rc));
+            assert(closed + finished == 1);
             assert(drain_calls == 1);
             assert((rc != 0) == (run_rc != 0 || drain_rc != 0));
         }
     }
-    closed = drain_calls = 0;
+    closed = finished = drain_calls = 0;
     const int rc = ds4_bridge_v41_generate(&model, prompt, 1, 1,
         0, 0, NULL, NULL, NULL, wait_rows, NULL, NULL, NULL, NULL, NULL, NULL,
         err, sizeof err);
     assert(rc != 0 && "an asynchronous provider requires a drain hook");
-    assert(closed == 0);
+    assert(!closed && !finished);
     puts("V4.1 bridge teardown gate passed");
     return 0;
 }

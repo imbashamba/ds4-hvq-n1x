@@ -47,6 +47,42 @@ __host__ __device__ __forceinline__ static uint32_t v41_cand_ns(uint32_t ng, uin
     return full < ng ? (uint32_t)full : ng;
 }
 
+/* All visible groups fit. The packed stride is the last row's group
+ * count, including during graph replay when the position can change. */
+__global__ static void v41_visible_index_kernel(int32_t *idx, int32_t *cand, uint32_t pos0,
+                                                uint32_t ratio, uint32_t bs, uint32_t blocks,
+                                                const int32_t *posd) {
+    v41_pdl_wait();
+    if (posd) pos0 = (uint32_t)posd[0];
+    const uint32_t row = blockIdx.x;
+    const uint32_t stride = (pos0 + gridDim.x) / ratio;
+    const uint32_t visible = (pos0 + row + 1u) / ratio;
+    for (uint32_t j = threadIdx.x; j < stride; j += blockDim.x)
+        idx[(uint64_t)row * stride + j] = j < visible ? (int32_t)j : -1;
+    if (cand) {
+        const uint32_t count = visible ? 1u + (visible - 1u) / bs : 0u;
+        int32_t *list = cand + (uint64_t)row * (1u + blocks);
+        if (!threadIdx.x) list[0] = (int32_t)count;
+        for (uint32_t j = threadIdx.x; j < count; j += blockDim.x) list[1u + j] = (int32_t)j;
+    }
+}
+
+extern "C" int ds4_gpu_v41_visible_index_tensor(ds4_gpu_tensor *idx, ds4_gpu_tensor *cand,
+        uint32_t n, uint32_t pos0, uint32_t ratio, uint32_t limit,
+        uint32_t bs, uint32_t blocks, const ds4_gpu_tensor *posd) {
+    /* On capture pos0 is the upper bound for the first row of any replay. */
+    if (!idx || !n || !ratio || (posd && (n > 8u || posd->bytes < sizeof(int32_t))) ||
+        (uint64_t)pos0 + n > UINT32_MAX || (uint64_t)pos0 + n > (uint64_t)limit * ratio) return 0;
+    const uint32_t ng = (pos0 + n) / ratio;
+    if (idx->bytes / sizeof(int32_t) < (uint64_t)n * ng) return 0;
+    if (cand && (!bs || !blocks || blocks == UINT32_MAX || ng > (uint64_t)bs * blocks ||
+                 cand->bytes / sizeof(int32_t) < (uint64_t)n * (1u + blocks))) return 0;
+    v41_visible_index_kernel<<<n, 128, 0, ds4_current_stream()>>>(
+        (int32_t *)idx->ptr, cand ? (int32_t *)cand->ptr : NULL, pos0, ratio, bs, blocks,
+        posd ? (const int32_t *)posd->ptr : NULL);
+    return cuda_ok(cudaGetLastError(), "v41 visible index");
+}
+
 /* ---- indexer score (cuda_v41_indexer.inc.cu:29-92) ----
  * One warp advances V41_IDX_G groups at once (2026-09-23): the per-(group,
  * head) chain "4 MACs -> 5-level shfl reduce -> round" is a serial dependency;
@@ -172,12 +208,12 @@ extern "C" int ds4_gpu_v41_indexer_score_tensor(ds4_gpu_tensor *score, const ds4
  * The engine's original was one serial O(kk x nb) thread-0 loop: at 12k
  * context (nb = 1558, kk = 2048 > nb) that was 2.4M rounds = 46.4 ms/step.
  * The rewrite keeps the selection set bit-identical:
- *   (1) kk >= nb (the live config up to ~32k): the original selects every
+ *   (1) kk >= nb (16,384 positions for 1214 layer 20): select every
  *       block with score > -inf — written directly, no selection needed;
  *   (2) kk < nb: parallel radix select for the kk-th key; keys > threshold
  *       all selected, keys == threshold filled in ascending block order
  *       (the original scanned with strict > so ties take the smaller block).
- * The [nb] block scores and [nb] flags live in global scratch (not shared):
+ * The [nb] block scores live in global scratch (not shared):
  * the old static shared 48 KB capped nb at 9830 blocks, which was the wall
  * that pinned ctx to 32768; the row stride is the host's bucket cap nb_cap so
  * two rows can never overlap when the kernel's own nb is smaller.
@@ -191,158 +227,59 @@ __device__ __forceinline__ static uint32_t v41_topk_key(float f) {
     return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
 }
 
-/* Grow-only scratch for the candidate kernel, 5 bytes per block per row
- * (float score + u8 flag).  Named deviation: the engine splits this per
- * decode lane; the port has no lanes yet. */
-static v41_scratch g_v41_cand_blk;
-
-extern "C" int ds4_gpu_v41_candidate_scratch_prepare(uint32_t n_tok, uint32_t nb) {
-    if (n_tok == 0u || nb == 0u) return 1;
-    return v41_grow(&g_v41_cand_blk, (uint64_t)n_tok * nb * 5u, "v41 candidate blocks") ? 1 : 0;
-}
-
-__global__ static void v41_candidate_kernel(int32_t *list, const float *score, uint32_t pos0, uint32_t ng, uint32_t ratio,
-                                            uint32_t topk_blocks, uint32_t bs, const int32_t *posd,
-                                            float *blk, uint32_t nb_cap) {
-    v41_pdl_wait();   /* PDL: first instruction waits for the upstream; no-op when not launched through PDL */
-    const uint32_t i = blockIdx.x;
-    if (posd) { pos0 = (uint32_t)posd[0]; ng = (pos0 + gridDim.x) / ratio; }   /* graph: device position; scratch sized by the bucket cap */
-    const uint32_t nb = (ng + bs - 1u) / bs;
-    float *bsc = blk + (uint64_t)i * nb_cap;
-    uint8_t *sel = (uint8_t *)(blk + (uint64_t)gridDim.x * nb_cap) + (uint64_t)i * nb_cap;
-    __shared__ uint32_t hist[256], sh_bucket, sh_k;
-    const uint32_t vis = (pos0 + i + 1u) / ratio;
-    for (uint32_t b = threadIdx.x; b < nb; b += blockDim.x) {
-        float m = -INFINITY;
-        for (uint32_t j = b * bs; j < (b + 1u) * bs && j < ng; j++) m = fmaxf(m, score[(uint64_t)i * ng + j]);
-        if (vis > 0u && b == (vis - 1u) / bs) m = INFINITY;   /* pin the block holding the newest position */
-        bsc[b] = m; sel[b] = 0;
-    }
-    __syncthreads();
-    const uint32_t kk = topk_blocks < nb ? topk_blocks : nb;
-    if (kk >= nb) {                               /* (1) select all except fully invisible blocks */
-        for (uint32_t b = threadIdx.x; b < nb; b += blockDim.x) sel[b] = v41_topk_key(bsc[b]) != 0u;
-    } else {                                      /* (2) parallel radix select for the threshold */
-        uint32_t prefix = 0, want = kk;
-        for (int shift = 24; shift >= 0; shift -= 8) {
-            for (uint32_t t = threadIdx.x; t < 256u; t += blockDim.x) hist[t] = 0;
-            __syncthreads();
-            for (uint32_t b = threadIdx.x; b < nb; b += blockDim.x) {
-                const uint32_t key = v41_topk_key(bsc[b]);
-                if (key == 0u || (shift < 24 && (key >> (shift + 8)) != (prefix >> (shift + 8)))) continue;
-                atomicAdd(&hist[(key >> shift) & 0xffu], 1u);
-            }
-            __syncthreads();
-            if (threadIdx.x == 0) {               /* accumulate from the top bucket down to the one holding the want-th key */
-                uint32_t acc = 0; int t = 255;
-                for (; t > 0; t--) { if (acc + hist[t] >= want) break; acc += hist[t]; }
-                sh_bucket = (uint32_t)t; sh_k = want - acc;
-            }
-            __syncthreads();
-            prefix |= sh_bucket << shift;
-            want = sh_k;
-            __syncthreads();
-        }
-        for (uint32_t b = threadIdx.x; b < nb; b += blockDim.x) sel[b] = v41_topk_key(bsc[b]) > prefix;
-        __syncthreads();
-        if (threadIdx.x == 0) {                   /* keys == threshold fill in ascending block order (ties take the smaller block) */
-            uint32_t eq = want;
-            for (uint32_t b = 0; b < nb && eq; b++) if (v41_topk_key(bsc[b]) == prefix) { sel[b] = 1; eq--; }
-        }
-    }
-    __syncthreads();
-    /* Compact the selection into an ascending list (2026-09-30 C2, contract in
-     * ds4_gpu_v41.h): list[i][0] = block count, list[i][1..] = ascending block
-     * numbers.  The old form wrote an [n][nb] byte mask (268 MB for a 1M
-     * context prefill) and downstream still ran the head loop over the masked
-     * million groups.  Each thread owns one contiguous block span (ascending
-     * within the span); span counts -> exclusive prefix -> spans written in
-     * order, so the list is ascending exactly like the original mask scan. */
-    __shared__ uint32_t cnt[256];   /* same origin as the launched blockDim(256) */
-    const uint32_t chunk = (nb + blockDim.x - 1u) / blockDim.x;
-    const uint32_t c0 = threadIdx.x * chunk, c1 = (c0 + chunk) < nb ? (c0 + chunk) : nb;
-    uint32_t mine = 0;
-    for (uint32_t b = c0; b < c1; b++) mine += sel[b];
-    cnt[threadIdx.x] = mine;
-    __syncthreads();
-    if (threadIdx.x == 0) {
-        uint32_t run = 0;
-        for (uint32_t t = 0; t < blockDim.x; t++) { const uint32_t v = cnt[t]; cnt[t] = run; run += v; }
-        list[(uint64_t)i * (1u + topk_blocks)] = (int32_t)run;   /* <= kk <= topk_blocks: the list always fits */
-    }
-    __syncthreads();
-    uint32_t wr = cnt[threadIdx.x];
-    for (uint32_t b = c0; b < c1; b++) if (sel[b]) list[(uint64_t)i * (1u + topk_blocks) + 1u + wr++] = (int32_t)b;
-}
-
-extern "C" int ds4_gpu_v41_candidate_blocks_tensor(ds4_gpu_tensor *cand_list, const ds4_gpu_tensor *score, uint32_t n_tok, uint32_t pos0,
-                                                   uint32_t ng, uint32_t ratio, uint32_t topk_blocks, uint32_t block_size,
-                                                   const ds4_gpu_tensor *posd) {
-    if (!cand_list || !score || block_size == 0 || ratio == 0 || topk_blocks == 0) return 0;
-    if (posd && n_tok > 8u) return 0;
-    if (ng == 0) return 1;
-    const uint32_t nb = (ng + block_size - 1u) / block_size;
-    /* Eager path grows the scratch here; on the graph path the prepare has
-     * already grown it to the bucket cap and this call is a no-op. */
-    float *blk = (float *)v41_grow(&g_v41_cand_blk, (uint64_t)n_tok * nb * 5u, "v41 candidate blocks");
-    if (!blk) return 0;
-    v41_candidate_kernel<<<n_tok, 256, 0, ds4_current_stream()>>>((int32_t *)cand_list->ptr, (const float *)score->ptr, pos0, ng, ratio,
-                                                                   topk_blocks, block_size, posd ? (const int32_t *)posd->ptr : NULL,
-                                                                   blk, nb);
-    return cuda_ok(cudaGetLastError(), "v41 candidate blocks");
-}
-
-/* ---- topk (cuda_v41_indexer.inc.cu:260-406) ----
- * Official semantics: topk over min(index_topk, visible groups), output in
- * position order, unreachable slots -1.  The engine's original was a serial
- * O(topk·ng) thread-0 loop (44 ms per call at 3300 context, 62% of the GPU
- * time in long-context decode).  The rewrite is bit-equivalent to it:
- *   (1) parallel radix select finds the kk-th largest key (float mapped to an
- *       order-preserving u32, 8 bits per round, 4 rounds; 1024 threads, reads
- *       batched V41_TOPK_B at a time);
- *   (2) thread-0's ascending scan is replaced by segmented write-out: position
- *       = (count of > threshold before g) + min(count of == threshold before
- *       g, eq), segment counts + two exclusive prefix sums, segments written
- *       in order — the set, the order and the tie rule are all unchanged.
- * Equivalence points preserved verbatim: `s[g] > bv` (strict) so ties take
- * the earlier (smaller) index; -inf and NaN (key 0) are never selected.
- * With a candidate list the scan runs over the compact row [ns] only and
- * writes map back through v41_cand_map; the topk cap still uses ng (official
- * min(index_topk, ng)). */
-#define V41_TOPK_THREADS 1024u
-#define V41_TOPK_B 8u
 /* C2: compact item c -> real group number (ascending list => monotone); no list => c is the group */
 __device__ __forceinline__ static int32_t v41_cand_map(const int32_t *cl, uint32_t c, uint32_t bs) {
     return cl ? cl[1u + c / bs] * (int32_t)bs + (int32_t)(c % bs) : (int32_t)c;
 }
-__global__ static void __launch_bounds__(V41_TOPK_THREADS) v41_topk_kernel(int32_t *idx, const float *score, uint32_t ng, uint32_t topk,
-                                                                           uint32_t ratio, const int32_t *posd,
-                                                                           const int32_t *cand, uint32_t cand_bs, uint32_t cand_cap) {
-    v41_pdl_wait();   /* PDL: first instruction waits for the upstream; no-op when not launched through PDL */
-    const uint32_t i = blockIdx.x, tid = threadIdx.x, nt = blockDim.x;
-    if (posd) {   /* graph: ng and topk recomputed from the device position (same formula as the host's min(index_topk, ng)) */
-        ng = ((uint32_t)posd[0] + gridDim.x) / ratio;
-        if (ng < topk) topk = ng;
+// Each lane counts scores above the threshold and ties, independently.
+// The two exclusive ranks give its first output position. Only warp
+// totals need shared storage. Both launches use complete warps.
+__device__ __forceinline__ static uint2 v41_rank_scan(uint2 v) {
+    const uint32_t lane = threadIdx.x & 31u;
+    #pragma unroll
+    for (unsigned d = 1; d < 32; d *= 2) {
+        const uint32_t x = __shfl_up_sync(0xffffffffu, v.x, d);
+        const uint32_t y = __shfl_up_sync(0xffffffffu, v.y, d);
+        if (lane >= d) { v.x += x; v.y += y; }
     }
-    /* C2: with a list score is the compact row [ns] the score kernel wrote; the scan covers ns items and writes map back; the topk cap still uses ng */
-    const int32_t *cl = cand ? cand + (uint64_t)i * (1u + cand_cap) : NULL;
-    const uint32_t ns = cl ? v41_cand_ns(ng, cand_bs, cand_cap) : ng;
-    const float *s = score + (uint64_t)i * ns;
-    /* Archived negative result (2026-09-16): per-warp histograms (hist[8][256])
-     * to remove shared-atomic contention measured 5.91 -> 7.15 ms (21%
-     * slower); contention is not this kernel's bottleneck. */
+    return v;
+}
+
+// Issue independent loads together before inspecting the scores.
+template <unsigned B>
+__device__ __forceinline__ static void v41_load_keys(uint32_t (&keys)[B], const float *scores,
+                                                       uint32_t first, uint32_t end, uint32_t stride = 1) {
+    float values[B];
+    #pragma unroll
+    for (unsigned i = 0; i < B; ++i) {
+        const uint32_t g = first + i * stride;
+        values[i] = g < end ? scores[g] : -INFINITY;
+    }
+    #pragma unroll
+    for (unsigned i = 0; i < B; ++i) keys[i] = v41_topk_key(values[i]);
+}
+
+// One block selects a row. With a count pointer, emit an ascending
+// block list. Otherwise map compact scores back to positions and pad
+// the unused token slots. Key zero never qualifies, even for short rows.
+template <unsigned B>
+__device__ __forceinline__ static void v41_select_row(int32_t *out, int32_t *count, const float *s, uint32_t ns,
+                                                       uint32_t topk, const int32_t *cl, uint32_t bs) {
+    const uint32_t tid = threadIdx.x, nt = blockDim.x;
+    // The token selector measured slower with separate histograms per warp.
     __shared__ uint32_t hist[256], suf[257], sh_bucket;
+    // When every position fits, a zero threshold skips radix selection
+    // and keeps exactly the valid keys. Otherwise kk tracks remaining ties.
     uint32_t prefix = 0, kk = 0;
-    for (int shift = 24; shift >= 0; shift -= 8) {
+    for (int shift = ns > topk ? 24 : -1; shift >= 0; shift -= 8) {
         for (uint32_t b = tid; b < 256u; b += nt) hist[b] = 0;
         __syncthreads();
-        for (uint32_t gb = tid; gb < ns; gb += V41_TOPK_B * nt) {
-            float v[V41_TOPK_B];
+        for (uint32_t gb = tid; gb < ns; gb += B * nt) {
+            uint32_t keys[B];
+            v41_load_keys(keys, s, gb, ns, nt);
             #pragma unroll
-            for (uint32_t j = 0; j < V41_TOPK_B; j++) { const uint32_t g = gb + j * nt; v[j] = g < ns ? s[g] : -INFINITY; }
-            #pragma unroll
-            for (uint32_t j = 0; j < V41_TOPK_B; j++) {
-                const uint32_t key = v41_topk_key(v[j]);   /* out-of-range -inf => key 0, same as "not counted" */
+            for (unsigned j = 0; j < B; ++j) {
+                const uint32_t key = keys[j];
                 /* shift=24 has no higher bits to compare (a 32-bit right shift is UB); everything counts */
                 if (key == 0u || (shift < 24 && (key >> (shift + 8)) != (prefix >> (shift + 8)))) continue;
                 atomicAdd(&hist[(key >> shift) & 0xffu], 1u);
@@ -359,95 +296,124 @@ __global__ static void __launch_bounds__(V41_TOPK_THREADS) v41_topk_kernel(int32
             if (tid == 0u) { suf[256] = 0u; sh_bucket = 0u; }
         }
         __syncthreads();
-        if (shift == 24) {   /* (3) round 1's histogram covers every valid key => suf[0] = nvalid */
+        if (shift == 24) {   /* round 1's histogram covers every valid key => suf[0] = nvalid */
             const uint32_t nval = suf[0];
             kk = topk < nval ? topk : nval;
             if (kk == 0u) break;   /* original: kk == 0 never enters radix, prefix stays 0 (block-uniform branch) */
         }
         for (uint32_t b = 1u + tid; b < 256u; b += nt) if (suf[b] >= kk) atomicMax(&sh_bucket, b);
         __syncthreads();
-        const uint32_t bs = sh_bucket;
-        prefix |= bs << shift;
-        kk -= suf[bs + 1u];   /* how many more to take inside this bucket */
+        const uint32_t bucket = sh_bucket;
+        prefix |= bucket << shift;
+        kk -= suf[bucket + 1u];   /* how many more to take inside this bucket */
         __syncthreads();      /* everyone must finish reading hist/suf before the next round clears them */
     }
-    /* Write-out segments (parallel since 2026-09-16): position = (count of >
-     * threshold before g) + min(count of == threshold before g, eq).  ng is
-     * cut into nt spans, each counts (gt, eq), two prefix sums give the span
-     * starts, spans written ascending.  Set, order and tie rule identical to
-     * the original. */
-    __shared__ uint32_t cgt[V41_TOPK_THREADS], ceq[V41_TOPK_THREADS], sh_tgt, sh_teq;
-    if (tid == 0) { sh_tgt = 0; sh_teq = 0; }
-    __syncthreads();
+
     const uint32_t chunk = (ns + nt - 1u) / nt;
-    const uint32_t g0 = tid * chunk, g1 = (g0 + chunk) < ns ? (g0 + chunk) : ns;
-    {   /* (1) each span counts its own > threshold / == threshold (reads batched) */
-        uint32_t ngt = 0, neq = 0;
-        for (uint32_t gb = g0; gb < g1; gb += V41_TOPK_B) {
-            float v[V41_TOPK_B];
-            #pragma unroll
-            for (uint32_t j = 0; j < V41_TOPK_B; j++) v[j] = gb + j < g1 ? s[gb + j] : -INFINITY;
-            #pragma unroll
-            for (uint32_t j = 0; j < V41_TOPK_B; j++) {
-                const uint32_t key = v41_topk_key(v[j]);
-                if (key == 0u) continue;
-                if (key > prefix) ngt++;
-                else if (key == prefix) neq++;
-            }
+    const uint32_t first = tid * chunk, end = min(first + chunk, ns);
+    uint2 mine = make_uint2(0, 0);
+    for (uint32_t g = first; g < end; g += B) {
+        uint32_t keys[B];
+        v41_load_keys(keys, s, g, end);
+        #pragma unroll
+        for (unsigned j = 0; j < B; ++j) {
+            mine.x += keys[j] > prefix;
+            mine.y += keys[j] && keys[j] == prefix;
         }
-        cgt[tid] = ngt; ceq[tid] = neq;
-        atomicAdd(&sh_tgt, ngt); atomicAdd(&sh_teq, neq);   /* totals: (4) uses them to fill the tail */
+    }
+    const uint32_t warp = tid / 32, warps = nt / 32;
+    __shared__ uint2 sums[32];
+    const uint2 inc = v41_rank_scan(mine);
+    if ((tid & 31u) == 31u) sums[warp] = inc;
+    __syncthreads();
+    if (warp == 0) {
+        const uint2 v = tid < warps ? sums[tid] : make_uint2(0, 0);
+        const uint2 scan = v41_rank_scan(v);
+        if (tid < warps) sums[tid] = scan;
     }
     __syncthreads();
-    /* (2) two exclusive prefix sums (nt entries, Hillis-Steele in place: shift
-     * right one, then add level by level; every level needs its __syncthreads,
-     * all outside branches) */
-    {
-        uint32_t vg = tid ? cgt[tid - 1u] : 0u;
-        uint32_t ve = tid ? ceq[tid - 1u] : 0u;
-        __syncthreads();
-        cgt[tid] = vg; ceq[tid] = ve;
-        __syncthreads();
-        for (uint32_t off = 1u; off < nt; off <<= 1) {
-            const uint32_t ag = tid >= off ? cgt[tid - off] : 0u;
-            const uint32_t ae = tid >= off ? ceq[tid - off] : 0u;
-            __syncthreads();
-            cgt[tid] += ag; ceq[tid] += ae;
-            __syncthreads();
+    const uint2 prior = warp ? sums[warp - 1] : make_uint2(0, 0);
+    uint32_t equal = prior.y + inc.y - mine.y;
+    uint32_t write = prior.x + inc.x - mine.x + min(equal, kk);
+    for (uint32_t g = first; g < end; g += B) {
+        uint32_t keys[B];
+        v41_load_keys(keys, s, g, end);
+        #pragma unroll
+        for (unsigned j = 0; j < B; ++j) {
+            const uint32_t key = keys[j];
+            if (key > prefix || (key && key == prefix && equal++ < kk))
+                out[write++] = v41_cand_map(cl, g + j, bs);
         }
     }
-    {   /* (3) spans written ascending; eq = "how many == threshold still to take" from the radix tail */
-        const uint32_t eq = kk;
-        uint32_t wgt = cgt[tid], weq = ceq[tid];
-        for (uint32_t gb = g0; gb < g1; gb += V41_TOPK_B) {
-            float v[V41_TOPK_B];
-            #pragma unroll
-            for (uint32_t j = 0; j < V41_TOPK_B; j++) v[j] = gb + j < g1 ? s[gb + j] : -INFINITY;
-            #pragma unroll
-            for (uint32_t j = 0; j < V41_TOPK_B; j++) {
-                const uint32_t g = gb + j;
-                const uint32_t key = v41_topk_key(v[j]);
-                if (key == 0u) continue;
-                if (key > prefix) {
-                    const uint32_t pos = wgt + (weq < eq ? weq : eq);
-                    if (pos < topk) idx[(uint64_t)i * topk + pos] = v41_cand_map(cl, g, cand_bs);
-                    wgt++;
-                } else if (key == prefix) {
-                    if (weq < eq) {
-                        const uint32_t pos = wgt + weq;
-                        if (pos < topk) idx[(uint64_t)i * topk + pos] = v41_cand_map(cl, g, cand_bs);
-                    }
-                    weq++;
-                }
-            }
-        }
+    const uint2 last = sums[warps - 1];
+    const uint32_t used = last.x + min(last.y, kk);
+    if (count) {
+        if (!tid) *count = (int32_t)used;
+    } else {
+        for (uint32_t j = used + tid; j < topk; j += nt) out[j] = -1;
+    }
+}
+
+/* One score per block per row, shared by successive launches on the main stream. */
+static v41_scratch g_v41_cand_blk;
+
+extern "C" int ds4_gpu_v41_candidate_scratch_prepare(uint32_t n_tok, uint32_t nb) {
+    if (n_tok == 0u || nb == 0u) return 1;
+    return v41_grow(&g_v41_cand_blk, (uint64_t)n_tok * nb * sizeof(float), "v41 candidate blocks") ? 1 : 0;
+}
+
+__global__ static void v41_candidate_kernel(int32_t *list, const float *score, uint32_t pos0, uint32_t ng, uint32_t ratio,
+                                            uint32_t topk_blocks, uint32_t bs, const int32_t *posd,
+                                            float *blk, uint32_t nb_cap) {
+    v41_pdl_wait();   /* PDL: first instruction waits for the upstream; no-op when not launched through PDL */
+    const uint32_t i = blockIdx.x;
+    if (posd) { pos0 = (uint32_t)posd[0]; ng = (pos0 + gridDim.x) / ratio; }   /* graph: device position; scratch sized by the bucket cap */
+    const uint32_t nb = (ng + bs - 1u) / bs;
+    float *bsc = blk + (uint64_t)i * nb_cap;
+    const uint32_t vis = (pos0 + i + 1u) / ratio;
+    for (uint32_t b = threadIdx.x; b < nb; b += blockDim.x) {
+        float m = -INFINITY;
+        for (uint32_t j = b * bs; j < (b + 1u) * bs && j < ng; j++) m = fmaxf(m, score[(uint64_t)i * ng + j]);
+        if (vis > 0u && b == (vis - 1u) / bs) m = INFINITY;   /* pin the block holding the newest position */
+        bsc[b] = m;
     }
     __syncthreads();
-    {   /* (4) fill the tail with -1 (unreachable).  Total = all > threshold + min(all == threshold, eq), same as the original's w carry. */
-        uint32_t total = sh_tgt + (sh_teq < kk ? sh_teq : kk);
-        if (total > topk) total = topk;
-        for (uint32_t w = total + tid; w < topk; w += nt) idx[(uint64_t)i * topk + w] = -1;
+    int32_t *row = list + (uint64_t)i * (1u + topk_blocks);
+    v41_select_row<1>(row + 1, row, bsc, nb, topk_blocks, NULL, 0);
+}
+
+extern "C" int ds4_gpu_v41_candidate_blocks_tensor(ds4_gpu_tensor *cand_list, const ds4_gpu_tensor *score, uint32_t n_tok, uint32_t pos0,
+                                                   uint32_t ng, uint32_t ratio, uint32_t topk_blocks, uint32_t block_size,
+                                                   const ds4_gpu_tensor *posd) {
+    if (!cand_list || !score || block_size == 0 || ratio == 0 || topk_blocks == 0) return 0;
+    if (posd && n_tok > 8u) return 0;
+    if (ng == 0) return 1;
+    const uint32_t nb = (ng + block_size - 1u) / block_size;
+    /* Eager path grows the scratch here; on the graph path the prepare has
+     * already grown it to the bucket cap and this call is a no-op. */
+    float *blk = (float *)v41_grow(&g_v41_cand_blk, (uint64_t)n_tok * nb * sizeof(float), "v41 candidate blocks");
+    if (!blk) return 0;
+    v41_candidate_kernel<<<n_tok, 256, 0, ds4_current_stream()>>>((int32_t *)cand_list->ptr, (const float *)score->ptr, pos0, ng, ratio,
+                                                                   topk_blocks, block_size, posd ? (const int32_t *)posd->ptr : NULL,
+                                                                   blk, nb);
+    return cuda_ok(cudaGetLastError(), "v41 candidate blocks");
+}
+
+#define V41_TOPK_THREADS 1024u
+__global__ static void __launch_bounds__(V41_TOPK_THREADS) v41_topk_kernel(int32_t *idx, const float *score, uint32_t ng, uint32_t topk,
+                                                                           uint32_t ratio, const int32_t *posd,
+                                                                           const int32_t *cand, uint32_t cand_bs, uint32_t cand_cap) {
+    v41_pdl_wait();   /* PDL: first instruction waits for the upstream; no-op when not launched through PDL */
+    const uint32_t i = blockIdx.x;
+    if (posd) {   /* graph: ng and topk recomputed from the device position (same formula as the host's min(index_topk, ng)) */
+        ng = ((uint32_t)posd[0] + gridDim.x) / ratio;
+        if (ng < topk) topk = ng;
     }
+    /* C2: with a list score is the compact row [ns] the score kernel wrote; the scan covers ns items and writes map back; the topk cap still uses ng */
+    const int32_t *cl = cand ? cand + (uint64_t)i * (1u + cand_cap) : NULL;
+    const uint32_t ns = cl ? v41_cand_ns(ng, cand_bs, cand_cap) : ng;
+    const float *s = score + (uint64_t)i * ns;
+    v41_select_row<8>(idx + (uint64_t)i * topk, NULL, s, ns, topk, cl, cand_bs);
 }
 
 extern "C" int ds4_gpu_v41_indexer_topk_tensor(ds4_gpu_tensor *idx, const ds4_gpu_tensor *score, uint32_t n_tok, uint32_t ng,
@@ -457,7 +423,7 @@ extern "C" int ds4_gpu_v41_indexer_topk_tensor(ds4_gpu_tensor *idx, const ds4_gp
     if (posd && (n_tok > 8u || ratio == 0u)) return 0;
     if (cand_list && (cand_bs == 0u || cand_cap == 0u)) return 0;
     if (ng == 0) return 1;
-    /* shared is down to the fixed 256 buckets (1 KB), so the old "ng > 48K refuses" gate is gone */
+    /* Shared memory is independent of the context length. */
     v41_topk_kernel<<<n_tok, V41_TOPK_THREADS, 0, ds4_current_stream()>>>((int32_t *)idx->ptr, (const float *)score->ptr, ng, topk, ratio,
                                                      posd ? (const int32_t *)posd->ptr : NULL,
                                                      cand_list ? (const int32_t *)cand_list->ptr : NULL, cand_bs, cand_cap);

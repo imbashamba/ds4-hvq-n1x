@@ -5501,6 +5501,10 @@ int ds4_gpu_v41_candidate_blocks_tensor(ds4_gpu_tensor *cand_list, const ds4_gpu
         uint32_t ng, uint32_t ratio, uint32_t topk_blocks, uint32_t block_size,
         const ds4_gpu_tensor *posd);
 int ds4_gpu_v41_candidate_scratch_prepare(uint32_t n_tok, uint32_t nb);
+/* Dense visible prefixes only. posd replaces pos0 on captured launches. */
+int ds4_gpu_v41_visible_index_tensor(ds4_gpu_tensor *idx, ds4_gpu_tensor *cand,
+        uint32_t n, uint32_t pos0, uint32_t ratio, uint32_t limit,
+        uint32_t bs, uint32_t blocks, const ds4_gpu_tensor *posd);
 int ds4_gpu_v41_indexer_topk_tensor(ds4_gpu_tensor *idx, const ds4_gpu_tensor *score, uint32_t n_tok, uint32_t ng,
         uint32_t topk, uint32_t ratio, const ds4_gpu_tensor *posd,
         const ds4_gpu_tensor *cand_list, uint32_t cand_bs, uint32_t cand_cap);

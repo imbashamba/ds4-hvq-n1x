@@ -26,6 +26,13 @@ topics. Test `windows_fetch_matches_serial` for
 both row planes, speculative rewrites and failure propagation.
 [N1X async measurements](../../evidence/experiments/n1x-1214-hvq.md#asynchronous-engram-reads)
 
+On Windows 1214 hVQ, the launcher sets `DS41_N1X_PREFETCH=1` by
+default. This lets that worker read
+the next prompt block's first Engram layer while the GPU finishes the
+current block. Validate the declared token IDs before consuming the
+buffer. Count time spent declaring and preparing the next block as
+well as the waits at each layer. See the [BF16 prefill trials](../../benchmarks/ds41-hvq-n1x-1214-2026-12-16/prefill.md).
+
 On N1X 1214 STC2, hash the current token and up to three prior IDs.
 For a multi-tile pass, start one layer ahead. For single-tile compression
 passes, prepare layers 1 and 14 for two consecutive tiles at once.

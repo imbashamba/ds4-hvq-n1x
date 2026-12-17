@@ -339,7 +339,7 @@ static bool v41_draft_block(ds4_engine *e, ds4_v41_draft *dr, uint32_t pos0) {
     if (!v41_draft_put(dr, st->pre_mix, 0, dr->p_onehot, (uint64_t)B * DS4_N_HC * 4)) return false;
     if (!v41_embed(m, st->x, st->tok, e->weights.token_embd, DS4_N_VOCAB, B, E)) return false;
     if (!ds4_gpu_v41_expand_hc_tensor(st->hc, st->x, E, DS4_N_HC, B)) return false;
-    for (uint32_t T = 0; T < v->mtp_towers; T++) if (!v41_layer(e, st, T)) return false;
+    for (uint32_t T = 0; T < v->mtp_towers; T++) if (!v41_layer(e, st, T, NULL)) return false;
     /* Exit: the official mtp[-1] borrows the main model's head; the norm is
      * mtp.2.norm (out_norm).  The amp correction (dr->ampK) is not ported:
      * without the sidecar it is the identity anyway (core_v41_draft.c:252). */
@@ -527,11 +527,6 @@ static int v41_draft_launch(ds4_engine *e, ds4_v41_state *main_st, ds4_v41_draft
     dr->pending = 0;
     return 2;
 }
-__attribute__((unused))   /* the ported engine step (core_v41_draft.c:418-420); the run loop calls launch/wait directly */
-static bool v41_draft_step(ds4_engine *e, ds4_v41_state *main_st, ds4_v41_draft *dr, int32_t tok, uint32_t pos_main) {
-    const int r = v41_draft_launch(e, main_st, dr, tok, pos_main);
-    return r == 2 || (r == 1 && v41_draft_wait(dr));   /* core_v41_draft.c:418-420 */
-}
 
 /* ---- the confidence scheduler (core_draft_sched.c:31-97) ----
  * How many positions to verify each round: the drafter's own confidence says
@@ -573,6 +568,20 @@ static void v41_sched_cost(v41_sched *s, uint32_t n_rows, double ms) {
     s->ms[n_rows] += ms; s->cnt[n_rows]++;
 }
 static void v41_sched_draft_cost(v41_sched *s, double ms) { if (s && ms > 0.0) { s->draft_ms += ms; s->draft_n++; } }
+
+#ifdef _WIN32
+/* A costly first capture can keep the fitted slope high enough to
+ * prevent another wide sample. Adjust that sample once, only after
+ * sustained single-row decisions and only if capture cost a full step. */
+static bool v41_sched_recover(v41_sched *s, uint32_t wide, double capture_ms,
+                              uint32_t singles, bool apply) {
+    if (singles < 8 || wide < 2 || wide > DS4_MTP_MAX_BLOCK + 1u ||
+        s->cnt[wide] != 1 || !s->cnt[1] || !(capture_ms >= s->ms[1] / s->cnt[1]) ||
+        !(capture_ms < s->ms[wide])) return false;
+    if (apply) s->ms[wide] -= capture_ms;
+    return true;
+}
+#endif
 
 /* Weighted least squares ms(n) = v1 + tok*(n-1) over the per-n means (counts
  * as weights); one distinct x degenerates to a constant.  false = no samples. */
@@ -647,6 +656,8 @@ static void v41_gen_dump_row(ds4_v41_state *st, FILE *fd) {
  * server reports the round/accept rates, so the counts must outlive the
  * call. */
 static int g_v41_last_spec_rounds, g_v41_last_spec_off, g_v41_last_spec_acc;
+static int g_v41_last_decode_steps;
+int ds4_engine_v41_last_decode_steps(void) { return g_v41_last_decode_steps; }
 void ds4_engine_v41_last_spec_stats(int *rounds, int *offered, int *accepted) {
     if (rounds) *rounds = g_v41_last_spec_rounds;
     if (offered) *offered = g_v41_last_spec_off;
@@ -669,6 +680,8 @@ void ds4_engine_v41_last_spec_stats(int *rounds, int *offered, int *accepted) {
  * unit); no_engram mirrors the engine's --v41-no-engram. */
 int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n_predict, int no_engram, int verify_k,
                             struct ds4_v41_images *imgs, const ds41_engram_feed *feed, int (*emit)(int token, void *ud), void *ud) {
+    g_v41_last_decode_steps = 0;
+    g_v41_last_spec_rounds = g_v41_last_spec_off = g_v41_last_spec_acc = 0;
     ds4_engine *e = (ds4_engine *)engine;
     if (!e || !prompt || n_prompt < 1 || DS4_MODEL_VARIANT != DS4_VARIANT_V41) return 1;
     const uint32_t np = (uint32_t)n_prompt;
@@ -676,13 +689,41 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
     if (ctx == 0u) { fprintf(stderr, "ds4: [v41] model metadata has no deepseek4.context_length\n"); return 1; }
     if (np + 1u > ctx) { fprintf(stderr, "ds4: [v41] prompt %u tokens over context %u\n", np, ctx); return 1; }
     /* allocate only what this run can reach (core_v41_api.c:120-135) */
-    const uint64_t need = (uint64_t)np + (uint64_t)(n_predict > 0 ? n_predict : 0) + DS4_MTP_MAX_BLOCK + 2u;
-    if ((uint64_t)ctx > need) ctx = (uint32_t)need;
+    ctx = v41_request_ctx(np, n_predict);
     const int room = ctx > np ? (int)(ctx - np) : 0;
     if (n_predict > room) n_predict = room;
     const uint32_t cap = v41_gen_cap(e, np);
+    uint32_t state_cap = cap;
+    ds4_engine *reuse = NULL;
     ds4_v41_state st;
-    if (!v41_state_alloc(&st, cap, ctx, DS4_MTP_MAX_BLOCK + 2u)) return 1;
+    bool complete = false;
+#ifdef _WIN32
+    const double alloc_start = g_ds4_v41_emit_trace ? now_sec() : 0;
+    ds4_v41_feed *native = feed && feed->prepare == v41_feed_tramp ? feed->ud : NULL;
+    const bool greedy_text = native && native->fn && native->owner == e && &native->feed == feed &&
+        !imgs && !no_engram && !g_ds4_v41_prof &&
+        g_decode_sampling.temperature == 0.f && g_decode_sampling.dry_multiplier == 0.f &&
+        g_decode_sampling.freq_penalty == 0.f && g_decode_sampling.presence_penalty == 0.f;
+    const bool retain = greedy_text && v41_slot_enabled(np) && ctx <= V41_SLOT_CTX &&
+        !v41_graph_diag() && v41_graph_enabled() && v41_dspark_mode();
+    if (greedy_text) state_cap = v41_suffix_cap(prompt, np, cap);
+    const char *cache = getenv("DS41_N1X_ATTN_REUSE");
+    /* A short suffix uses its own small allocation. Leave the full bases
+     * idle until the original deadline, including across exact resends. */
+    if (greedy_text && cap == DS4_V41_CHUNK && cache && !strcmp(cache, "1")) reuse = e;
+    else ds4_v41_trim_attention(e);
+    if (native && !retain) {
+        v41_workspace_free(native->workspace);
+        native->workspace = NULL;
+    }
+    if (retain) {
+        if (!v41_workspace_start(&st, native)) return 1;
+    } else
+#endif
+    if (!v41_state_alloc(&st, state_cap, ctx, DS4_MTP_MAX_BLOCK + 2u, reuse)) return 1;
+#ifdef _WIN32
+    const double alloc_ms = g_ds4_v41_emit_trace ? (now_sec() - alloc_start) * 1e3 : 0;
+#endif
     st.head_last_only = 1;
     st.no_engram = no_engram;   /* the gate's compare-only mode (the engine's --v41-no-engram) */
     st.efeed = feed;            /* rows: the feed's prepare callback runs per block (spec), or the caller pre-fills and sets pos0 */
@@ -694,6 +735,22 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
 #ifdef _WIN32
     const char *widths = getenv("DS41_N1X_VERIFY_BINS");
     const bool use_bins = !verify_k && widths && !strcmp(widths, "1");
+    /* Only the cost adjustment can run without tracing. Forced shapes
+     * and the per-round timing log stay confined to calibration runs. */
+    const char *trial = !verify_k && !use_bins && greedy_text
+        ? getenv("DS41_N1X_VERIFY_TRIAL") : NULL;
+    const bool trace_trial = g_ds4_v41_emit_trace && trial;
+    const bool reverse = trace_trial && !strcmp(trial, "reverse");
+    const bool sweep = reverse || (trace_trial && !strcmp(trial, "forward"));
+    const bool discount = trial && !strcmp(trial, "discount");
+    const bool recover = trial && !strcmp(trial, "recover");
+    const bool watch = recover || (trial && !strcmp(trial, "observe"));
+    double cold_ms = 0;
+    uint32_t singles = 0;
+    if (watch) fprintf(stderr, "[v41] DSpark capture recovery=%d\n", recover);
+    const bool measure = trace_trial && (sweep || discount || !strcmp(trial, "auto"));
+    if (discount && !measure) fprintf(stderr, "[v41] DSpark pricing excludes graph capture time\n");
+    uint32_t trial_round = 0;
 #endif
     ds4_gpu_tensor *am = ds4_gpu_tensor_alloc((uint64_t)(DS4_MTP_MAX_BLOCK + 2u) * 16u);   /* per-row 16 B slots (sampling layout; argmax uses the first int) */
     /* Three routes (core_v41_api.c:139-167, executed by ds4_ds41_sample.inc):
@@ -754,14 +811,13 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
     if (spec && dev_sample) { dr.dev_sample = 1; dr.samp = st.samp; dr.samp.stream = 1u; st.spec_q = dr.st.logits; }
     v41_sched cal; memset(&cal, 0, sizeof cal);
     uint32_t spec_rounds = 0, spec_acc = 0, spec_off = 0, spec_skipped = 0, spec_hist[DS4_MTP_MAX_BLOCK + 1];
-    g_v41_last_spec_rounds = g_v41_last_spec_off = g_v41_last_spec_acc = 0;   /* the monitor account clears per run (core_v41_api.c:42) */
     for (uint32_t i = 0; i <= DS4_MTP_MAX_BLOCK; i++) spec_hist[i] = 0;
     double ms_draft = 0, ms_snap = 0, ms_verify = 0, ms_argmax = 0;
     /* Host-gap account (core_v41_api.c:233-237, the engine's 2026-10-07 split):
      * h_vd = verify wait return -> the next draft graph's launch return
      * (accept/rollback/emit/slot write/launch); h_dv = draft step return ->
      * the verify graph's launch (pick_k/start/launch). */
-    double h_vd = 0, h_dv = 0, t_prev_end = 0; uint32_t h_vdn = 0, h_dvn = 0;
+    double h_vd = 0, h_dv = 0; uint32_t h_vdn = 0, h_dvn = 0;
     /* The next round's draft goes out at the END of a round, before the emit
      * (core_v41_api.c:237): the emit's fwrite+fflush then rides on the draft
      * graph's execution instead of stalling the GPU.  draft_r = the launch's
@@ -786,21 +842,23 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         /* The KV prefix reuse (core_v41_api.c:179): the fresh state takes the
          * previous request's prompt-end checkpoint when this prompt starts
          * with it, and the chunk loop then starts at that position. */
-        const uint32_t reused = v41_kvreuse_restore(&st, prompt, np, imgs ? imgs->sig_of : NULL);
+        uint32_t reused = v41_kvreuse_restore(&st, prompt, np, imgs ? imgs->sig_of : NULL);
+#ifdef _WIN32
+        if (state_cap < cap && !v41_suffix_fit(&st, cap, np, &reused, reuse)) break;
+        const double restored_at = g_ds4_v41_emit_trace ? now_sec() : 0;
+#endif
         /* Vision (core_v41_api.c:181): the prefill blocks overlay the visual
          * span embeddings by position (v41_forward_body); the tower runs once,
          * in the first block.  Cleared right after the prefill
          * (core_v41_api.c:193) so decode / draft clones never see it. */
         st.vimg = imgs;
-        const char *prefix = getenv("DS41_N1X_PREFIX");
-        const bool save_prefix = g_v41_kv_reuse && prefix && !strcmp(prefix, "1") && !imgs;
+        const char *prefix = g_v41_kv_reuse && !imgs ? getenv("DS41_N1X_PREFIX") : NULL;
+        const bool chunk = prefix && !strcmp(prefix, "1");
+        /* Splitting a block can change logits. Keep the comparison trace-only. */
+        const uint32_t cut = g_ds4_v41_emit_trace && prefix && !strcmp(prefix, "message")
+            ? v41_message_cut(prompt, np, ds4_token_user(e), ds4_token_assistant(e)) : 0u;
         for (uint32_t c0 = reused; ok && c0 < np;) {
-            ok = v41_prefill_chunk(e, &st, prompt, np, &c0, cap);
-            /* Leave at least a chunk editable. Save completed rows and the
-             * pending compressor state together at the chunk boundary. */
-            if (ok && save_prefix && np - c0 >= cap && np - c0 < 2u * cap && st.n_past == c0) {
-                v41_save_frontier(&v41_prefix, &st, prompt, c0, NULL, 0, NULL);
-            }
+            ok = v41_prefill_chunk(e, &st, prompt, np, &c0, cap, cut);
             /* The engine's per-chunk progress hook (core_v41_api.c:187-194):
              * nonzero = the caller wants out (the server's client-gone check),
              * stop before the remaining chunks. */
@@ -809,6 +867,16 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                 fprintf(stderr, "[v41] prefill aborted by the caller at %u/%u\n", c0, np);
                 aborted = true;
                 break;
+            }
+            /* One volatile slot. Check cancellation before replacing it. */
+            if (ok && st.n_past == c0 && (c0 == cut || (chunk && np - c0 >= cap && np - c0 < 2u * cap))) {
+                v41_save_frontier(&v41_prefix, &st, prompt, c0, NULL, 0, NULL);
+#ifdef _WIN32
+                if (g_ds4_v41_emit_trace && v41_prefix.valid) {
+                    fprintf(stderr, "[kv-prefix] n=%u bytes=%llu reserved=%llu\n", c0,
+                            (unsigned long long)v41_prefix.bytes, (unsigned long long)v41_prefix_reserved());
+                }
+#endif
             }
         }
         st.vimg = NULL;
@@ -819,6 +887,14 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
          * restored its own checkpoint and is not re-saved. */
         if (reused < np) v41_kvreuse_save(&st, prompt, np, imgs ? imgs->sig_of : NULL);
         const double t1 = now_sec();
+#ifdef _WIN32
+        if (g_ds4_v41_emit_trace) {
+            const uint64_t bytes = v41_bytes_rows(st.cap_tok, st.logits_rows, 1) + v41_bytes_kv(st.ctx, st.cap_tok);
+            fprintf(stderr, "[state] rows=%u ctx=%u bytes=%llu alloc_ms=%.3f restore_ms=%.3f prefill_ms=%.3f\n",
+                    st.cap_tok, st.ctx, (unsigned long long)bytes, alloc_ms,
+                    (restored_at - t0) * 1e3, (t1 - restored_at) * 1e3);
+        }
+#endif
         fprintf(stderr, "[v41] prefill %u token %.1fs (%.1f t/s)\n", np - reused, t1 - t0, (double)(np - reused) / (t1 - t0 + 1e-9));
         /* The sampling account (core_v41_api.c:192-196), one line per request. */
         if (sampling) fprintf(stderr, "[v41] decode sampling (%s) temp %.2f top_p %.2f min_p %.2f top_k %d seed %llu%s dry %.2f/%.2f/%d freq %.2f presence %.2f\n",
@@ -857,6 +933,10 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         rc = 0;
         bool stop = false;
         while (!stop && produced < n_predict) {
+            /* One output step starts with a main token (including the seed)
+             * and includes any accepted suffix emitted below. Count k=0 too.
+             * The last suffix may be cut short by EOS, a stop or the budget. */
+            if (tok != ds4_token_eos(e)) g_v41_last_decode_steps++;
             produced++;
             /* The engine's id-level instrument (core_v41_api.c:246): one line
              * per emitted token, absolute position + id, in emission order.
@@ -865,25 +945,18 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
              * mismatch here, which is why the engine prints it at all
              * (core_v41_api.c:244-245). */
             if (g_ds4_v41_emit_trace) fprintf(stderr, "[emit] %u %d\n", st.n_past, tok);
-            const bool draft_now = spec;   /* speculation on: every step drafts (the scheduler picks k, may be 0) */
-            /* Pure decode step on the graph (core_v41_api.c:257-267): no
-             * speculation, or a round the scheduler sat out.  The first step
+            /* Pure decode with speculation disabled. The first step
              * of a shape stays direct (it builds every lazy allocation;
              * capture must not allocate), then one launch per step.  Emit
              * rides on the graph: launch, emit, wait. */
-            if (produced < n_predict && !draft_now && v41_graph_ready(&st) && tok != ds4_token_eos(e) && st.n_past + 1u <= st.ctx) {
+            if (produced < n_predict && !spec && v41_graph_ready(&st) && tok != ds4_token_eos(e) && st.n_past + 1u <= st.ctx) {
                 int32_t nt = 0;
-                const double ts0 = now_sec();
                 if (!v41_graph_launch(e, &st, (int32_t)tok, 0)) { rc = 1; break; }
                 v41_turn_ids_add(&turn, &tok, 1u);   /* the state now holds this position */
-                if (emit && emit((int)tok, ud) != 0) {
-                    /* A failed wait fails the run, so the turn save below
-                     * never captures a state the step did not finish. */
-                    if (!v41_graph_wait(e, &st, &nt)) rc = 1;
-                    break;
-                }
+                /* Drain the graph even on disconnect before saving the turn. */
+                const bool interrupted = emit && emit(tok, ud) != 0;
                 if (!v41_graph_wait(e, &st, &nt)) { rc = 1; break; }
-                if (spec) v41_sched_cost(&cal, 1u, (now_sec() - ts0) * 1e3);   /* one pure step's wall time: the scheduler's price basis */
+                if (interrupted) break;
                 /* The penalty route (core_v41_api.c:264-266): the token in the
                  * graph's tail slot is not used; read this step's logits row
                  * (row 0, n=1) back and sample on the host after the
@@ -894,31 +967,27 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                 v41_gen_dump_row(&st, gen_fd);
                 continue;
             }
-            if (emit && emit((int)tok, ud) != 0) break;   /* the CLI's EOS convention: nonzero = stop */
-            if (produced >= n_predict || (int)tok == ds4_token_eos(e)) { break; }
+            /* A callback stop can mean a disconnected client, even on the
+             * final token. Only EOS or a delivered token budget may recycle. */
+            const bool halted = emit && emit((int)tok, ud) != 0;
+            complete = (int)tok == ds4_token_eos(e) || (!halted && produced >= n_predict);
+            if (halted || complete) break;
             if (st.n_past + 1u > st.ctx) { fprintf(stderr, "[v41] context full %u\n", st.ctx); break; }
             /* ---- one round (core_v41_api.c:272-390) ---- */
             uint32_t k = 0;
             int32_t batch[DS4_MTP_MAX_BLOCK + 1];
             batch[0] = tok;
-            double tr0 = now_sec();
+            const double tr0 = draft_inflight ? t_dl0 : now_sec();
             float sched_val = 0.f;   /* the scheduler's predicted yield/cost (printed for k=0 rounds too) */
-            bool drafted = false, have_draft = false;
             const uint32_t pos_round = st.n_past;   /* the round's first position (diagnostic) */
-            if (draft_inflight) {
-                /* The previous round's end already sent this draft (core_v41_api.c:279-283): wait only. */
-                draft_inflight = false; tr0 = t_dl0;
-                if (draft_r == 1 && !v41_draft_wait(&dr)) { rc = 1; break; }
-                have_draft = draft_r != 0;
-            } else if (draft_now) {
-                dr.t_launched = 0.0;
-                const int r = v41_draft_launch(e, &st, &dr, (int32_t)tok, st.n_past - 1u);
-                if (r == 1 && t_prev_end > 0.0 && dr.t_launched > t_prev_end) { h_vd += dr.t_launched - t_prev_end; h_vdn++; }
-                if (r == 1 && !v41_draft_wait(&dr)) { rc = 1; break; }
-                have_draft = r != 0;
+            /* A previous launch may have returned 0. Don't retry that draft. */
+            if (spec && !draft_inflight) {
+                draft_r = v41_draft_launch(e, &st, &dr, (int32_t)tok, st.n_past - 1u);
             }
-            if (have_draft) {
-                drafted = true;
+            draft_inflight = false;
+            if (draft_r == 1 && !v41_draft_wait(&dr)) { rc = 1; break; }
+            const bool drafted = draft_r != 0;
+            if (drafted) {
                 uint32_t use = (uint32_t)verify_k;
 #ifdef _WIN32
                 // The first A run on N1X separated low- and high-yield
@@ -931,14 +1000,27 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                 }
 #endif
                 if (!use) use = v41_draft_pick_k(dr.host_conf, dr.block, &sched_val, &cal);
-                if (!verify_k && sched_val < 1.0f) spec_skipped++;   /* predicted not to repay even the draft */
+#ifdef _WIN32
+                if (sweep && dr.block == 5u) {
+                    static const uint8_t order[] = {5, 1, 4, 2, 3, 0};
+                    const uint32_t i = trial_round++ % 6u;
+                    use = order[reverse ? 5u - i : i];
+                }
+#endif
                 k = dr.block < use ? dr.block : use;
+                if (!k) spec_skipped++;
                 /* Only positions inside the real context can be verified. */
                 const uint32_t room_k = st.ctx - st.n_past - 1u;
                 if (k > room_k) { k = room_k; }
                 for (uint32_t i = 0; i < k; i++) batch[i + 1u] = dr.host_ids[i + 1u];
             }
             const uint32_t nb = 1u + k;
+#ifdef _WIN32
+            double before_capture = 0.0;
+            uint32_t captures = 0;
+            const bool track_capture = discount || (watch && k && k == dr.block && !cal.cnt[nb]);
+            if (track_capture) v41_graph_capture_cost(&st, &before_capture, &captures);
+#endif
             const double tr1 = now_sec();
             double tr2 = tr1, tr3;
             int32_t want[DS4_MTP_MAX_BLOCK + 1];
@@ -951,7 +1033,7 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             if (k && v41_graph_batch_ready(&st, nb) && v41_graph_batch_launch(e, &st, batch, nb)) {
                 h_dv += now_sec() - tr1; h_dvn++;
                 if (!v41_graph_batch_wait(e, &st, want)) { rc = 1; break; }
-                tr3 = now_sec(); walked_graph = true; t_prev_end = tr3;
+                tr3 = now_sec(); walked_graph = true;
             } else if (!k && v41_graph_ready(&st)) {
                 /* A k=0 round (the draft ran, the scheduler sat it out): this
                  * step is a plain single-token step on the n=1 graph
@@ -990,8 +1072,39 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                  * would never collect graph samples -- self-fulfilling.
                  * Draft cost likewise excluded on a warm-up round. */
                 const bool steady = walked_graph || !(k ? v41_graph_batch_ready(&st, nb) : v41_graph_ready(&st));
+#ifdef _WIN32
+                if (measure) {
+                    double v1, slope;
+                    const double fit = v41_sched_fit(&cal, &v1, &slope) ? v1 + k * slope : -1.0;
+                    fprintf(stderr, "[verify-trial] pos=%u rows=%u graph=%d steady=%d draft_us=%.3f verify_us=%.3f fit_us=%.3f\n",
+                            pos_round, nb, walked_graph, steady, (tr1 - tr0) * 1e6, (tr3 - tr2) * 1e6, fit * 1e3);
+                }
+#endif
                 if (!dr.last_warm) v41_sched_draft_cost(&cal, (tr1 - tr0) * 1e3);
-                if (steady) v41_sched_cost(&cal, nb, (tr3 - tr2) * 1e3);
+                if (steady) {
+                    double cost = tr3 - tr2;
+#ifdef _WIN32
+                    /* Price the next replay without the one-time host capture.
+                     * Keep the measured wall time intact in diagnostics. */
+                    if (track_capture && walked_graph) {
+                        double after_capture;
+                        v41_graph_capture_cost(&st, &after_capture, &captures);
+                        if (discount) cost -= after_capture - before_capture;
+                        else cold_ms = (after_capture - before_capture) * 1e3;
+                    }
+#endif
+                    v41_sched_cost(&cal, nb, cost * 1e3);
+                }
+#ifdef _WIN32
+                if (cold_ms > 0) {
+                    singles = k ? 0 : singles + 1u;
+                    if (v41_sched_recover(&cal, dr.block + 1u, cold_ms, singles, recover)) {
+                        fprintf(stderr, "[v41] DSpark cold sample pos=%u capture_ms=%.3f singles=%u\n",
+                                pos_round, cold_ms, singles);
+                        cold_ms = 0;
+                    }
+                }
+#endif
             }
             uint32_t a = 0;
             while (a < k && want[a] == batch[a + 1u]) a++;   /* accept the longest matching prefix */
@@ -1034,12 +1147,19 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
              * of stalling the GPU (nsys measured 1.26 ms idle there).  A
              * stopping round does not send.  A launch that returns 0 is marked
              * too: the round top must not retry it. */
-            bool cont = spec && produced + a < (uint32_t)n_predict && tok_next != ds4_token_eos(e) && st.n_past + 1 <= st.ctx;
+            /* tok_next is already known. Only draft if the caller can
+             * consume a token beyond it and the accepted prefix. */
+            bool cont = spec && produced + a + 1u < (uint32_t)n_predict && tok_next != ds4_token_eos(e) && st.n_past + 1 <= st.ctx;
             for (uint32_t i = 0; cont && i < a; i++) if (batch[i + 1u] == ds4_token_eos(e)) cont = false;
             if (cont) {
                 t_dl0 = now_sec(); dr.t_launched = 0.0;
                 draft_r = v41_draft_launch(e, &st, &dr, (int32_t)tok_next, st.n_past - 1u);
-                if (draft_r == 1 && t_prev_end > 0.0 && dr.t_launched > t_prev_end) { h_vd += dr.t_launched - t_prev_end; h_vdn++; }
+                /* Only pair adjacent graph launches. A k=0 round must not
+                 * accumulate elapsed time since an earlier verification. */
+                if (draft_r == 1 && walked_graph && dr.t_launched > tr3) {
+                    h_vd += dr.t_launched - tr3;
+                    h_vdn++;
+                }
                 draft_inflight = true;
             }
             /* The earned tokens: the draft matched the main model, emit them
@@ -1052,11 +1172,13 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                  * accepted tokens (core_v41_api.c:387, the same absolute-
                  * position convention as the loop-top site). */
                 if (g_ds4_v41_emit_trace) fprintf(stderr, "[emit] %u %d\n", st.n_past - a + i, t);
-                if ((emit && emit(t, ud) != 0) || t == ds4_token_eos(e)) { stop = true; break; }
+                const bool interrupted = emit && emit(t, ud) != 0;
+                complete = t == ds4_token_eos(e) || (!interrupted && produced >= n_predict);
+                if (interrupted || complete) { stop = true; break; }
             }
             tok = tok_next;
         }
-        if (draft_inflight && draft_r == 1) (void)v41_draft_wait(&dr);   /* the loop stopped with a draft in flight (emit stop / cap): drain before free */
+        if (draft_inflight && draft_r == 1 && !v41_draft_wait(&dr)) rc = 1;   /* the loop stopped with a draft in flight (emit stop / cap): drain before free */
         /* The engine's summary (core_v41_api.c:393-411). */
         if (spec_rounds) {
             g_v41_last_spec_rounds = (int)spec_rounds;
@@ -1088,15 +1210,24 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
      * just said instead of re-prefilling it.  n_past is the authority, never
      * `produced`; the ids must cover it exactly, or no checkpoint is written
      * (one that described other tokens would be WRONG KV, not slow KV). */
+    const double cleanup = v41_cost_start();
     if (rc == 0 && st.n_past > np && turn.n == st.n_past - np) {
         v41_kvreuse_save_turn(&st, prompt, np, turn.ids, turn.n, imgs ? imgs->sig_of : NULL);
     }
+    const double release = cleanup ? now_sec() : 0;
     v41_turn_ids_free(&turn);
     free(rowbuf); free(hist.tok); free((void *)hist.brk);   /* the penalty route's buffers (core_v41_api.c:419) */
     if (gen_fd) fclose(gen_fd);
     if (spec) v41_draft_free(&dr);
     if (am) ds4_gpu_tensor_free(am);
+#ifdef _WIN32
+    if (retain && complete && !rc && spec && v41_workspace_park(&st, native)) return rc;
+    if (reuse && complete && !rc) v41_state_release(&st, reuse);
+    else
+#endif
     v41_state_free(&st);
+    if (cleanup) fprintf(stderr, "[v41-release] save_us=%.0f state_us=%.0f\n",
+                         (release - cleanup) * 1e6, (now_sec() - release) * 1e6);
     return rc;
 }
 

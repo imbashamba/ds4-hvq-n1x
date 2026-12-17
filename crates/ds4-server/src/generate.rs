@@ -147,6 +147,11 @@ pub trait DecodeIo {
     fn is_v41(&self) -> bool {
         false
     }
+    /// Delay until the next idle memory check. Zero allows an indefinite wait.
+    #[cfg(windows)]
+    fn idle_wait_ms(&self) -> u32 {
+        0
+    }
     /// The V4.1 push entry: the engine's one-shot generate with callbacks
     /// (`ds4_engine_v41_generate_argmax`).  `sampling` is the per-request
     /// decode face (the engine's ds4_engine_set_decode_sampling,
@@ -181,6 +186,10 @@ pub trait DecodeIo {
     /// Zero for engines that do not speculate.
     fn v41_last_spec_stats(&self) -> (i32, i32, i32) {
         (0, 0, 0)
+    }
+    /// Engines without a native step count use one step per output token.
+    fn v41_last_decode_steps(&self) -> Option<i32> {
+        None
     }
     /// The last V4.1 run's restored token count (U-B; the engine's
     /// `ds4_engine_v41_last_reused`, core_v41_kvreuse.c:28), reported as usage
@@ -3398,7 +3407,6 @@ struct V41EmitState<'a, W: Write> {
     anth: Option<AnthropicStream>,
     resp: Option<ResponsesStream>,
     first_tok: Option<Instant>,
-    decode_steps: i32,
     token_ids: Vec<i32>,
     finish: &'static str,
     last_heartbeat: Instant,
@@ -3443,7 +3451,6 @@ impl<W: Write> V41EmitState<'_, W> {
         if self.acc.completion >= self.max_tokens {
             return false;
         }
-        self.decode_steps += 1;
         let piece = match self.engine.token_text(token) {
             Ok(piece) => piece,
             Err(error) => {
@@ -3730,7 +3737,6 @@ fn generate_terminal_v41(
         anth,
         resp,
         first_tok: None,
-        decode_steps: 0,
         token_ids: Vec::new(),
         finish: "length",
         last_heartbeat: Instant::now(),
@@ -3896,15 +3902,9 @@ fn generate_terminal_v41(
     st.req.timings.prefill_tokens = prompt_n;
     st.req.timings.prefill_cached = kv_reused;
     st.req.timings.decode_tokens = completion;
-    // The engine's speculation account is the round count
-    // (`ds4_engine_v41_last_spec_stats`, core_v41_api.c:41-46); the sink's
-    // per-token counter is not a step counter -- a speculative run advances
-    // several tokens per round, and counting tokens made tok_per_step read
-    // 1.00 on a run that moved 2.8 tokens per round (2026-10-12).  The
-    // timing block below rebuilds the whole struct, so both writes take
-    // this one value.
-    let (rounds, _, _) = engine.v41_last_spec_stats();
-    let decode_steps = if rounds > 0 { rounds } else { st.decode_steps };
+    // Speculation rounds omit single-token steps. The engine counts both
+    // and groups a main token with only the accepted suffix actually sent.
+    let decode_steps = engine.v41_last_decode_steps().unwrap_or(completion);
     st.req.timings.decode_steps = decode_steps;
     if completion > 0 {
         if let Some(t_first) = st.first_tok {
@@ -4815,6 +4815,15 @@ impl DecodeIo for NativeDecode<'_> {
         self.v41.is_some()
     }
 
+    #[cfg(windows)]
+    fn idle_wait_ms(&self) -> u32 {
+        if self.is_v41() {
+            self.model.v41_idle_wait_ms()
+        } else {
+            0
+        }
+    }
+
     fn v41_generate(
         &self,
         prompt: &[i32],
@@ -4873,6 +4882,10 @@ impl DecodeIo for NativeDecode<'_> {
 
     fn v41_last_spec_stats(&self) -> (i32, i32, i32) {
         ds4_core::v41_last_spec_stats()
+    }
+
+    fn v41_last_decode_steps(&self) -> Option<i32> {
+        Some(ds4_core::v41_last_decode_steps())
     }
 
     fn v41_kvreuse_last_reused(&self) -> i32 {

@@ -56,14 +56,21 @@ def main() -> int:
             + named_struct(forward, "ds4_v41_images") + "\n"
             + structure(forward, "ds4_v41_state") + "\n"
             + structure(draft, "ds4_v41_draft") + "\n"
+            + structure(draft, "v41_sched") + "\n"
             + structure(kvreuse, "v41_turn_ids") + "\n"
+            + function(kvreuse, "v41_message_cut")[0] + "\n"
             + forward[forward.index("struct ds4_v41_feed {") : forward.index("static int v41_feed_tramp")]
         )
         groups = {
-            "ds41_boundary_alloc.inc": (forward_path, forward, ["v41_state_alloc"]),
-            "ds41_boundary_feed.inc": (forward_path, forward, ["v41_gen_cap", "v41_feed_tramp", "v41_feed_wait_tramp", "v41_feed_next_tramp", "ds4_v41_feed_close", "ds4_v41_feed_open"]),
+            "ds41_boundary_sched.inc": (draft_path, draft, ["v41_sched_sigmoid", "v41_sched_observe",
+                                                           "v41_sched_cost", "v41_sched_draft_cost",
+                                                           "v41_sched_recover", "v41_sched_fit", "v41_draft_pick_k"]),
+            "ds41_boundary_alloc.inc": (forward_path, forward, ["v41_cost_start", "v41_scratch_bytes",
+                                                               "v41_alloc_scratch", "v41_clear_window", "v41_state_alloc"]),
+            "ds41_boundary_feed.inc": (forward_path, forward, ["v41_gen_cap", "v41_feed_cap", "v41_request_ctx", "v41_feed_tramp", "v41_feed_wait_tramp", "v41_feed_next_tramp", "ds4_v41_feed_close", "ds4_v41_feed_open"]),
             "ds41_boundary_forward.inc": (forward_path, forward, ["v41_forward", "v41_chunk_nc", "v41_prefill_chunk"]),
-            "ds41_boundary_generate.inc": (draft_path, draft, ["ds4_v41_generate_argmax"]),
+            "ds41_boundary_generate.inc": (draft_path, draft, ["ds4_engine_v41_last_decode_steps",
+                                                              "ds4_v41_generate_argmax"]),
         }
         for filename, (path, source, names) in groups.items():
             pieces = []
@@ -71,6 +78,25 @@ def main() -> int:
                 body, line = function(source, name)
                 pieces.append(f'#line {line} "{path}"\n{body}\n')
             (temp / filename).write_text("\n".join(pieces))
+        # Compile the Windows-specific feed path separately with fake
+        # available memory and host pins. Keep the normal driver unchanged.
+        slot = forward[forward.index("#define V41_SLOT_ROWS"):forward.index("static bool v41_slot_enabled")]
+        slot += named_struct(forward, "ds4_v41_feed") + "\n"
+        for name in ("v41_slot_enabled", "v41_gen_cap", "v41_feed_cap", "v41_request_ctx",
+                     "v41_scratch_bytes", "v41_bytes_rows", "v41_bytes_kv", "v41_prefill_peak",
+                     "ds4_v41_prefill_bytes", "ds4_v41_text_prefill_bytes", "v41_feed_tramp", "v41_feed_wait_tramp",
+                     "v41_feed_next_tramp", "v41_workspace_room", "ds4_v41_trim_attention", "ds4_v41_idle_wait_ms",
+                     "v41_attn_take", "v41_attn_park", "v41_cost_start", "ds4_v41_feed_finish",
+                     "ds4_v41_feed_close", "ds4_v41_feed_open"):
+            slot += function(forward, name)[0] + "\n"
+        for name in ("v41_suffix_cap", "v41_suffix_fit"):
+            slot += function(kvreuse, name)[0] + "\n"
+        (temp / "ds41_workspace.inc").write_text(slot)
+        workspace = temp / "test_ds41_graph_feed"
+        subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
+            "-std=c99", "-O0", "-Wall", "-Wextra", "-Wno-unused-parameter", "-I", str(temp),
+            str(root / "tests/test_ds41_graph_feed.c"), "-o", str(workspace)], check=True)
+        subprocess.run([str(workspace)], check=True)
         binary = temp / "test_ds41_generate_boundary"
         subprocess.run(
             shlex.split(os.environ.get("CC", "cc"))

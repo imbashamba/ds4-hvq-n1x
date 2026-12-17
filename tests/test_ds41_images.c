@@ -83,6 +83,7 @@ const ds41_engram_feed *ds4_v41_feed_handle(const ds4_v41_feed *feed) {
     (void)feed;
     return NULL;
 }
+void ds4_v41_feed_finish(ds4_v41_feed *f) { ds4_v41_feed_close(f); }
 void ds4_v41_feed_close(ds4_v41_feed *feed) { (void)feed; }
 void ds4_engine_v41_set_progress(int (*cb)(void *, const char *, int, int), void *ud) {
     (void)cb; (void)ud;

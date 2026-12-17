@@ -51,6 +51,40 @@ function Get-ProfileModel {
     } catch { return $null }
 }
 
+function Get-HvqLaunchSettings {
+    # Allow alignment only through the bounded Windows staging pool.
+    $settings = @{
+        DS4_CUDA_NO_VQ_ALIGN = $(if ($env:DS41_N1X_STREAM_VQ -ne '1') { '1' })
+        # Alignment enables another arithmetic path. Request FP8 explicitly.
+        DS4_DS41_VQ_FP8 = $(if ($env:DS4_DS41_VQ_FP8 -eq '1') { '1' } else { '0' })
+        DS4_WEIGHT_RESIDENCY = 'eager'
+        # Two unbuffered reads share the existing four upload buffers.
+        DS4_N1X_DIRECT_WEIGHTS = $(if ($env:DS4_N1X_DIRECT_WEIGHTS -eq '1') { '1' }
+                                  elseif ($env:DS4_N1X_DIRECT_WEIGHTS -ne '0') { '2' })
+        DS41_N1X_ENGRAM = $(if ($env:DS41_N1X_ENGRAM -ne '0') { '1' })
+        Path = "$env:CUDA_PATH/bin/arm64;$env:Path"
+    }
+    # Inherit explicit values, including '0' and single-width MMA modes.
+    # Only missing or empty settings need a launcher default.
+    $defaults = @{
+        DS41_N1X_ASYNC = '1'
+        DS41_N1X_READERS = '4'  # Per Engram shard
+        DS41_N1X_PREFETCH = '1'
+        DS41_N1X_GRAPH_REUSE = '1'
+        DS41_N1X_VERIFY_TRIAL = 'recover'  # Correct a stale capture sample after repeated single-token steps.
+        DS41_N1X_SUFFIX = '1'
+        DS41_N1X_VQ_STAGE = '1'
+        DS41_N1X_VQ_GROUPS = '1'
+        DS41_N1X_FLAT_MMA = '1'
+        DS41_N1X_PACK_MMA = '1'
+        DS41_N1X_PACK_Q = '1'
+    }
+    foreach ($key in $defaults.Keys) {
+        if (![Environment]::GetEnvironmentVariable($key)) { $settings[$key] = $defaults[$key] }
+    }
+    return $settings
+}
+
 function Assert-PortFree {
     $network = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
     if ($network.GetActiveTcpListeners().Port -contains $port) {
@@ -330,6 +364,17 @@ Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the 
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
 1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
+1214 hVQ enables Engram prefetch, guarded CUDA graph reuse, adaptive scratch and VQ input staging.
+Set DS4_N1X_DIRECT_WEIGHTS=1 for single reads or 0 for buffered reads. The default queues two disk reads.
+Set DS41_N1X_PREFETCH=0, DS41_N1X_GRAPH_REUSE=0, DS41_N1X_SUFFIX=0 or DS41_N1X_VQ_STAGE=0 to disable each.
+Set DS41_N1X_VQ_GROUPS=0 to disable parallel expert grouping and down projection staging.
+Set DS41_N1X_VERIFY_TRIAL=0 to disable recovery after repeated single-token steps in greedy text generation.
+Set DS41_N1X_FLAT_MMA=0 to disable register-direct BF16 prefill on flat 1214 hVQ weights.
+Set DS41_N1X_PACK_MMA=0 to keep separate BF16 input, gate and output buffers.
+Set DS41_N1X_PACK_Q=0 to keep post-attention buffers separate from the query.
+Set DS41_N1X_PACK_O=1 to save 77.25 MiB at 2,048 rows. Retrieval can be slower.
+Set DS41_N1X_ATTN_REUSE=1 for rapid large appends. Retains 512 MiB for five idle seconds and can slow short prompts.
+Set DS41_N1X_GRAPH_IDLE_SEC=60 to release an idle verification workspace after one minute. This keeps the KV cache.
 Use -DSparkVerify 1 through 5 to pin hVQ verification width for comparisons. Zero selects automatic.
 The 1214 STC profiles use CUDA, a single text sequence and embedded DSpark.
 Start and run default to high reasoning (75). Use -ReasoningEffort none, low, high, max or 1-100.
@@ -442,20 +487,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     '--port', $port, '--mtp-mode', $MtpMode.ToLowerInvariant(), '--mem-budget-mb', 110000, '--mem-floor-gb', 2)
                 # The embedded drafter always proposes five. Only verification width varies.
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
-                # Allow alignment only through the bounded Windows staging pool.
-                $settings = @{
-                    DS4_CUDA_NO_VQ_ALIGN = $(if ($env:DS41_N1X_STREAM_VQ -ne '1') { '1' })
-                    # Alignment enables another arithmetic path. Request FP8 explicitly.
-                    DS4_DS41_VQ_FP8 = $(if ($env:DS4_DS41_VQ_FP8 -eq '1') { '1' } else { '0' })
-                    DS4_WEIGHT_RESIDENCY = 'eager'
-                    # Stream the large weights without evicting cached Engram rows.
-                    DS4_N1X_DIRECT_WEIGHTS = $(if ($env:DS4_N1X_DIRECT_WEIGHTS -ne '0') { '1' })
-                    DS41_N1X_ENGRAM = $(if ($env:DS41_N1X_ENGRAM -ne '0') { '1' })
-                    # One fetch worker publishes each layer. Decode readers are per shard.
-                    DS41_N1X_ASYNC = $(if ($env:DS41_N1X_ASYNC) { $env:DS41_N1X_ASYNC } else { '1' })
-                    DS41_N1X_READERS = $(if ($env:DS41_N1X_READERS) { $env:DS41_N1X_READERS } else { '4' })
-                    Path = "$env:CUDA_PATH/bin/arm64;$env:Path"
-                }
+                $settings = Get-HvqLaunchSettings
             } elseif ($qwen) {
                 $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)
                 if ($PSBoundParameters.ContainsKey('MtpMode')) { $launch.ArgumentList += @('--mtp-mode', $MtpMode.ToLowerInvariant()) }

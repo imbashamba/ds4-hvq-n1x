@@ -1,0 +1,17 @@
+cycle,case,topic,target,elapsed,seconds,ttft_ms,prompt,cached,output,finish,prefill_tok_s,decode_tok_s,tok_per_step,sha256,answer
+1,warmup,sliding window maximum,,25.3077,2.688,2541.8,16,0,1,stop,6.3,,1.0,,4
+1,retrieve,sliding window maximum,,33.603,8.295,7914.9,8291,0,2,stop,1048.8,2.8,2.0,,72519
+1,resend,sliding window maximum,,34.1826,0.579,157.5,8291,8291,2,stop,57386.1,2.5,2.0,,72519
+1,read,sliding window maximum,,36.5325,2.349,1294.8,474,0,42,tool_calls,366.7,39.7,4.67,,
+1,edit,sliding window maximum,,52.2161,15.683,13750.3,17141,517,86,tool_calls,1248.6,44.5,5.38,,
+1,retry,sliding window maximum,,54.7864,2.57,807.7,17252,17228,86,tool_calls,22245.6,48.8,5.38,,
+1,test,sliding window maximum,,56.3148,1.528,538.6,17353,17339,39,tool_calls,33624.9,39.1,4.88,,
+1,summary,sliding window maximum,,57.2417,0.927,630.2,17414,17393,2,stop,28646.9,3.7,2.0,,
+1,code-0,sliding window maximum,,60.8366,3.595,473.7,30,0,128,length,63.4,40.9,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+1,math-0,sliding window maximum,,62.5681,1.731,849.9,48,0,27,stop,56.5,30.1,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+1,guide-0,sliding window maximum,,67.597,5.029,590.8,35,0,128,length,59.3,28.7,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+1,code-1,sliding window maximum,,70.6956,3.098,331.0,30,0,128,length,90.8,46.1,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+1,math-1,sliding window maximum,,71.8755,1.18,417.8,48,0,27,stop,115.1,35.1,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+1,guide-1,sliding window maximum,,76.037,4.161,375.0,35,0,128,length,93.5,33.8,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+1,calibration,,,79.9613,3.924,3789.0,2512,0,1,length,664.5,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+1,sweep,,32768,116.816,36.8541,32036.0,32749,0,128,length,1023.4,26.4,2.03,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,

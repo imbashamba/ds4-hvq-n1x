@@ -82,6 +82,7 @@ import json
 import os
 import re
 import struct
+import threading
 from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
@@ -165,18 +166,12 @@ class VirtualFile:
         self.sizes = [os.path.getsize(p) for p in self.paths]
         self.starts = np.concatenate([[0], np.cumsum(self.sizes)]).astype(np.int64)
         self.size = int(self.starts[-1])
-        self._fds = [os.open(p, os.O_RDONLY) for p in self.paths]
+        self._files = [open(p, "rb", buffering=0) for p in self.paths]
+        self._locks = [threading.Lock() for _ in self.paths] if not hasattr(os, "preadv") else None
 
     def close(self):
-        for fd in self._fds:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
-        self._fds = []
-
-    def __del__(self):
-        self.close()
+        for part in self._files:
+            part.close()
 
     def part_spans(self, offset: int, n: int) -> List[Tuple[int, str, int, int]]:
         """[(part_index, part_path, offset_in_part, length)] covering [offset, offset+n)."""
@@ -199,9 +194,18 @@ class VirtualFile:
         mv = memoryview(out).cast("B")
         done = 0
         for i, _, loc, ln in self.part_spans(offset, mv.nbytes):
+            part = self._files[i]
             got = 0
             while got < ln:
-                k = os.preadv(self._fds[i], [mv[done + got: done + got + min(_MAXIO, ln - got)]], loc + got)
+                chunk = mv[done + got: done + min(ln, got + _MAXIO)]
+                if self._locks is None:
+                    k = os.preadv(part.fileno(), [chunk], loc + got)
+                else:
+                    # Windows lacks preadv. Prefetch and foreground reads
+                    # must share a file position only within this lock.
+                    with self._locks[i]:
+                        part.seek(loc + got)
+                        k = part.readinto(chunk)
                 if k <= 0:
                     raise IOError(f"short read in {self.paths[i]} at {loc + got}")
                 got += k

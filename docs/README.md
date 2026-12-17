@@ -9,7 +9,7 @@ particular build, artifact, host and workload.
 
 | Starting point | Read |
 |---|---|
-| Windows N1X DeepSeek performance work | [TODO and experiment status](TODO.md) |
+| Windows N1X DeepSeek performance work | [TODO and experiment status](releases/v0.1.6-ds41f-1214-hvq-todo.md) |
 | I know the attention, recurrence, expert, cache or quantization scheme | [Mechanism index](knowledge/README.md), including [rejected techniques](knowledge/README.md#prior-rejections) |
 | I know the model | [Model-to-mechanism index](models/README.md), [family contracts](models/families.md) and the [Model Zoo](../README.md#model-zoo) |
 | I am porting a model | [Architecture fingerprint and porting sequence](playbooks/model-porting.md) |

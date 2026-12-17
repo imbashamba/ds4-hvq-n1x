@@ -154,6 +154,10 @@ float *v41_vision_run(void *engine, const float *patches, uint64_t patches_len,
  * starts a prefill only when MemAvailable covers twice this plus the images
  * (server_sched_v41.c:58). */
 uint64_t ds4_v41_prefill_bytes(void *engine, int n_prompt);
+#ifdef _WIN32
+/* Full-size text feeds use generation's KV limit regardless of prefix reuse. */
+uint64_t ds4_v41_text_prefill_bytes(void *engine, int n_prompt, int n_predict);
+#endif
 
 /* Greedy generate (the engine's ds4_engine_v41_generate_argmax,
  * core_v41_api.c:426-470 + the round drive :175-425): prompt prefill in
@@ -266,6 +270,8 @@ typedef struct { int32_t *tok; uint32_t n, cap; const uint8_t *brk; } v41_hist;
  * entry clears the three counters and the spec summary writes them, so the
  * server can report the round/accept rates after the call returns. */
 void ds4_engine_v41_last_spec_stats(int *rounds, int *offered, int *accepted);
+/* Main output tokens, including single-token steps and excluding terminal EOS. */
+int ds4_engine_v41_last_decode_steps(void);
 
 /* The engine's prefill progress hook (core_v41_api.c:187-194): called once
  * per prefill chunk with the running count; a nonzero return aborts the
@@ -292,6 +298,14 @@ typedef struct ds4_v41_feed ds4_v41_feed;
 ds4_v41_feed *ds4_v41_feed_open(void *engine, int n_prompt, ds4_v41_rows_fn fn, void *ud,
                                 ds4_v41_wait_fn wait, void *wait_ud,
                                 ds4_v41_next_fn next, void *next_ud);
+/* Finish may recycle storage only after generation and provider drain
+ * both succeeded. Close always destroys it, including on early exits. */
+void ds4_v41_feed_finish(ds4_v41_feed *f);
+#ifdef _WIN32
+/* Call on the engine owner between requests. Zero means no wakeup needed. */
+uint32_t ds4_v41_idle_wait_ms(void *engine);
+int ds4_v41_trim_attention(void *engine);
+#endif
 void ds4_v41_feed_close(ds4_v41_feed *f);
 const ds41_engram_feed *ds4_v41_feed_handle(const ds4_v41_feed *f);
 

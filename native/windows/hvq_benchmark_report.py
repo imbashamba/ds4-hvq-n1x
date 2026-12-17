@@ -82,6 +82,71 @@ def dispatch(source):
     return result
 
 
+def power_samples(path, meta, elapsed):
+    """Check that AC telemetry covers the timed run whenever available."""
+    with (path / "power.csv").open() as f:
+        power = list(csv.DictReader(f))
+    if not power and meta.get("power_available", True):
+        raise ValueError(f"Missing power samples in {path}")
+    if power:
+        times = [float(s["timestamp"]) - meta["started"] for s in power]
+        if (any(s["plugged"] != "1" for s in power) or abs(times[0]) > 1
+                or times[-1] < elapsed - 2
+                or any(not 0 < b - a <= 2 for a, b in zip(times, times[1:]))):
+            raise ValueError(f"Power interruption or missing power samples in {path}")
+    return len(power)
+
+
+def gpu_samples(source, started):
+    with (source / "gpu.csv").open() as f:
+        return [(datetime.strptime(ts, "%Y/%m/%d %H:%M:%S.%f").timestamp() - started,
+                 int(mem), int(sm), int(util), float(temp))
+                for ts, mem, sm, util, temp in csv.reader(f)]
+
+
+def trial_resources(path, meta, start, end, *, samples=None):
+    """Whole-process memory extrema and mean SM clock during timed requests."""
+    with (path / "host.csv").open() as f:
+        free = min(int(r["available"]) for r in csv.DictReader(f))
+    if samples is None:
+        samples = gpu_samples(path, meta["started"])
+    peak = max(mem for _, mem, *_ in samples)
+    clock = stats.mean(sm for t, _, sm, *_ in samples if start <= t <= end)
+    return dict(free_gib=round(free / GIB, 2), peak_gpu_mib=peak, mean_mhz=round(clock))
+
+
+def step_audit(source):
+    """Recover delivered output groups from archived V4.1 KV and DSpark logs."""
+    events = [json.loads(line) for line in (source / "requests.jsonl").read_text().splitlines()]
+    if events[0]["case"] != "ready" or events[-1]["case"] != "complete":
+        raise ValueError(f"Incomplete run in {source}")
+    sections = (source / "server.log").read_text(errors="replace").split("engram rows: open cached")[1:]
+    for index, (event, section) in enumerate(zip(events[1:-1], sections, strict=True), 1):
+        count = event["output"]
+        if count == 1 and event["tok_per_step"] == 1:
+            continue
+        checkpoint = re.findall(r"KV turn checkpoint (\d+) token", section)
+        summary = re.findall(r"DSpark: (\d+) rounds .* histogram (.*)", section)
+        if len(checkpoint) != 1 or len(summary) != 1:
+            raise ValueError(f"Missing or ambiguous account in {source}, request {index}")
+        rounds, histogram = summary[0]
+        bins = [tuple(map(int, pair.split(":"))) for pair in histogram.split()]
+        accepted = sum(k * freq for k, freq in bins)
+        committed = int(checkpoint[0]) - event["prompt"]
+        # A committed row is a main token or an accepted draft. A final main
+        # token can be delivered without being committed. Some accepted rows
+        # may be committed but suppressed at the output limit or a stop.
+        steps = max(committed, count) - accepted
+        if (sum(freq for _, freq in bins) != int(rounds)
+                or not count - 1 <= committed <= count + max(k for k, _ in bins)
+                or not 0 < int(rounds) <= steps <= count
+                or min(abs(count / n - event["tok_per_step"]) for n in (int(rounds), steps)) > .005001):
+            raise ValueError(f"Inconsistent counts in {source}, request {index}")
+        yield dict(run=source.name, request=index, case=event["case"], prompt=event["prompt"],
+                   output=count, committed=committed, verified=int(rounds), accepted=accepted,
+                   steps=steps, reported=event["tok_per_step"], corrected=round(count / steps, 6))
+
+
 def report(source):
     meta = json.loads((source / "meta.json").read_text())
     if meta["action"] not in ("sweep", "soak"):
@@ -90,14 +155,13 @@ def report(source):
     if events[0]["case"] != "ready" or events[-1]["case"] != "complete":
         raise ValueError("Run is incomplete")
     boot, elapsed = events[0]["elapsed"], events[-1]["elapsed"]
+    if "power_available" in meta:
+        power_samples(source, meta, elapsed)
     errors = [r for r in events if r["case"] == "error"]
     rows = [r for r in events if "seconds" in r]
     with (source / "host.csv").open() as f:
         host = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
-    with (source / "gpu.csv").open() as f:
-        gpu = [(datetime.strptime(ts, "%Y/%m/%d %H:%M:%S.%f").timestamp() - meta["started"],
-                int(mem), int(sm), int(util), float(temp))
-               for ts, mem, sm, util, temp in csv.reader(f)]
+    gpu = gpu_samples(source, meta["started"])
     if host[-1]["elapsed"] < elapsed - 5 or gpu[-1][0] < elapsed - 5:
         raise ValueError("Missing telemetry near end of run")
     result = {k: meta[k] for k in ("action", "settings", "server_sha256", "corpus_sha256")}
@@ -149,4 +213,9 @@ def report(source):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
-    print(json.dumps(report(parser.parse_args().source), indent=2))
+    parser.add_argument("--audit-steps", type=Path, help="Write a separate multi-token report for archived KV runs")
+    args = parser.parse_args()
+    if args.audit_steps:
+        write_csv(args.audit_steps, list(step_audit(args.source)))
+    else:
+        print(json.dumps(report(args.source), indent=2))

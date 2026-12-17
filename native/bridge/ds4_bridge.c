@@ -1044,6 +1044,9 @@ int ds4_bridge_v41_kvreuse_import(const char *path, uint64_t offset, uint64_t by
 void ds4_bridge_v41_last_spec_stats(int *rounds, int *offered, int *accepted) {
     ds4_engine_v41_last_spec_stats(rounds, offered, accepted);
 }
+int ds4_bridge_v41_last_decode_steps(void) {
+    return ds4_engine_v41_last_decode_steps();
+}
 
 void ds4_bridge_v41_set_sampling(const ds4_bridge_v41_sampling *sp) {
     if (!sp) {
@@ -1103,6 +1106,19 @@ uint64_t ds4_bridge_v41_prefill_bytes(ds4_bridge_model *m, int n_prompt) {
     if (!m || !m->engine) return 0;
     return ds4_v41_prefill_bytes(m->engine, n_prompt);
 }
+
+#ifdef _WIN32
+uint64_t ds4_bridge_v41_text_prefill_bytes(ds4_bridge_model *m, int n_prompt, int n_predict) {
+    return m && m->engine ? ds4_v41_text_prefill_bytes(m->engine, n_prompt, n_predict) : 0;
+}
+
+uint32_t ds4_bridge_v41_idle_wait_ms(ds4_bridge_model *m) {
+    return m ? ds4_v41_idle_wait_ms(m->engine) : 0;
+}
+int ds4_bridge_v41_trim_attention(ds4_bridge_model *m) {
+    return m && ds4_v41_trim_attention(m->engine);
+}
+#endif
 
 uint64_t ds4_bridge_v41_images_bytes(const ds4_bridge_v41_images *images) {
     if (!images || images->n <= 0) return 0;
@@ -1198,7 +1214,8 @@ int ds4_bridge_v41_generate(ds4_bridge_model *m,
     /* A failed layer wait can return while the host still fills pinned rows.
      * Drain on every result while those destinations remain alive. */
     const int drain_rc = feed && drain ? drain(rows_ud) : 0;
-    ds4_v41_feed_close(feed);
+    if (!rc && !drain_rc) ds4_v41_feed_finish(feed);
+    else ds4_v41_feed_close(feed);
     if (rc != 0) {
         set_err(err, errlen, "V4.1 generate failed");
         return rc;

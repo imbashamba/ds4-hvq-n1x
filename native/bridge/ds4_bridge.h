@@ -406,6 +406,7 @@ int ds4_bridge_v41_kvreuse_import(const char *path, uint64_t offset, uint64_t by
  * ds4_engine_v41_last_spec_stats, core_v41_api.c:41-46): rounds/offered/
  * accepted, cleared by the next generate entry.  Any pointer may be NULL. */
 void ds4_bridge_v41_last_spec_stats(int *rounds, int *offered, int *accepted);
+int ds4_bridge_v41_last_decode_steps(void);
 /* The per-request decode-sampling face (the engine's
  * ds4_engine_set_decode_sampling, core_v41_api.c:10-13; the struct and its
  * semantics at ds41_forward.h).  All-zero = bare argmax; NULL resets to that.
@@ -457,6 +458,11 @@ typedef struct {
  * formulas (ds4_v41_req_prefill_bytes / ds4_v41_images_bytes); the caller
  * compares 2x their sum against MemAvailable. */
 uint64_t ds4_bridge_v41_prefill_bytes(ds4_bridge_model *m, int n_prompt);
+#ifdef _WIN32
+uint64_t ds4_bridge_v41_text_prefill_bytes(ds4_bridge_model *m, int n_prompt, int n_predict);
+uint32_t ds4_bridge_v41_idle_wait_ms(ds4_bridge_model *m);
+int ds4_bridge_v41_trim_attention(ds4_bridge_model *m);
+#endif
 uint64_t ds4_bridge_v41_images_bytes(const ds4_bridge_v41_images *images);
 /* The golden gate's tower entry (the engine's v41_vision_run,
  * core_v41_vision.c:116-131, called by core_v41_vision_gate.c:80):

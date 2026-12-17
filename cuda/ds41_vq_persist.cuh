@@ -230,9 +230,9 @@ __global__ static void __launch_bounds__(1024, 1) v41_vq_dn_persist_kernel(float
  * groups same-expert pairs from `order` (pairs sorted by expert), the bitstream
  * is read once, codewords decoded once, and the nt tokens of the group each
  * multiply (v41_vq_stream<M>). Codebook: one per layer, one persistent block
- * per SM, copied once — same as the n=1 kernels. Activations/h stay in global
- * (L1): a 13-bit codebook (64 KB) plus 4 rows of activations (40 KB) exceeds
- * the ~99 KB opt-in cap.
+ * per SM, copied once — same as the n=1 kernels. The N1X gate/up specialization
+ * stages BF16 inputs alongside the codebook. The optional N1X down path
+ * stages only the groups assigned to this block.
  * Registers: the n=1 kernel already sits at 64 (1024 threads); multi-token
  * adds M-1 accumulators + results and reads activations on use, so M=2 fits in
  * 32 warps.
@@ -243,12 +243,33 @@ __global__ static void __launch_bounds__(1024, 1) v41_vq_dn_persist_kernel(float
  * warps in flight loses more than the byte savings — 32 warps, M=2, always). */
 #define V41_VQPN_M 2u
 
-/* Block head: group same-expert pairs from `order` (q = group start in order,
- * m = pairs in the group, <= V41_VQPN_M); thread 0 does it, the rest wait at
- * the barrier. (Moving this table into v41_vq_order_kernel was measured
- * noise and reverted in the engine.) */
+/* Group adjacent pairs of the same expert in sorted order, at most two
+ * per group. For a single warp, even ranks within each expert are the
+ * leaders. A ballot gives their output indices in the same stable order. */
+template <bool WARP>
 __device__ __forceinline__ static void v41_vqpn_groups(const int32_t *sel, const int32_t *order, uint32_t np,
                                                        uint32_t *gq, uint32_t *gm, uint32_t *ng) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 700
+    if (WARP && np <= 32u) {
+        if (threadIdx.x < 32) {
+            const uint32_t lane = threadIdx.x;
+            const uint32_t valid = __ballot_sync(0xffffffffu, lane < np);
+            if (lane < np) {
+                const uint32_t peers = __match_any_sync(valid, sel[order[lane]]);
+                const uint32_t lower = (1u << lane) - 1u;
+                const bool leader = (__popc(peers & lower) & 1u) == 0;
+                const uint32_t groups = __ballot_sync(valid, leader);
+                if (leader) {
+                    const uint32_t g = __popc(groups & lower);
+                    gq[g] = lane;
+                    gm[g] = 1u + (((peers >> lane) >> 1u) & 1u);
+                }
+                if (lane == 0) *ng = __popc(groups);
+            }
+        }
+        return;
+    }
+#endif
     if (threadIdx.x == 0) {
         uint32_t g = 0, q = 0;
         while (q < np) {
@@ -261,18 +282,25 @@ __device__ __forceinline__ static void v41_vqpn_groups(const int32_t *sel, const
     }
 }
 
-template <int NBIT, int EXT, int M, int NW>
+template <int NBIT, int EXT, int M, int NW, bool STAGE_X = false, bool WARP = false>
 __global__ static void __launch_bounds__(NW * 32, 1) v41_vq_gu_persist_n_kernel(uint16_t *h, const uint8_t *blob, const int32_t *sel,
         const int32_t *order, const uint32_t *x, uint32_t IN, uint32_t MID, uint32_t K, uint32_t np, float clamp, uint32_t cbb) {
     extern __shared__ __align__(16) uint8_t vqsh[];
     __shared__ uint32_t gq[V41_VQPN_MAXP], gm[V41_VQPN_MAXP], ng;
+    if (STAGE_X) {
+        IN = 5120u; MID = 2304u; K = 6u; cbb = 8u << NBIT;
+    }
     const uint32_t lane = threadIdx.x & 31u;
     const v41_vq_mat m0 = v41_vq_open<1>(blob, 0, 0, MID, IN, NULL);   /* PDL: codebook first; sel/order/x after the wait */
     const uint8_t *cb = m0.ok ? m0.cb : NULL;
     if (cb) v41_vq_cb_to_shared(vqsh, cb, cbb);
     v41_pdl_wait();
     if (!cb) { cb = v41_vq_layer_cb(blob, sel, np, 0, MID, IN); if (!cb) return; v41_vq_cb_to_shared(vqsh, cb, cbb); }
-    v41_vqpn_groups(sel, order, np, gq, gm, &ng);
+    if (STAGE_X) {
+        v41_vq_cb_to_shared(vqsh + cbb, (const uint8_t *)x, (np / K) * IN * 2u);
+        x = (const uint32_t *)(vqsh + cbb);
+    }
+    v41_vqpn_groups<WARP>(sel, order, np, gq, gm, &ng);
     __syncthreads();   /* the kernel's only block-wide barrier (codebook + group table) */
     const uint32_t gw = blockIdx.x * NW + (threadIdx.x >> 5), nw = gridDim.x * NW;
     const uint32_t total = ng * MID, per = (total + nw - 1u) / nw;
@@ -299,27 +327,51 @@ __global__ static void __launch_bounds__(NW * 32, 1) v41_vq_gu_persist_n_kernel(
         v41_vq_stream<NBIT, EXT, M>(mu, r0, n, xs, nt, vqsh, &carry, NULL, NULL, us);
         if (lane < n) {
             #pragma unroll
-            for (int j = 0; j < M; j++)
-                if ((uint32_t)j < nt) h[(uint64_t)pr[j] * MID + r0 + lane] = v41_vq_swiglu(v41_bf16r(gs[j]), v41_bf16r(us[j]), clamp);
+            for (int j = 0; j < M; j++) {
+                if ((uint32_t)j >= nt) continue;
+                /* Reload after both dot products to avoid keeping two indices
+                 * live across the 13-bit inner loop (64 registers/thread). */
+                const uint32_t p = STAGE_X ? (uint32_t)__ldcg(order + q + j) : pr[j];
+                h[(uint64_t)p * MID + r0 + lane] = v41_vq_swiglu(v41_bf16r(gs[j]), v41_bf16r(us[j]), clamp);
+            }
         }
     }
 }
 
-template <int NBIT, int EXT, int M, int NW>
+template <int NBIT, int EXT, int M, int NW, bool STAGE_H = false>
 __global__ static void __launch_bounds__(NW * 32, 1) v41_vq_dn_persist_n_kernel(float *partial, const uint8_t *blob, const int32_t *sel,
         const int32_t *order, const uint32_t *h, uint32_t MID, uint32_t OUT, uint32_t np, uint32_t cbb, const float *gr) {
     extern __shared__ __align__(16) uint8_t vqsh[];
     __shared__ uint32_t gq[V41_VQPN_MAXP], gm[V41_VQPN_MAXP], ng;
+    if (STAGE_H) { MID = 2304u; OUT = 5120u; cbb = 8u << NBIT; }
     const uint32_t lane = threadIdx.x & 31u;
     const v41_vq_mat m0 = v41_vq_open<1>(blob, 0, 2, OUT, MID, NULL);
     const uint8_t *cb = m0.ok ? m0.cb : NULL;
     if (cb) v41_vq_cb_to_shared(vqsh, cb, cbb);
     v41_pdl_wait();
     if (!cb) { cb = v41_vq_layer_cb(blob, sel, np, 2, OUT, MID); if (!cb) return; v41_vq_cb_to_shared(vqsh, cb, cbb); }
-    v41_vqpn_groups(sel, order, np, gq, gm, &ng);
+    v41_vqpn_groups<STAGE_H>(sel, order, np, gq, gm, &ng);
     __syncthreads();
     const uint32_t gw = blockIdx.x * NW + (threadIdx.x >> 5), nw = gridDim.x * NW;
     const uint32_t total = ng * OUT, per = (total + nw - 1u) / nw;
+    // A block owns at most OUT consecutive rows when ng <= gridDim.x
+    // and OUT is a multiple of NW. That span can touch two groups.
+    const uint32_t first = (blockIdx.x * NW * per) / OUT;
+    if (STAGE_H) {
+        const uint32_t end = min((blockIdx.x + 1u) * NW * per, total);
+        const uint32_t groups = (end + OUT - 1u) / OUT;
+        constexpr uint32_t vecs = 2304u / 8u;
+        uint4 *shared_h = (uint4 *)(vqsh + cbb);
+        for (uint32_t i = threadIdx.x; i < 2u * M * vecs; i += NW * 32) {
+            const uint32_t slot = i / vecs, g = first + slot / M, j = slot % M;
+            if (g < groups && j < gm[g]) {
+                const uint32_t pair = (uint32_t)order[gq[g] + j];
+                if (sel[pair] >= 0) shared_h[i] = ((const uint4 *)h)[pair * vecs + i % vecs];
+            }
+        }
+        __syncthreads();
+        h = (const uint32_t *)shared_h;
+    }
     uint32_t u = gw * per;
     const uint32_t uend = (u + per < total) ? u + per : total;
     while (u < uend) {
@@ -331,12 +383,16 @@ __global__ static void __launch_bounds__(NW * 32, 1) v41_vq_dn_persist_n_kernel(
         uint32_t pr[M]; const uint32_t *hs[M];
         #pragma unroll
         for (int j = 0; j < M; j++) {
-            pr[j] = (uint32_t)order[q + ((uint32_t)j < nt ? (uint32_t)j : 0u)];
-            hs[j] = h + (uint64_t)pr[j] * (MID / 2u);
+            if (!STAGE_H) pr[j] = (uint32_t)order[q + ((uint32_t)j < nt ? (uint32_t)j : 0u)];
+            const uint32_t slot = STAGE_H ? (g - first) * M + ((uint32_t)j < nt ? j : 0) : pr[j];
+            hs[j] = h + (uint64_t)slot * (MID / 2u);
         }
         const v41_vq_mat md = v41_vq_open<1>(blob, e, 2, OUT, MID, gr ? gr + (size_t)e * OUT : NULL);
         if (!md.ok) {                                              /* bad payload: zeros (the tail reads them) */
-            if (lane < n) for (uint32_t j = 0; j < nt; j++) partial[(uint64_t)pr[j] * OUT + r0 + lane] = 0.f;
+            if (lane < n) for (uint32_t j = 0; j < nt; j++) {
+                const uint32_t pair = STAGE_H ? (uint32_t)__ldcg(order + q + j) : pr[j];
+                partial[(uint64_t)pair * OUT + r0 + lane] = 0.f;
+            }
             continue;
         }
         if (md.cb != cb) __trap();
@@ -345,7 +401,10 @@ __global__ static void __launch_bounds__(NW * 32, 1) v41_vq_dn_persist_n_kernel(
         v41_vq_stream<NBIT, EXT, M>(md, r0, n, hs, nt, vqsh, &carry, NULL, NULL, ys);
         if (lane < n) {
             #pragma unroll
-            for (int j = 0; j < M; j++) if ((uint32_t)j < nt) partial[(uint64_t)pr[j] * OUT + r0 + lane] = v41_bf16r(ys[j]);
+            for (int j = 0; j < M; j++) if ((uint32_t)j < nt) {
+                const uint32_t pair = STAGE_H ? (uint32_t)__ldcg(order + q + j) : pr[j];
+                partial[(uint64_t)pair * OUT + r0 + lane] = v41_bf16r(ys[j]);
+            }
         }
     }
 }
@@ -379,6 +438,16 @@ static int v41_vq_persist_n_go(int stage, uint16_t *h, float *part, const uint8_
     return cuda_ok(cudaGetLastError(), stage == 0 ? "v41 vq gateup persist (verify batch)" : "v41 vq down persist (verify batch)");
 }
 
+#ifdef _WIN32
+static bool v41_vq_grant(const void *kernel, int bytes, int bits, const char *name) {
+    const cudaError_t rc = cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+    if (rc != cudaSuccess) (void)cudaGetLastError();
+    if (getenv("DS41_N1X_VQ_TRACE"))
+        fprintf(stderr, "[%s] nbit=%d shared=%d enabled=%d\n", name, bits, bytes, rc == cudaSuccess);
+    return rc == cudaSuccess;
+}
+#endif
+
 /* 1 = launched; 0 = not applicable or the shared opt-in failed (caller falls
  * back to pair + group kernels). Group size is always <= V41_VQPN_M, independent
  * of batch size => one instance. */
@@ -389,6 +458,45 @@ static int v41_vq_persist_n_launch(int stage, uint32_t n_tok, uint16_t *h, float
     static int s_nsm = 0;
     if (np > V41_VQPN_MAXP || n_tok < 2u) return 0;
     if (!s_nsm && cudaDeviceGetAttribute(&s_nsm, cudaDevAttrMultiProcessorCount, 0) != cudaSuccess) { (void)cudaGetLastError(); return 0; }
+#ifdef _WIN32
+    /* 64 KiB + 3 rows or 32 KiB + 6 rows, plus the static group table.
+     * An unsuccessful opt-in leaves the ordinary persistent path available. */
+    static const bool stage_x = [] {
+        const char *v = getenv("DS41_N1X_VQ_STAGE");
+        return v && !strcmp(v, "1");
+    }();
+    static const bool grouped = [] {
+        const char *v = getenv("DS41_N1X_VQ_GROUPS");
+        return v && !strcmp(v, "1");
+    }();
+    constexpr int M = (int)V41_VQPN_M;
+    const bool eligible = (NBIT == 12 || NBIT == 13) && cbb == (8u << NBIT) &&
+                          MID == 2304u && K == 6u && np == n_tok * K;
+    if (eligible && stage_x && stage == 0 && IN == 5120u && n_tok <= (NBIT == 13 ? 3u : 6u)) {
+        constexpr int bytes = (8 << NBIT) + (NBIT == 13 ? 3 : 6) * 5120 * 2;
+        static const auto kernel = grouped ? v41_vq_gu_persist_n_kernel<NBIT, EXT, M, 32, true, true>
+                                           : v41_vq_gu_persist_n_kernel<NBIT, EXT, M, 32, true>;
+        static const bool granted = v41_vq_grant((const void *)kernel, bytes, NBIT, "vq-stage");
+        if (granted) {
+            v41_pdl_register((const void *)kernel);
+            kernel<<<(unsigned)s_nsm, 1024, cbb + n_tok * IN * 2u, ds4_current_stream()>>>(
+                h, blob, sel, ord, xb, IN, MID, K, np, clamp, cbb);
+            return cuda_ok(cudaGetLastError(), "v41 vq staged gateup");
+        }
+    }
+    /* At most two groups per block, with two activation vectors each. */
+    if (eligible && grouped && stage == 1 && OUT == 5120u && np <= (uint32_t)s_nsm) {
+        constexpr int bytes = (8 << NBIT) + 2 * M * 2304 * 2;
+        auto kernel = v41_vq_dn_persist_n_kernel<NBIT, EXT, M, 32, true>;
+        static const bool granted = v41_vq_grant((const void *)kernel, bytes, NBIT, "vq-down");
+        if (granted) {
+            v41_pdl_register((const void *)kernel);
+            kernel<<<(unsigned)s_nsm, 1024, bytes, ds4_current_stream()>>>(
+                part, blob, sel, ord, (const uint32_t *)h, MID, OUT, np, cbb, gr);
+            return cuda_ok(cudaGetLastError(), "v41 vq staged down");
+        }
+    }
+#endif
     return v41_vq_persist_n_go<NBIT, EXT, (int)V41_VQPN_M, 32>(stage, h, part, blob, sel, ord, xb, IN, MID, OUT, K, np, clamp, cbb, gr, s_nsm);
 }
 #undef V41_VQ_SEG

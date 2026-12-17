@@ -184,6 +184,26 @@ impl DsmlToolStream {
         Some(self.index)
     }
 
+    pub(crate) fn awaiting_invoke_end(&self) -> bool {
+        self.active
+            && self.state == DsmlToolState::BetweenParams
+            && self.args_open
+            && !self.first_param
+    }
+
+    pub(crate) fn close_invoke<S: ToolSink>(&mut self, sink: &mut S) -> bool {
+        if self.args_open && !sink.args_fragment(self.index, b"}") {
+            return false;
+        }
+        self.args_open = false;
+        if !sink.close_invoke(self.index) {
+            return false;
+        }
+        self.index += 1;
+        self.state = DsmlToolState::BetweenInvokes;
+        true
+    }
+
     fn fail(&mut self) -> bool {
         self.active = false;
         self.state = DsmlToolState::Error;
@@ -233,16 +253,10 @@ impl DsmlToolStream {
                         return true;
                     }
                     if raw_full_lit(raw, self.parse_pos, syn.invoke_end) {
-                        if self.args_open && !sink.args_fragment(self.index, b"}") {
-                            return false;
-                        }
-                        self.args_open = false;
-                        if !sink.close_invoke(self.index) {
+                        if !self.close_invoke(sink) {
                             return false;
                         }
                         self.parse_pos += syn.invoke_end.len();
-                        self.index += 1;
-                        self.state = DsmlToolState::BetweenInvokes;
                         continue;
                     }
                     if raw_partial_lit(raw, self.parse_pos, syn.invoke_end)

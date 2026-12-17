@@ -1,6 +1,7 @@
 """Replay an OpenCode coding session over HTTP using in-memory tools."""
 
 import argparse
+from functools import partial
 import hashlib
 import json
 from pathlib import Path
@@ -37,7 +38,11 @@ def source():
     return history + "\ndef free_shipping(total):\n    return total > 50\n"
 
 
-def exchange(endpoint, model, messages, case, limit=192, tools=None):
+def print_row(**row):
+    print(json.dumps(row), flush=True)
+
+
+def exchange(endpoint, model, messages, case, limit=192, tools=None, *, record=print_row):
     body = dict(model=model, messages=messages, temperature=0,
                 reasoning_effort="none", max_tokens=limit)
     if tools:
@@ -62,7 +67,7 @@ def exchange(endpoint, model, messages, case, limit=192, tools=None):
     if not tools:
         answer = choice["message"]["content"]
         row["answer"] = answer if len(answer) < 64 else hashlib.sha256(answer.encode()).hexdigest()
-    print(json.dumps(row), flush=True)
+    record(**row)
     if case == "boundary" and not row["prompt"] < MIN_PROMPT < row["prompt"] + row["output"]:
         raise ValueError("Expected decode to cross the 16K graph boundary")
     if tools and case != "read" and row["prompt"] < MIN_PROMPT:
@@ -70,7 +75,7 @@ def exchange(endpoint, model, messages, case, limit=192, tools=None):
     return choice
 
 
-def run(endpoint, model):
+def run(endpoint, model, *, record=print_row):
     messages = [dict(role="user", content=(
         f"Fix free_shipping in {FILE}. Orders of exactly 50 must qualify. "
         "Read the file, then edit only the return statement, then use bash to run "
@@ -80,7 +85,7 @@ def run(endpoint, model):
     current = original
     ids = set()
     for case, name in [("read", "read"), ("edit", "edit"), ("retry", "edit"), ("test", "bash")]:
-        choice = exchange(endpoint, model, messages, case, tools=TOOLS)
+        choice = exchange(endpoint, model, messages, case, tools=TOOLS, record=record)
         msg = choice["message"]
         calls = msg.get("tool_calls") or []
         if choice["finish_reason"] != "tool_calls" or len(calls) != 1:
@@ -110,39 +115,45 @@ def run(endpoint, model):
                 raise ValueError(f"Unexpected test invocation {args}")
             result = "3 passed. Test run ID: 85371."
         messages.extend([msg, dict(role="tool", tool_call_id=call["id"], content=result)])
-    choice = exchange(endpoint, model, messages, "summary", tools=TOOLS)
+    choice = exchange(endpoint, model, messages, "summary", tools=TOOLS, record=record)
     if choice["finish_reason"] != "stop" or choice["message"]["content"].strip() != "85371":
         raise ValueError(f"Incorrect run ID {choice}")
 
 
-def ask(endpoint, model, case, content, limit, expected=None, history=()):
+def ask(endpoint, model, case, content, limit, expected=None, history=(), *, record=print_row):
     messages = [*history, dict(role="user", content=content)]
-    choice = exchange(endpoint, model, messages, case, limit)
+    choice = exchange(endpoint, model, messages, case, limit, record=record)
     answer = choice["message"]["content"].strip()
     if expected and (choice["finish_reason"] != "stop" or answer != expected):
         raise ValueError(f"Expected {expected} for {case}, got {answer!r}")
     return [*messages, choice["message"]]
 
 
-def ledger(action, endpoint, model):
-    ask(endpoint, model, "warmup", "What is two plus two? Reply with just the digit.", 12, "4")
+def ledger(action, endpoint, model, *, record=print_row, appends=()):
+    send = partial(ask, endpoint, model, record=record)
+    send("warmup", "What is two plus two? Reply with just the digit.", 12, "4")
     records = "".join(f"The clerk recorded parcel {i} in bin {i%19} and closed the ledger.\n"
                       for i in range(550))
     question = "What is the tracking number for the sapphire parcel? Reply with just the number."
     if action == "prefix":
         for number in ("72519", "36942"):
             prompt = records + f"The tracking number for the sapphire parcel is {number}.\n" + question
-            history = ask(endpoint, model, f"ledger-{number}", prompt, 10, number)
-        ask(endpoint, model, "followup", "Repeat the same tracking number. Digits only.", 10, number, history)
+            history = send(f"ledger-{number}", prompt, 10, number)
+        if appends:
+            history = send("resend", prompt, 10, number)
+        history = send("followup", "Repeat the same tracking number. Digits only.", 10, number, history)
+        for n in appends:
+            text = "Ignore" + " x" * (n - 14) + ". Repeat the same tracking number. Digits only."
+            history = send(f"append-{n}", text, 10, number, history)
         return
 
     prompt = ("The tracking number for the sapphire parcel is 72519. Remember this for the final question.\n"
               + records + question)
     for case in ("retrieve", "resend"):
-        ask(endpoint, model, case, prompt, 10, "72519")
+        send(case, prompt, 10, "72519")
 
 
-def mixed(endpoint, model, topic):
+def mixed(endpoint, model, topic, *, record=print_row):
     previous = {}
     for block in range(2):
         for name, text, limit in (
@@ -153,7 +164,7 @@ def mixed(endpoint, model, topic):
             ("guide", "Write a 300-word procedure for reconciling a ledger against physical parcels. "
                       "Include the sapphire number 72519 and explain how to handle missing bins.", 128),
         ):
-            answer = ask(endpoint, model, f"{name}-{block}", text, limit)[-1]["content"]
+            answer = ask(endpoint, model, f"{name}-{block}", text, limit, record=record)[-1]["content"]
             if name == "math" and answer.strip().split("=")[-1].strip() != "41":
                 raise ValueError(f"Incorrect arithmetic {answer!r}")
             if not answer.strip() or previous.setdefault(name, answer) != answer:

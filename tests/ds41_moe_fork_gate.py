@@ -31,12 +31,15 @@ def extract_function(source: str, name: str) -> tuple[str, int]:
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     source_path = root / "ds4_ds41_forward.inc"
-    function, line = extract_function(source_path.read_text(), "v41_moe")
+    source = source_path.read_text(encoding="utf8")
     with tempfile.TemporaryDirectory(prefix="ds41-moe-fork-") as directory:
         temp = Path(directory)
         # Diagnostics identify the original native source, not a rewritten copy.
         header = temp / "ds41_moe_under_test.inc"
-        header.write_text(f'#line {line} "{source_path}"\n{function}\n')
+        with header.open("w", encoding="utf8") as out:
+            for name in ("v41_shared_expert", "v41_moe"):
+                function, line = extract_function(source, name)
+                out.write(f'#line {line} "{source_path.as_posix()}"\n{function}\n')
         binary = temp / "test_ds41_moe_fork"
         compiler = shlex.split(os.environ.get("CC", "cc"))
         subprocess.run(

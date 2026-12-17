@@ -15,7 +15,7 @@ def main() -> int:
     root = Path(__file__).resolve().parent.parent
     source_path = root / "ds4_ds41_forward.inc"
     source = source_path.read_text()
-    names = ["v41_restore_match", "v41_rollback_check", "v41_spec_rollback"]
+    names = ["v41_spec_snapshot", "v41_restore_match", "v41_rollback_check", "v41_spec_rollback"]
     with tempfile.TemporaryDirectory(prefix="ds41-rollback-") as directory:
         temp = Path(directory)
         pieces = []

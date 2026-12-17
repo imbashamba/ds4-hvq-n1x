@@ -3774,6 +3774,10 @@ static const char *cuda_model_direct_fallback_ptr(const void *model_map, uint64_
  *     eager.
  * Registered support-map pages are pinned and are never madvised. */
 #include "cuda/ds41_vq_stream.h"
+#ifdef _WIN32
+#include <optional>
+#include "native/windows/ds41_weight_reads.hpp"
+#endif
 static int cuda_stage_copy_to_dev(const void *model_map, uint64_t offset,
                                   uint64_t bytes, char *dev,
                                   int direct_discard, const char *what,
@@ -3790,13 +3794,33 @@ static int cuda_stage_copy_to_dev(const void *model_map, uint64_t offset,
     const uint64_t stage_bytes = chunk + (align > 1 ? align : 1);
     if (!cuda_model_stage_pool_alloc(stage_bytes)) return 0;
 
+    unsigned ahead = 0;
+#ifdef _WIN32
+    std::optional<ds41_weight_reads> reads;
+    const char *direct = getenv("DS4_N1X_DIRECT_WEIGHTS");
+    if (fd_source && direct_discard && g_model_direct_fd >= 0 && bytes > chunk &&
+        direct && !strcmp(direct, "2")) {
+        reads.emplace((HANDLE)_get_osfhandle(g_model_direct_fd));
+        ahead = 1;
+    }
+    auto submit = [&](uint64_t index, uint64_t pos) {
+        const unsigned slot = index % 4u;
+        char *dst = (char *)g_model_stage[slot];
+        const size_t padding = dst - (char *)g_model_stage_raw[slot];
+        reads->submit(index, dst, g_model_stage_bytes - padding, offset + pos,
+                      bytes - pos < chunk ? bytes - pos : chunk, align, g_model_file_size);
+    };
+    if (reads) submit(0, 0);
+#endif
     uint64_t copied = 0;
     uint64_t chunk_idx = 0;
     while (copied < bytes) {
         const uint64_t n = (bytes - copied < chunk) ? (bytes - copied) : chunk;
         const uint64_t bi = chunk_idx % 4u;
-        if (chunk_idx >= 4u) {
-            err = cudaEventSynchronize(g_model_stage_event[bi]);
+        // Fence before the disk write into this slot, including lookahead.
+        const uint64_t writer = chunk_idx + ahead;
+        if (writer >= 4u && (!ahead || copied + n < bytes)) {
+            err = cudaEventSynchronize(g_model_stage_event[writer % 4u]);
             if (err != cudaSuccess) {
                 fprintf(stderr, "ds4: CUDA model staging wait failed for %s: %s\n",
                         what ? what : "weights", cudaGetErrorString(err));
@@ -3806,8 +3830,14 @@ static int cuda_stage_copy_to_dev(const void *model_map, uint64_t offset,
         }
         const char *payload = NULL;
         if (fd_source && direct_discard) {
+#ifdef _WIN32
+            if (reads) {
+                if (copied + n < bytes) submit(chunk_idx + 1u, copied + n);
+                payload = reads->take(chunk_idx);
+            }
+#endif
             const size_t padding = (char *)g_model_stage[bi] - (char *)g_model_stage_raw[bi];
-            if (!cuda_model_stage_read(g_model_stage[bi], g_model_stage_bytes - padding,
+            if (!payload && !cuda_model_stage_read(g_model_stage[bi], g_model_stage_bytes - padding,
                                        offset + copied, n, &payload)) {
                 fprintf(stderr, "ds4: CUDA model range read failed for %s at %.2f MiB: %s\n",
                         what ? what : "weights",

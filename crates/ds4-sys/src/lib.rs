@@ -1242,6 +1242,7 @@ extern "C" {
         tokens: *const i32,
         n: u32,
     ) -> c_int;
+    pub fn ds4_bridge_v41_last_decode_steps() -> c_int;
     pub fn ds4_bridge_v41_last_spec_stats(
         rounds: *mut c_int,
         offered: *mut c_int,
@@ -1272,6 +1273,16 @@ extern "C" {
     pub fn ds4_bridge_v41_zchain_rb_clear();
     /* The serving admission's byte account (server_sched_v41.c:58). */
     pub fn ds4_bridge_v41_prefill_bytes(m: *mut ds4_bridge_model, n_prompt: c_int) -> u64;
+    #[cfg(windows)]
+    pub fn ds4_bridge_v41_text_prefill_bytes(
+        m: *mut ds4_bridge_model,
+        n_prompt: c_int,
+        n_predict: c_int,
+    ) -> u64;
+    #[cfg(windows)]
+    pub fn ds4_bridge_v41_idle_wait_ms(m: *mut ds4_bridge_model) -> u32;
+    #[cfg(windows)]
+    pub fn ds4_bridge_v41_trim_attention(m: *mut ds4_bridge_model) -> c_int;
     pub fn ds4_bridge_v41_images_bytes(images: *const ds4_bridge_v41_images) -> u64;
     /* The golden gate's tower entry (core_v41_vision_gate.c:45/80). */
     pub fn ds4_bridge_v41_has_vision(m: *mut ds4_bridge_model) -> c_int;

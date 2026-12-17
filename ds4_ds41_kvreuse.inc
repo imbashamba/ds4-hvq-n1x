@@ -91,6 +91,33 @@ static v41_kv_slot K, T;
 /* A volatile prefill boundary for edits inside a prior prompt. */
 static v41_kv_slot v41_prefix;
 
+/* The marker is only a placement hint. Restore still checks every ID,
+ * the image signatures and model identity. Leave a full decoder window. */
+static uint32_t v41_message_cut(const int32_t *prompt, uint32_t np, int user, int assistant) {
+    if (user < 0 || assistant < 0 || user == assistant) return 0;
+    for (uint32_t i = 0; i < np; i++) {
+        if (prompt[i] == assistant) break;
+        if (prompt[i] == user) return i >= DS4_N_SWA && np - i >= DS4_N_SWA ? i : 0u;
+    }
+    return 0;
+}
+
+#ifdef _WIN32
+/* Include spare buffer capacity and both host keys in the trace. */
+static uint64_t v41_prefix_reserved(void) {
+    const v41_kv_slot *s = &v41_prefix;
+    uint64_t bytes = (uint64_t)s->tok_cap * (sizeof *s->tok + sizeof *s->sig);
+    if (s->mainh) bytes += ds4_gpu_tensor_bytes(s->mainh);
+    for (uint32_t il = 0; il < DS4_MAX_LAYER; il++) {
+        ds4_gpu_tensor *slots[] = {s->ckv[il], s->idk[il], s->win[il], s->cpk[il], s->cps[il]};
+        for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
+            if (slots[i]) bytes += ds4_gpu_tensor_bytes(slots[i]);
+        }
+    }
+    return bytes;
+}
+#endif
+
 /* Which checkpoint a disk payload carries.  K is the prompt class: the
  * reference's boundary checkpoint, stored under the reasons "cold" and
  * "continued".  T is the turn class: the live frontier the reference stores
@@ -371,6 +398,37 @@ uint32_t v41_kvreuse_peek(const int32_t *prompt, uint32_t np, const uint64_t *si
     const v41_kv_slot *s = v41_kvreuse_pick(prompt, np, sig);
     return s ? s->n : 0;
 }
+
+#ifdef _WIN32
+/* Only shrink per-block scratch. Keep the position budget, pinned feed,
+ * admission estimate and chunk boundaries of a possible cold prefill. */
+static uint32_t v41_suffix_cap(const int *prompt, uint32_t np, uint32_t cap) {
+    const uint32_t tile = 64u;  /* also fits the largest speculative verification batch */
+    if (cap <= tile) return cap;
+    const char *env = getenv("DS41_N1X_SUFFIX");
+    if (!env || strcmp(env, "1")) return cap;
+    const uint32_t hint = v41_kvreuse_peek(prompt, np, NULL);
+    if (!hint || np - hint >= cap) return cap;
+    const uint32_t suffix = np - hint;
+    const uint32_t rows = suffix ? ((suffix + tile - 1u) / tile) * tile : tile;
+    return rows < cap ? rows : cap;
+}
+
+/* A stale hint or failed copy must never send a cold block into short
+ * scratch. Only greedy text can enter here. No draft state points into it. */
+static bool v41_suffix_fit(ds4_v41_state *st, uint32_t cap, uint32_t np, uint32_t *reused, ds4_engine *reuse) {
+    if (np - *reused <= st->cap_tok) return true;
+    const uint32_t ctx = st->ctx;
+    const ds41_engram_feed *feed = st->efeed;
+    v41_state_free(st);
+    *reused = 0;
+    g_v41_kvreuse_last_reused = 0;
+    if (!v41_state_alloc(st, cap, ctx, DS4_MTP_MAX_BLOCK + 2u, reuse)) return false;
+    st->head_last_only = 1;
+    st->efeed = feed;
+    return true;
+}
+#endif
 
 /* The port's stand-in for the engine's ds4_engine_v41_switch_plugins drop
  * (core_v41_state.c:111): the host reports the mounted amplifier's identity

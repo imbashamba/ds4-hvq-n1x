@@ -1,0 +1,231 @@
+--- a/ds41_forward.h
++++ b/ds41_forward.h
+@@ -292,6 +292,9 @@
+ ds4_v41_feed *ds4_v41_feed_open(void *engine, int n_prompt, ds4_v41_rows_fn fn, void *ud,
+                                 ds4_v41_wait_fn wait, void *wait_ud,
+                                 ds4_v41_next_fn next, void *next_ud);
++/* Finish may recycle storage only after generation and provider drain
++ * both succeeded. Close always destroys it, including on early exits. */
++void ds4_v41_feed_finish(ds4_v41_feed *f);
+ void ds4_v41_feed_close(ds4_v41_feed *f);
+ const ds41_engram_feed *ds4_v41_feed_handle(const ds4_v41_feed *f);
+
+--- a/ds4_ds41_draft.inc
++++ b/ds4_ds41_draft.inc
+@@ -682,6 +682,7 @@
+     if (n_predict > room) n_predict = room;
+     const uint32_t cap = v41_gen_cap(e, np);
+     ds4_v41_state st;
++    bool complete = false;
+     const char *reuse_graph = getenv("DS41_N1X_GRAPH_REUSE");
+     ds4_v41_feed *native = feed && feed->prepare == v41_feed_tramp ? (ds4_v41_feed *)feed->ud : NULL;
+     const bool retain = native && native->owner == e && &native->feed == feed && !imgs && !no_engram &&
+@@ -904,8 +905,11 @@
+                 v41_gen_dump_row(&st, gen_fd);
+                 continue;
+             }
+-            if (emit && emit((int)tok, ud) != 0) break;   /* the CLI's EOS convention: nonzero = stop */
+-            if (produced >= n_predict || (int)tok == ds4_token_eos(e)) { break; }
++            /* A callback stop can mean a disconnected client, even on the
++             * final token. Only EOS or a delivered token budget may recycle. */
++            const bool halted = emit && emit((int)tok, ud) != 0;
++            complete = (int)tok == ds4_token_eos(e) || (!halted && produced >= n_predict);
++            if (halted || complete) break;
+             if (st.n_past + 1u > st.ctx) { fprintf(stderr, "[v41] context full %u\n", st.ctx); break; }
+             /* ---- one round (core_v41_api.c:272-390) ---- */
+             uint32_t k = 0;
+@@ -1078,11 +1082,13 @@
+                  * accepted tokens (core_v41_api.c:387, the same absolute-
+                  * position convention as the loop-top site). */
+                 if (g_ds4_v41_emit_trace) fprintf(stderr, "[emit] %u %d\n", st.n_past - a + i, t);
+-                if ((emit && emit(t, ud) != 0) || t == ds4_token_eos(e)) { stop = true; break; }
++                const bool interrupted = emit && emit(t, ud) != 0;
++                complete = t == ds4_token_eos(e) || (!interrupted && produced >= n_predict);
++                if (interrupted || complete) { stop = true; break; }
+             }
+             tok = tok_next;
+         }
+-        if (draft_inflight && draft_r == 1) (void)v41_draft_wait(&dr);   /* the loop stopped with a draft in flight (emit stop / cap): drain before free */
++        if (draft_inflight && draft_r == 1 && !v41_draft_wait(&dr)) rc = 1;   /* the loop stopped with a draft in flight (emit stop / cap): drain before free */
+         /* The engine's summary (core_v41_api.c:393-411). */
+         if (spec_rounds) {
+             g_v41_last_spec_rounds = (int)spec_rounds;
+@@ -1122,7 +1128,7 @@
+     if (gen_fd) fclose(gen_fd);
+     if (spec) v41_draft_free(&dr);
+     if (am) ds4_gpu_tensor_free(am);
+-    if (!(retain && !rc && spec && v41_workspace_park(&st,native))) v41_state_free(&st);
++    if (!(retain && complete && !rc && spec && v41_workspace_park(&st,native))) v41_state_free(&st);
+     return rc;
+ }
+
+--- a/ds4_ds41_forward.inc
++++ b/ds4_ds41_forward.inc
+@@ -151,7 +151,6 @@
+     uint32_t n_layers, rows_cap;
+     void *workspace;
+     void *owner;
+-    int park;
+ };
+ /* Single serial server only. The bridge drains the provider before close.
+  * Keep the pinned buffers with their graph, never per-request callbacks. */
+@@ -161,7 +160,6 @@
+     ds4_v41_feed *f = v41_idle_feed;
+     if (f) {
+         v41_idle_feed = NULL;
+-        f->park = 0;
+         ds4_v41_feed_close(f);
+     }
+ }
+@@ -187,15 +185,37 @@
+     ds4_v41_feed *f = (ds4_v41_feed *)ud;
+     return f->next_fn ? f->next_fn(pos0, tokens, n, f->next_ud) : 0;
+ }
++/* The idle slot is optional. Recheck free memory on return and checkout.
++ * A higher reserve lets a shared workstation leave more RAM available. */
++#ifdef _WIN32
++#include <windows.h>
++#endif
++static bool v41_workspace_room(void) {
++#ifdef _WIN32
++    MEMORYSTATUSEX memory = { .dwLength = sizeof memory };
++    if (!GlobalMemoryStatusEx(&memory)) return false;
++    const char *env = getenv("DS41_N1X_GRAPH_RESERVE_MB");
++    unsigned long reserve = env ? strtoul(env, NULL, 10) : 0;
++    if (reserve < 4096) reserve = 4096;
++    if ((memory.ullAvailPhys >> 20) < reserve) {
++        fprintf(stderr, "[graph] discarded verification workspace below %lu MiB reserve\n", reserve);
++        return false;
++    }
++#endif
++    return true;
++}
++void ds4_v41_feed_finish(ds4_v41_feed *f) {
++    if (f && f->workspace && !v41_idle_feed && v41_workspace_room()) {
++        f->fn = NULL; f->ud = NULL; f->wait_fn = NULL; f->wait_ud = NULL;
++        f->next_fn = NULL; f->next_ud = NULL;
++        v41_idle_feed = f;
++        fprintf(stderr, "[graph] verification workspace (parked)\n");
++        return;
++    }
++    ds4_v41_feed_close(f);
++}
+ void ds4_v41_feed_close(ds4_v41_feed *f) {
+     if (!f) return;
+-    if (f->park && f->workspace && !v41_idle_feed) {
+-        f->fn = NULL; f->ud = NULL; f->wait_fn = NULL; f->wait_ud = NULL;
+-        f->next_fn = NULL; f->next_ud = NULL;
+-        f->park = 0;
+-        v41_idle_feed = f;
+-        return;
+-    }
+     v41_workspace_free(f->workspace);
+     for (uint32_t k = 0; k < DS4_V41_MAX_ENGRAM; k++) if (f->raw[k]) ds4_gpu_host_free(f->raw[k]);
+     if (f->feed.flags) ds4_gpu_host_free(f->feed.flags);
+@@ -211,7 +231,7 @@
+     const uint32_t cap = v41_slot_rows(v41_gen_cap((const ds4_engine *)engine, np));
+     ds4_v41_feed *f = v41_idle_feed;
+     if (f && f->owner == engine && f->rows_cap == cap && f->n_layers == g_ds4_v41.n_engram &&
+-        !!f->feed.wait == !!wait && !!f->feed.prefetch_next == !!next) {
++        !!f->feed.wait == !!wait && !!f->feed.prefetch_next == !!next && v41_workspace_room()) {
+         v41_idle_feed = NULL;
+         f->fn = fn; f->ud = ud; f->wait_fn = wait; f->wait_ud = wait_ud;
+         f->next_fn = next; f->next_ud = next_ud;
+--- a/ds4_ds41_graph.inc
++++ b/ds4_ds41_graph.inc
+@@ -520,13 +520,12 @@
+     if (!g || g->batch_off || g->n1_off || g->direct_pending || !g->bsteps || !f) return false;
+     ds4_v41_state *saved = malloc(sizeof *saved);
+     if (!saved) return false;
+-    fprintf(stderr, "ds4: [graph] verify batches walked %u rounds, k=0 rounds walked %u steps on the n=1 graph (parked)\n", g->bsteps, g->k0steps);
++    fprintf(stderr, "ds4: [graph] verify batches walked %u rounds, k=0 rounds walked %u steps on the n=1 graph\n", g->bsteps, g->k0steps);
+     /* Keep persistent slots and the feed identity. Clear the per-turn counters. */
+     memset(&g->steps, 0, offsetof(decode_graph, feed_raw) - offsetof(decode_graph, steps));
+     *saved = *st;
+     saved->blk_ids = NULL; saved->efeed = NULL; saved->vimg = NULL;
+     f->workspace = saved;
+-    f->park = 1;
+     return true;
+ }
+ #endif /* DS4_DS41_GRAPH_INC */
+--- a/native/bridge/ds4_bridge.c
++++ b/native/bridge/ds4_bridge.c
+@@ -1198,7 +1198,8 @@
+     /* A failed layer wait can return while the host still fills pinned rows.
+      * Drain on every result while those destinations remain alive. */
+     const int drain_rc = feed && drain ? drain(rows_ud) : 0;
+-    ds4_v41_feed_close(feed);
++    if (!rc && !drain_rc) ds4_v41_feed_finish(feed);
++    else ds4_v41_feed_close(feed);
+     if (rc != 0) {
+         set_err(err, errlen, "V4.1 generate failed");
+         return rc;
+--- a/tests/parity/bridge_null_stubs.c
++++ b/tests/parity/bridge_null_stubs.c
+@@ -786,6 +786,7 @@
+     (void)next; (void)next_ud;
+     return NULL;
+ }
++void ds4_v41_feed_finish(ds4_v41_feed *f) { ds4_v41_feed_close(f); }
+ void ds4_v41_feed_close(ds4_v41_feed *f) { (void)f; }
+ const ds41_engram_feed *ds4_v41_feed_handle(const ds4_v41_feed *f) {
+     (void)f;
+--- a/tests/test_ds41_bridge_lifetime.c
++++ b/tests/test_ds41_bridge_lifetime.c
+@@ -9,6 +9,7 @@
+
+ static int pending;
+ static int closed;
++static int finished;
+ static int drain_calls;
+ static int run_rc;
+ static int drain_rc;
+@@ -39,6 +40,11 @@
+     assert(feed);
+     assert(!pending && "native rows freed while provider writes are pending");
+     closed++;
++}
++
++void ds4_v41_feed_finish(ds4_v41_feed *feed) {
++    assert(feed && !pending && drain_calls == 1);
++    finished++;
+ }
+
+ void ds4_engine_v41_set_progress(int (*cb)(void *, const char *, int, int), void *ud) {
+@@ -95,21 +101,22 @@
+     char err[128];
+     for (run_rc = 0; run_rc <= 1; run_rc++) {
+         for (drain_rc = 0; drain_rc <= 1; drain_rc++) {
+-            closed = drain_calls = 0;
++            closed = finished = drain_calls = 0;
+             const int rc = ds4_bridge_v41_generate(&model, prompt, 1, 1,
+                 0, 0, NULL, NULL, NULL, wait_rows, NULL, drain_rows, NULL, NULL, NULL, NULL,
+                 err, sizeof err);
+-            assert(closed == 1);
++            assert(finished == (!run_rc && !drain_rc));
++            assert(closed + finished == 1);
+             assert(drain_calls == 1);
+             assert((rc != 0) == (run_rc != 0 || drain_rc != 0));
+         }
+     }
+-    closed = drain_calls = 0;
++    closed = finished = drain_calls = 0;
+     const int rc = ds4_bridge_v41_generate(&model, prompt, 1, 1,
+         0, 0, NULL, NULL, NULL, wait_rows, NULL, NULL, NULL, NULL, NULL, NULL,
+         err, sizeof err);
+     assert(rc != 0 && "an asynchronous provider requires a drain hook");
+-    assert(closed == 0);
++    assert(!closed && !finished);
+     puts("V4.1 bridge teardown gate passed");
+     return 0;
+ }
+--- a/tests/test_ds41_images.c
++++ b/tests/test_ds41_images.c
+@@ -83,6 +83,7 @@
+     (void)feed;
+     return NULL;
+ }
++void ds4_v41_feed_finish(ds4_v41_feed *f) { ds4_v41_feed_close(f); }
+ void ds4_v41_feed_close(ds4_v41_feed *feed) { (void)feed; }
+ void ds4_engine_v41_set_progress(int (*cb)(void *, const char *, int, int), void *ud) {
+     (void)cb; (void)ud;

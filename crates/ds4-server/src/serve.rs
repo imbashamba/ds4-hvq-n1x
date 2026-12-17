@@ -2648,10 +2648,23 @@ fn owner_loop(
     loop {
         let job = match lookahead.take() {
             Some(job) => job,
-            None => match jobs_rx.recv() {
-                Ok(job) => job,
-                Err(_) => break,
-            },
+            None => {
+                // The owner releases idle CUDA graphs and attention buffers.
+                // Sleep indefinitely once both slots are empty.
+                #[cfg(windows)]
+                let next = match engine.idle_wait_ms() {
+                    0 => jobs_rx.recv().ok(),
+                    ms => match jobs_rx.recv_timeout(Duration::from_millis(ms.into())) {
+                        Ok(job) => Some(job),
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                    },
+                };
+                #[cfg(not(windows))]
+                let next = jobs_rx.recv().ok();
+                let Some(job) = next else { break };
+                job
+            }
         };
         lookahead = match cont.as_mut() {
             Some(exec) => owner_static::run_owner_maybe_coalesce(

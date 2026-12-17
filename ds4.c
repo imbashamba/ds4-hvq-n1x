@@ -38056,6 +38056,11 @@ struct ds4_engine {
     ds4_model mtp_model;
     ds4_model dspark_model;
 #ifndef DS4_NO_GPU
+#ifdef _WIN32
+    ds4_v41_feed *v41_idle_feed;   /* one serial, engine-owned verification workspace */
+    ds4_gpu_tensor *v41_idle_q, *v41_idle_o;
+    double v41_attn_expires;
+#endif
     ds4_glm53_stream glm53_stream;
     /* Gemma-4's own bounded expert cache; NULL when --ssd-streaming is off. */
     ds4_gemma4_stream *gemma4_stream;
@@ -76043,6 +76048,11 @@ void ds4_engine_close(ds4_engine *e) {
     ds4_ple_store_close(e->qwen_ple_store);
     e->qwen_ple_store = NULL;
 #ifndef DS4_NO_GPU
+#ifdef _WIN32
+    ds4_v41_feed_close(e->v41_idle_feed);
+    e->v41_idle_feed = NULL;
+    ds4_v41_trim_attention(e);
+#endif
     /* The reader borrows the model and layer table until its join. */
     glm53_stream_cancel(&e->glm53_stream);
     /* The Gemma stream borrows the model map and the weight plan. */

@@ -17,7 +17,7 @@
 
 typedef struct { uint8_t *data; uint64_t bytes; } ds4_gpu_tensor;
 typedef struct {
-    uint32_t n_past, ctx, snap_past, snap_on, snap_n;
+    uint32_t cap_tok, n_past, ctx, snap_past, snap_on, snap_n;
     ds4_gpu_tensor *win[DS4_N_LAYER], *snap_win[DS4_N_LAYER];
     ds4_gpu_tensor *cpre_kv[DS4_N_LAYER], *cpre_sc[DS4_N_LAYER];
     ds4_gpu_tensor *snap_cpre_kv[DS4_N_LAYER], *snap_cpre_sc[DS4_N_LAYER];
@@ -94,8 +94,6 @@ static int ds4_gpu_tensor_read(const ds4_gpu_tensor *src, uint64_t off, void *ds
     return 1;
 }
 
-#include "ds41_rollback_under_test.inc"
-
 static ds4_gpu_tensor *tensor(uint32_t rows, uint8_t value) {
     ds4_gpu_tensor *t = calloc(1, sizeof *t);
     if (!t) { abort(); }
@@ -108,19 +106,54 @@ static void free_tensor(ds4_gpu_tensor *t) {
     if (t) { free(t->data); free(t); }
 }
 
+static int alloc_count, fail_alloc;
+static ds4_gpu_tensor *v41_alloc(uint64_t bytes, bool *ok) {
+    if (++alloc_count == fail_alloc) { *ok = false; return NULL; }
+    if (!bytes || bytes % ROW_BYTES || bytes > 10u * ROW_BYTES) abort();
+    return tensor(bytes / ROW_BYTES, 0);
+}
+
+#include "ds41_rollback_under_test.inc"
+
+static int snapshot_storage(uint32_t cap, int fail) {
+    ds4_v41_state st = {.cap_tok = cap, .n_past = START_POS};
+    uint32_t limit = cap < DS4_MTP_MAX_BLOCK + 1u ? cap : DS4_MTP_MAX_BLOCK + 1u;
+    for (uint32_t i = 0; i < DS4_N_LAYER; i++) st.win[i] = tensor(DS4_N_SWA, 0x10);
+    g_state = &st;
+    alloc_count = 0;
+    fail_alloc = fail;
+    bool ok = !v41_spec_snapshot(&st, limit + 1) && !alloc_count;
+    if (fail) ok = ok && !v41_spec_snapshot(&st, 2) && !st.snap_on;
+    fail_alloc = 0;
+    ok = ok && v41_spec_snapshot(&st, 2);
+    int allocated = alloc_count;
+    /* The next round may use every slot, with one unfinished row carried in. */
+    ok = ok && v41_spec_snapshot(&st, limit) && alloc_count == allocated;
+    for (uint32_t i = 0; i < DS4_N_LAYER; i++) {
+        uint64_t expected = i == 0 ? (limit + 1u) * ROW_BYTES : 0;
+        ok = ok && ds4_gpu_tensor_bytes(st.snap_win[i]) == limit * ROW_BYTES &&
+             ds4_gpu_tensor_bytes(st.snap_cpre_kv[i]) == expected &&
+             ds4_gpu_tensor_bytes(st.snap_cpre_sc[i]) == expected;
+        free_tensor(st.win[i]); free_tensor(st.snap_win[i]);
+        free_tensor(st.snap_cpre_kv[i]); free_tensor(st.snap_cpre_sc[i]);
+    }
+    return !ok;
+}
+
 static int run_case(const char *name, uint32_t keep, uint32_t mainh_n,
                      enum check_mode mode, enum fault fault, int expected) {
     ds4_v41_state st = {0};
-    st.ctx = MOCK_CTX; st.snap_past = START_POS; st.snap_n = BATCH_ROWS;
-    st.n_past = START_POS + BATCH_ROWS; st.snap_on = 1u;
+    st.ctx = MOCK_CTX; st.cap_tok = BATCH_ROWS; st.n_past = START_POS;
     st.mainh_cap = DS4_N_SWA; st.mainh_n = mainh_n;
     st.mainh_end = START_POS + BATCH_ROWS - 1u; st.mainh = tensor(1u, 0x70u);
     for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
         st.win[il] = tensor(DS4_N_SWA, 0x10u + il * DS4_N_SWA);
-        st.snap_win[il] = tensor(DS4_MTP_MAX_BLOCK + 1u, 0x80u);
+    }
+    if (!v41_spec_snapshot(&st, BATCH_ROWS)) abort();
+    st.n_past += BATCH_ROWS;
+    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
         for (uint32_t i = 0; i < BATCH_ROWS; i++) {
             const uint32_t cell = (START_POS + i) % DS4_N_SWA;
-            memcpy(st.snap_win[il]->data + i * ROW_BYTES, st.win[il]->data + cell * ROW_BYTES, ROW_BYTES);
             memset(st.win[il]->data + cell * ROW_BYTES, 0xd0u + i, ROW_BYTES);
         }
         if (!g_ds4_v41.is_kv_source[il]) { continue; }
@@ -129,8 +162,10 @@ static int run_case(const char *name, uint32_t keep, uint32_t mainh_n,
         if (g_ratio[il] == 1u) { continue; }
         st.cpre_kv[il] = tensor(g_ratio[il] + DS4_MTP_MAX_BLOCK + 1u, 0xe0u);
         st.cpre_sc[il] = tensor(g_ratio[il] + DS4_MTP_MAX_BLOCK + 1u, 0xe0u);
-        st.snap_cpre_kv[il] = tensor(g_ratio[il] + DS4_MTP_MAX_BLOCK + 1u, 0x40u);
-        st.snap_cpre_sc[il] = tensor(g_ratio[il] + DS4_MTP_MAX_BLOCK + 1u, 0x60u);
+        for (uint32_t j = 0; j < st.snap_cpend[il] + BATCH_ROWS; j++) {
+            memset(st.snap_cpre_kv[il]->data + j * ROW_BYTES, 0x40u + j, ROW_BYTES);
+            memset(st.snap_cpre_sc[il]->data + j * ROW_BYTES, 0x60u + j, ROW_BYTES);
+        }
     }
     if (mode == CHECK_ON) { setenv("DS41_ROLLBACK_CHECK", "1", 1); }
     else if (mode == CHECK_ZERO) { setenv("DS41_ROLLBACK_CHECK", "0", 1); }
@@ -157,6 +192,10 @@ static int run_case(const char *name, uint32_t keep, uint32_t mainh_n,
 }
 
 int main(void) {
+    for (int fail = 0; fail <= 5; fail++) {
+        if (snapshot_storage(2048, fail) || snapshot_storage(6, fail)) return 1;
+    }
+    puts("ds41 bounded snapshots: PASS (12 cases)");
     int failures = 0;
     failures += run_case("default off", 2u, DS4_N_SWA, CHECK_OFF, WRONG_WINDOW, 1);
     failures += run_case("explicit zero", 2u, DS4_N_SWA, CHECK_ZERO, WRONG_WINDOW, 1);
