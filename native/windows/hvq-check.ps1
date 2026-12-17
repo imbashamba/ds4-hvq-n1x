@@ -2,9 +2,16 @@
 param(
     [Parameter(Mandatory)][string]$Endpoint,
     [Parameter(Mandatory)][string]$ModelId,
-    [ValidateSet('test','bench','review')][string]$Action = 'test'
+    [ValidateSet('test','bench','review','session','readers','prefix','tune','boundary')][string]$Action = 'test',
+    [string]$Topic = 'sliding window maximum'
 )
 $ErrorActionPreference = 'Stop'
+
+if ($Action -in 'session','readers','prefix','tune','boundary') {
+    python "$PSScriptRoot/hvq_session.py" --endpoint $Endpoint --model $ModelId --action $Action --topic $Topic
+    if ($LASTEXITCODE) { throw "The hVQ $Action check failed." }
+    return
+}
 
 function Invoke-Check($Name, $Text, $Limit, $Expected) {
     $body = @{

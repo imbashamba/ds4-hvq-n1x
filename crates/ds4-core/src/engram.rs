@@ -32,6 +32,9 @@ use crate::gguf::GgufFile;
 use crate::tensors::TensorInventory;
 use crate::v41::V41Wire;
 
+#[cfg(windows)]
+mod windows;
+
 /// `V41_EDIO_ALIGN` (`core_v41.h:18`): the O_DIRECT alignment granularity.
 pub const EDIO_ALIGN: usize = 4096;
 
@@ -217,6 +220,8 @@ pub struct EngramShard {
     file: File,
     dio: bool,
     size: u64,
+    #[cfg(windows)]
+    decode: Option<windows::Decode>,
 }
 
 #[cfg(target_os = "linux")]
@@ -281,6 +286,8 @@ impl EngramShard {
             file,
             dio: false,
             size,
+            #[cfg(windows)]
+            decode: windows::Decode::configured(),
         })
     }
 

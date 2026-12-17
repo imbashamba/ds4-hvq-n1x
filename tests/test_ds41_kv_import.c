@@ -57,6 +57,7 @@ static ds4_gpu_tensor *v41_alloc(uint64_t bytes, bool *ok) {
 
 static uint64_t ds4_gpu_tensor_bytes(const ds4_gpu_tensor *t) { return t->bytes; }
 static void ds4_gpu_tensor_free(ds4_gpu_tensor *t) {
+    if (!t) return;
     free(t->data); free(t);
     g_live_tensors--;
 }
@@ -328,6 +329,28 @@ static int turn_cases(ds4_v41_state *st) {
     failures += check_result("turn checkpoint restores the state's spans", restored);
     /* Its position is never the prompt's end, so it carries no logits row. */
     failures += check_result("turn checkpoint writes no logits row", filled(st->logits, 0x3c));
+
+    /* An edited suffix can reuse a prefill boundary only if a full
+     * decoder window remains. Exercise both planes of the pending group. */
+    v41_kvreuse_drop();
+    int32_t edited[KEY + DS4_N_SWA] = {0};
+    memcpy(edited, prompt, sizeof prompt);
+    edited[KEY] = 98;
+    v41_save_frontier(&v41_prefix, st, prompt, KEY, NULL, 0, NULL);
+    for (size_t i = 0; i < nspans; i++) { memset(spans[i].t->data, 0x3c, (size_t)spans[i].bytes); }
+    int prefix_ok = v41_kvreuse_peek(edited, KEY + DS4_N_SWA - 1, NULL) == 0 &&
+        v41_kvreuse_restore(st, edited, KEY + DS4_N_SWA, NULL) == KEY;
+    for (size_t i = 0; prefix_ok && i < nspans; i++) {
+        prefix_ok = filled_prefix(spans[i].t, spans[i].bytes, 0x5a);
+    }
+    failures += check_result("edited suffix restores compressed rows and a complete window", prefix_ok);
+    edited[KEY - 1] ^= 1;
+    failures += check_result("edit before the saved boundary misses",
+        v41_kvreuse_peek(edited, KEY + DS4_N_SWA, NULL) == 0);
+    edited[KEY - 1] ^= 1;
+    v41_kvreuse_drop();
+    failures += check_result("dropping the model invalidates partial reuse",
+        v41_kvreuse_peek(edited, KEY + DS4_N_SWA, NULL) == 0);
 
     /* No prompt-end checkpoint here: the miss must be a cold start, not a
      * half-copied state. */

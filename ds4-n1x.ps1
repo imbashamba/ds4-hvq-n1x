@@ -442,9 +442,11 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     '--port', $port, '--mtp-mode', $MtpMode.ToLowerInvariant(), '--mem-budget-mb', 110000, '--mem-floor-gb', 2)
                 # The embedded drafter always proposes five. Only verification width varies.
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
-                # Read through the native staging pool. Realigning each layer retains mapped pages on Windows.
+                # Allow alignment only through the bounded Windows staging pool.
                 $settings = @{
-                    DS4_CUDA_NO_VQ_ALIGN = '1'
+                    DS4_CUDA_NO_VQ_ALIGN = $(if ($env:DS41_N1X_STREAM_VQ -ne '1') { '1' })
+                    # Alignment enables another arithmetic path. Request FP8 explicitly.
+                    DS4_DS41_VQ_FP8 = $(if ($env:DS4_DS41_VQ_FP8 -eq '1') { '1' } else { '0' })
                     DS4_WEIGHT_RESIDENCY = 'eager'
                     # Stream the large weights without evicting cached Engram rows.
                     DS4_N1X_DIRECT_WEIGHTS = $(if ($env:DS4_N1X_DIRECT_WEIGHTS -ne '0') { '1' })

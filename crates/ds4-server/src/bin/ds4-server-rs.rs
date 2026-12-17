@@ -712,6 +712,22 @@ fn main() {
     let mut v41_route: Option<ds4_server::V41ServeRoute> = None;
     let model = match model_path.as_deref() {
         Some(path) => {
+            // The image identity hashes every byte in the sidecar. It only
+            // reads the file, so it can run alongside the native weight copy.
+            // Never pass the model handle or CUDA state to the worker.
+            let vision_worker = vision_path.as_ref().and_then(|sidecar| {
+                if !cfg!(windows)
+                    || v41_wire.is_none()
+                    || std::env::var("DS41_N1X_OVERLAP").as_deref() != Ok("1")
+                {
+                    return None;
+                }
+                let sidecar = sidecar.clone();
+                std::thread::Builder::new()
+                    .name("ds41-vision".into())
+                    .spawn(move || ds4_core::v41_media::V41VisionMeta::read(&sidecar))
+                    .ok()
+            });
             let opened = match native_dist.as_ref() {
                 Some(config) => Model::open_distributed_options(
                     path,
@@ -733,6 +749,7 @@ fn main() {
                     &model_options,
                 ),
             };
+            let vision_meta = vision_worker.and_then(|job| job.join().ok());
             match opened {
                 Ok(m) => {
                     if cfg.eos_policy != EosPolicy::Default && m.vocab().eos_id < 0 {
@@ -754,12 +771,14 @@ fn main() {
                         // apply to the engine's own model set -- exactly this
                         // branch's model.
                         cfg.engine_defaults = true;
-                        v41_route = Some(resolve_v41_route(
-                            path,
-                            &v41_flags,
-                            &plan,
-                            vision_path.as_deref(),
-                        ));
+                        let vision = vision_path.as_deref().map(|p| {
+                            vision_meta
+                                .unwrap_or_else(|| ds4_core::v41_media::V41VisionMeta::read(p))
+                                .unwrap_or_else(|error| {
+                                    cli_error(&format!("--vision-gguf: {error}"))
+                                })
+                        });
+                        v41_route = Some(resolve_v41_route(path, &v41_flags, &plan, vision));
                         eprintln!(
                             "ds4-server-rs: V4.1 route: ctx={} MTP={} verify={} prefix_reuse={}",
                             cfg.ctx,
@@ -1191,7 +1210,7 @@ fn resolve_v41_route(
     path: &str,
     flags: &V41Flags,
     plan: &ds4_core::ResolvedPlan,
-    vision_path: Option<&str>,
+    vision: Option<ds4_core::v41_media::V41VisionMeta>,
 ) -> ds4_server::V41ServeRoute {
     ds4_server::V41ServeRoute {
         model_path: std::path::PathBuf::from(path),
@@ -1211,10 +1230,7 @@ fn resolve_v41_route(
         posttrain: flags.posttrain.clone(),
         // The V4.1 tower geometry + placeholder id, read from the sidecar the
         // probe already validated; the request expands the placeholder with it.
-        vision: vision_path.map(|p| {
-            ds4_core::v41_media::V41VisionMeta::read(p)
-                .unwrap_or_else(|error| cli_error(&format!("--vision-gguf: {error}")))
-        }),
+        vision,
     }
 }
 

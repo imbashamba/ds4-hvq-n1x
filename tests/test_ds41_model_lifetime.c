@@ -14,6 +14,7 @@ typedef struct {
     int glm53_stream, vocab, mimo2_media, mtp_ready, dspark_ready;
     ds4_weights weights;
     struct { void *gemma4_mtp; } mtp_weights;
+    struct { ds4_gpu_tensor *head; } hy4_draft;
     ds4_model model, mtp_model, dspark_model, vision_model, audio_model;
     void *directional_steering_dirs, *directional_steering_file;
 } ds4_engine;
@@ -75,6 +76,8 @@ static void save_checkpoint(const int32_t *tokens, uint32_t n) {
     st.mainh_n = DS4_N_SWA;
     v41_kvreuse_note_mount(1, UINT64_C(0x0123456789abcdef));
     v41_kvreuse_save(&st, tokens, n, NULL);
+    v41_save_frontier(&v41_prefix, &st, tokens, n, NULL, 0, NULL);
+    if (!v41_prefix.valid) { abort(); }
     v41_kvreuse_save_turn(&st, tokens, n, tokens, 2u, NULL);   /* the port addition: close must release this slot too */
     if (v41_kvreuse_restore(&st, tokens, n, NULL) != n) { abort(); }
     for (uint32_t il = 0; il < DS4_MAX_LAYER; il++) {
@@ -118,6 +121,7 @@ int main(void) {
         ds4_engine_v41_last_reused() == 0);
     failures += check_result("close clears host checkpoint storage",
         !K.tok && !K.sig && !K.tok_cap && !T.tok && !T.sig && !T.tok_cap &&
+        !v41_prefix.valid && !v41_prefix.tok && !v41_prefix.sig && !v41_prefix.tok_cap &&
         !g_v41_kv_mount_has && !g_v41_kv_mount_hash &&
         !g_v41_kv_span_buf && !g_v41_kv_span_cap);
 

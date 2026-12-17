@@ -231,6 +231,9 @@ __global__ static void v41_kv_pack_kernel(uint8_t *cache, const float *rows, uin
     else           { a = fmaxf(a, 6.0f * ldexpf(1.0f, -126)); s = v41_pow2_ceil_log2(a / 6.0f); }
     uint8_t *row = cache + (uint64_t)grp * row_bytes;
     if (lane == 0) row[nib_bytes + b] = mode == 0 ? ds4_e4m3fn_f32_to_byte(s) : ds4_e8m0_f32_to_byte(s);
+    // Checkpoint export copies the full stride. Clear the four unused
+    // index bytes so they never contain stale device allocation contents.
+    if (b == 0 && nib_bytes + nb_row + lane < row_bytes) row[nib_bytes + nb_row + lane] = 0;
     const uint8_t nib = lane < blk ? ds4_fp4_f32_to_nibble(v / s) : 0u;
     const uint8_t odd = (uint8_t)__shfl_down_sync(0xffffffffu, (uint32_t)nib, 1);
     if (lane < blk && (lane & 1u) == 0u) row[(b * blk + lane) >> 1] = (uint8_t)(nib | (odd << 4));

@@ -3773,9 +3773,11 @@ static const char *cuda_model_direct_fallback_ptr(const void *model_map, uint64_
  *     lazy tier's historical behavior, and the F4 measured mode for
  *     eager.
  * Registered support-map pages are pinned and are never madvised. */
+#include "cuda/ds41_vq_stream.h"
 static int cuda_stage_copy_to_dev(const void *model_map, uint64_t offset,
                                   uint64_t bytes, char *dev,
-                                  int direct_discard, const char *what) {
+                                  int direct_discard, const char *what,
+                                  ds41_vq_stream *layout = NULL) {
     const int fd_source = g_model_fd >= 0 && g_model_fd_host_base &&
                           model_map == g_model_fd_host_base;
     const int shard_source = direct_discard && model_map == g_model_shard_map;
@@ -3822,8 +3824,23 @@ static int cuda_stage_copy_to_dev(const void *model_map, uint64_t offset,
                    (const char *)model_map + offset + copied, (size_t)n);
             payload = (const char *)g_model_stage[bi];
         }
-        err = cudaMemcpyAsync(dev + copied, payload, (size_t)n,
-                              cudaMemcpyHostToDevice, g_model_upload_stream);
+        if (layout) {
+            const bool ok = layout->visit(copied, n, [&](uint64_t src_off, uint64_t dst_off,
+                                                         uint64_t len, uint64_t pad) {
+                if (pad) err = cudaMemsetAsync(dev + dst_off - pad, 0, (size_t)pad, g_model_upload_stream);
+                if (err == cudaSuccess)
+                    err = cudaMemcpyAsync(dev + dst_off, payload + (src_off - copied), (size_t)len,
+                                          cudaMemcpyHostToDevice, g_model_upload_stream);
+                return err == cudaSuccess;
+            });
+            if (!ok) {
+                (void)cudaStreamSynchronize(g_model_upload_stream);
+                if (err == cudaSuccess) err = cudaErrorInvalidValue;
+            }
+        } else {
+            err = cudaMemcpyAsync(dev + copied, payload, (size_t)n,
+                                  cudaMemcpyHostToDevice, g_model_upload_stream);
+        }
         if (err != cudaSuccess) {
             fprintf(stderr, "ds4: CUDA model range copy failed for %s at %.2f MiB: %s\n",
                     what ? what : "weights",
@@ -3959,7 +3976,7 @@ extern "C" int ds4_gpu_residency_failures_read(int role, int stage,
  * real alloc/copy failure (the engine's contract: cuda_vq_align.inc.cu:19). */
 static char *cuda_vq_blob_build_aligned(const void *model_map, uint64_t model_size,
                                         uint64_t offset, uint64_t bytes,
-                                        uint64_t *total_out, const char *what, int *flat) {
+                                        uint64_t *total_out, const char *what, int *flat, int direct_discard) {
     *flat = 1;
     if (getenv("DS4_CUDA_NO_VQ_ALIGN") != NULL) return NULL;   /* kill switch: flat copy */
     if (!model_map || bytes == 0 || offset > model_size || bytes > model_size - offset) return NULL;
@@ -3972,7 +3989,7 @@ static char *cuda_vq_blob_build_aligned(const void *model_map, uint64_t model_si
     for (uint32_t k = 0; k < ns; k++) {
         const uint64_t o = ds4vq_slot(hb, (int)(k / 3u), (int)(k % 3u));
         if (!o) continue;
-        if (o + 32u > bytes) {
+        if (o > bytes || bytes - o < 32u) {
             fprintf(stderr, "ds4: [vq-align] %s slot %u out of blob, flat copy\n", what, k);
             return NULL;
         }
@@ -3996,7 +4013,7 @@ static char *cuda_vq_blob_build_aligned(const void *model_map, uint64_t model_si
         uint64_t cbo;
         memcpy(&mg, p, 4); memcpy(&nc, p + 6, 2); memcpy(&rows, p + 8, 4); memcpy(&cbo, p + 24, 8);
         if (mg != DS4VQ_MAT3_MAGIC || (i && pl[i].first == pl[i - 1].first) ||
-            cbo + (uint64_t)nc * 8u > first) {
+            cbo > first || (uint64_t)nc * 8u > first - cbo) {
             fprintf(stderr, "ds4: [vq-align] %s slot %u fails a relocation precondition, flat copy\n",
                     what, pl[i].second);
             return NULL;
@@ -4010,6 +4027,46 @@ static char *cuda_vq_blob_build_aligned(const void *model_map, uint64_t model_si
     }
     const uint64_t total = cur;
     *flat = 0;
+
+    std::vector<uint64_t> tab((size_t)ns);
+    memcpy(tab.data(), hb + 16, (size_t)ns * 8u);
+    for (size_t i = 0; i < pl.size(); i++) tab[pl[i].second] = noff[i];
+#ifdef _WIN32
+    const char *stream = getenv("DS41_N1X_STREAM_VQ");
+    if (stream && !strcmp(stream, "1")) {
+        // Preserve the direct reader and its four bounded buffers. Publish
+        // only after all payloads are resident and the table is replaced.
+        ds41_vq_stream layout;
+        for (size_t i = 0; i < pl.size(); i++)
+            layout.spans.push_back({pl[i].first, noff[i]});
+        char *d = cuda_vmm_arena_alloc(model_map, total, what);
+        if (!d) d = cuda_model_arena_alloc(model_map, total, what);
+        if (!d || ((uintptr_t)d & 127u) ||
+            !cuda_stage_copy_to_dev(model_map, offset, bytes, d, direct_discard, what, &layout) ||
+            cudaMemcpy(d + 16, tab.data(), (size_t)ns * 8u, cudaMemcpyHostToDevice) != cudaSuccess) {
+            fprintf(stderr, "ds4: [vq-align] staged relocation failed for %s\n", what);
+            (void)cudaGetLastError();
+            return NULL;
+        }
+        if (getenv("DS41_N1X_VERIFY_VQ")) {
+            std::vector<uint64_t> check(ns);
+            if (cudaMemcpy(check.data(), d + 16, ns * 8u, cudaMemcpyDeviceToHost) != cudaSuccess ||
+                check != tab) return NULL;
+            for (size_t i = 0; i < pl.size(); i++) {
+                uint8_t hdr[32];
+                uint32_t rows;
+                if (cudaMemcpy(hdr, d + noff[i], sizeof hdr, cudaMemcpyDeviceToHost) != cudaSuccess ||
+                    memcmp(hdr, hb + pl[i].first, sizeof hdr)) return NULL;
+                memcpy(&rows, hdr + 8, 4);
+                if ((noff[i] + 32u + (uint64_t)rows * 2u) & 127u) return NULL;
+            }
+        }
+        fprintf(stderr, "ds4: [vq-align] staged %zu payloads, %llu padding bytes\n",
+                pl.size(), (unsigned long long)(total - bytes));
+        if (total_out) *total_out = total;
+        return d;
+    }
+#endif
 
     /* Build the relocated image in a PAGEABLE host buffer and upload it in one
      * cudaMemcpy.  The engine copies payload-by-payload straight from the map
@@ -4030,9 +4087,6 @@ static char *cuda_vq_blob_build_aligned(const void *model_map, uint64_t model_si
         memcpy(img + noff[i], hb + pl[i].first, (size_t)n);
     }
     /* Slot table written LAST: the prefix copy above carried the old table. */
-    std::vector<uint64_t> tab((size_t)ns);
-    memcpy(tab.data(), hb + 16, (size_t)ns * 8u);
-    for (size_t i = 0; i < pl.size(); i++) tab[pl[i].second] = noff[i];
     memcpy(img + 16, tab.data(), (size_t)ns * 8u);
 
     char *d = cuda_vmm_arena_alloc(model_map, total, what);
@@ -4079,7 +4133,7 @@ static int cuda_unit_materialize_copy(const void *model_map,
      * staged flat pipeline below. */
     int flat = 1;
     char *dev = cuda_vq_blob_build_aligned(model_map, map_size, u->src_off,
-                                           u->src_bytes, NULL, what, &flat);
+                                           u->src_bytes, NULL, what, &flat, direct_discard);
     if (dev) {
         /* YoungAi cuda_modelmap.inc.cu:330-343 drops the copied mapping.
          * Also evict its file cache, as the flat pipeline does: MADV_DONTNEED

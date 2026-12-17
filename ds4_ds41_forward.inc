@@ -65,6 +65,13 @@ void ds4_engine_v41_set_progress(int (*cb)(void *ud, const char *event, int curr
 
 static uint32_t v41_gen_cap(const ds4_engine *e, uint32_t np) {
     uint32_t cap = DS4_V41_CHUNK < np ? DS4_V41_CHUNK : np;
+#ifdef _WIN32
+    /* Keep admission, the pinned feed and generation on the same cap.
+     * A smaller tile is also the local arithmetic control for FP8 checks. */
+    const char *chunk = getenv("DS41_N1X_CHUNK");
+    if (chunk && !strcmp(chunk, "1024") && cap > 1024u) cap = 1024u;
+    if (chunk && !strcmp(chunk, "512") && cap > 512u) cap = 512u;
+#endif
     /* A short prompt still needs the armed tower's full verification batch.
      * The main state and pinned feed share this bound; real context wins. */
     if (v41_dspark_mode() && g_ds4_v41.mtp_towers && g_ds4_v41.mtp_block && g_ds4_v41.n_mtp_target &&

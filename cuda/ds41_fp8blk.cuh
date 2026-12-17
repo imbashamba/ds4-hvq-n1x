@@ -349,7 +349,7 @@ extern "C" int ds4_gpu_v41_matmul_fp8blk_tensor(ds4_gpu_tensor *out, const void 
         return v41_fp8blk_gemv(W, SC, in_dim, out_dim, (const float *)x->ptr, (float *)out->ptr, n_tok, "v41 fp8blk gemv");
     if (!g_cublas_ready) return 0;
     const uint64_t wn = in_dim * out_dim;
-    __nv_bfloat16 *wb = (__nv_bfloat16 *)v41_grow(&g_v41_fp8_wbf, wn * sizeof(__nv_bfloat16), "v41 wkv bf16");
+    __nv_bfloat16 *wb = (__nv_bfloat16 *)v41_grow(v41_prefill_slot(&g_v41_fp8_wbf, n_tok), wn * sizeof(__nv_bfloat16), "v41 wkv bf16");
     if (!wb || !v41_fp8blk_to_bf16(wb, W, SC, in_dim, out_dim)) return 0;
     const uint64_t xn = (uint64_t)n_tok * in_dim;
     __nv_bfloat16 *xb = (__nv_bfloat16 *)v41_grow(&g_v41_fp8_xbf, xn * sizeof(__nv_bfloat16), "v41 wkv x bf16");

@@ -139,6 +139,21 @@ static int vqp_hdr_build(uint32_t layer, const uint8_t *blob, uint32_t n_total,
 /* ---- sorted-run scratch + the reduce (:29-38, :60-73) ---- */
 static struct { v41_scratch ys, perm, inv; } g_vqp;
 
+// For wide batches Engram WKV, Q4 projections and the routed expert
+// reduction run successively on the main stream. The final reduction
+// consumes ys before the next projection. Never share a side-stream
+// decode operand. v41_grow still owns synchronization and graph expiry.
+static v41_scratch *v41_prefill_slot(v41_scratch *own, uint32_t n) {
+#ifdef _WIN32
+    static const bool share = [] {
+        const char *value = getenv("DS41_N1X_SHARE_SCRATCH");
+        return value && !strcmp(value, "1");
+    }();
+    if (share && n > V41_GEMV_MAX_TOK) { return &g_vqp.ys; }
+#endif
+    return own;
+}
+
 /* out[t][o] = sum_pk w[t][pk] * ys[inv[t*n_expert+pk]][o], pick order fixed
  * -> reproducible.  Never an atomicAdd (see the file header). */
 __global__ static void vqp_reduce_kernel(float *out, const float *ys, const int32_t *inv, const float *rw,
@@ -226,6 +241,15 @@ static int cuda_vq_moe_prefill_gemm(
          * (named deviation, ds41_vq_prefill_fp8.cuh); it keeps its own bf16 ys. */
         const float *gr = g_v41_gr[layer_index < 64u ? layer_index : 0];
         const bool fp8 = ver == 3u && vqf_takes(layer_index, blob, tab, n_total_expert, IN, MID, OUT, gr);
+#ifdef _WIN32
+        static const bool trace = getenv("DS41_N1X_VQ_TRACE") != NULL;
+        static bool seen[64];
+        if (trace && layer_index < 64 && !seen[layer_index]) {
+            seen[layer_index] = true;
+            fprintf(stderr, "ds4: [vq-prefill] L%u v%u nbit=%u words=%u gain=%d fp8=%d\n",
+                    layer_index, ver, tab[0].nbit, tab[0].nc, gr != NULL, fp8);
+        }
+#endif
         if ((!fp8 && !v41_grow(&g_vqp.ys, ((uint64_t)nvalid + V41_VQN_PAD) * OUT * sizeof(float), "vq prefill ys")) ||
             !v41_grow(&g_vqp.perm, (uint64_t)nvalid * sizeof(int32_t), "vq prefill perm") ||
             !v41_grow(&g_vqp.inv, npair * sizeof(int32_t), "vq prefill inv")) break;

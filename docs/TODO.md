@@ -1,6 +1,51 @@
 # TODO
 
+As of 2026-12-16, focus N1X optimization on 1214 hVQ. The STC2 and
+1017 sections preserve earlier measurements and decisions.
+
+## N1X DeepSeek V4.1 Flash 1214 hVQ
+
+Use `ds41f-1214-hVQ` at `55d3b3e4` as the [baseline](evidence/experiments/n1x-1214-hvq.md).
+Compare fresh servers in both orders with new and repeated prompts.
+Track time to first token, total wall time, prefill and decode rates,
+peak GPU use and minimum free RAM. Check answers and tool results.
+
+1. [x] **Add a multi-turn OpenCode benchmark.** The [HTTP session](evidence/experiments/n1x-1214-session.md)
+   checks five turns through 17,414 tokens, including a rejected edit,
+   retry and tool results. Record cached tokens and latency per turn.
+2. [x] **Test a persistent Engram reader pool.** [Four readers](evidence/experiments/n1x-1214-session.md#engram-readers)
+   kept row order after rejection. Keep opt-in. Compare serial reads,
+   the [single async worker](evidence/experiments/n1x-1214-hvq.md#asynchronous-engram-reads)
+   and bounded parallel reads during decode. Measure time blocked at
+   each layer and check row order after draft rejection.
+3. [x] **Tune adaptive DSpark verification.** [Three, five, off and automatic](evidence/experiments/n1x-1214-session.md#verification-width)
+   matched tool, arithmetic and code tokens. Confidence thresholds
+   cut graph captures but slowed both first mixed passes. Keep automatic.
+4. [x] **Stream VQ alignment during weight loading.** [Four bounded buffers](evidence/experiments/n1x-1214-session.md#staged-alignment)
+   relocated 46,080 payloads. GPU table and header checks passed with
+   3.57 GiB minimum host headroom. Opt in with `DS41_N1X_STREAM_VQ=1`.
+5. [x] **Check FP8 expert prefill eligibility.** [39 layers qualified](evidence/experiments/n1x-1214-session.md#precision-comparison).
+   Both orders improved 8K and 16K prefill. The 16K mean KL exceeded
+   the local BF16 chunk-size control. Keep FP8 opt-in.
+6. [x] **Reuse partial KV prefixes.** [Edited 8K suffix](evidence/experiments/n1x-1214-session.md#edited-ledger)
+   reused 6,144 or 7,168 tokens. Compressed state, logits and answers
+   matched fresh prefill. Opt in with `DS41_N1X_PREFIX=1`.
+7. [x] **Reduce GPU scratch memory.** [Sharing prefill buffers](evidence/experiments/n1x-1214-session.md#scratch-memory)
+   saved 224 MiB of scratch at 17K with matching decode. Overall GPU
+   peaks stayed flat. Keep `DS41_N1X_SHARE_SCRATCH=1` opt-in.
+8. [x] **Evaluate a bounded Engram row cache across turns.** [Two passes](evidence/experiments/n1x-1214-session.md#engram-readers)
+   hit 32–36% with 8 MiB total. No repeatable speed gain over Windows caching.
+9. [x] **Overlap weight loading with initialization.** [Concurrent vision hashing](evidence/experiments/n1x-1214-session.md#startup)
+   removed about one second after model load. First answers were
+   1.64 s slower and 0.33 s faster. Leave overlap off by default.
+10. [x] **Profile CUDA graph dispatch.** [Per-width timings](evidence/experiments/n1x-1214-session.md#graph-dispatch)
+    identified Engram preparation as the main wait. All 192 tokens
+    matched eager execution across 16,384 with fixed and automatic widths.
+
 ## N1X DeepSeek V4.1 Flash 1214 performance and correctness
+
+**Archived STC2 work.** Retired the low-headroom sweep and the matched
+16K tool and records comparison before qualification. Mode 3 remains opt-in.
 
 Start with [STC2 2.19](../native/windows/stc/README.md) (`ds41f`), CUDA 13.5,
 48 GiB of expert slots, 262,144 context and three DSpark proposals.
@@ -28,16 +73,12 @@ Qualify 1.5 separately. External speedups are workload-specific.
      Two tiles per layer cut prefill 10.4% at 8,520 and 13.0% at
      16,384 tokens. Low GPU samples fell from 50 to five. Enabled on
      STC2 within the original four-tile budget.
-   - [ ] Qualify wider sweeps under low host headroom. The 54 GiB
-     expert run still had over 15 GiB available. Keep mode 3 opt-in.
    - [x] [Batch expert work across three tiles](evidence/experiments/n1x-1214-ffn.md).
      Warm 9,177-token prefill fell 21.8% for 232 MiB extra GPU scratch.
      All six HTTP runs matched. Keep `DS4_STC_FFN_BATCH=1` opt-in.
    - [x] [Compare sampled code and tools](evidence/experiments/n1x-1214-tool-replay.md).
      Grouping matched both 9,231-token code answers but missed both
      mixed-context code questions. Keep grouping opt-in.
-   - [ ] Isolate the 16K question failures by varying tool availability
-     and unrelated records independently at matched prompt lengths.
 2. [x] **Round-trip tool calls.** Compare streamed and complete messages
    against [the 1214 encoder](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)
    and [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe).
@@ -84,7 +125,11 @@ Qualify 1.5 separately. External speedups are workload-specific.
 
 ## N1X DeepSeek V4.1 Flash 1017 performance
 
-### Next experiments in execution order
+### Archived experiments
+
+Retired the concurrent checkpoint investigation after the isolated
+warmup and two requests. The [earlier three-client result](evidence/experiments/n1x-1017-vs-1214.md)
+remains unexplained. No scheduler change was made.
 
 Baseline `a19a758b` on Windows ARM64, CUDA 13.5, RTX Spark N1X (SM 12.1).
 Use the six original UD-IQ2_XXS shards, Q8_0 DSpark, three 250K slots,
@@ -181,11 +226,6 @@ or resizing. Replay estimates are hypotheses. Require live timings before adopti
     without a repeatable decode gain. Keep one prediction from two ranks.
     A second unrestricted guess previously
     [hit only 39%](evidence/experiments/n1x-1017-ssd.md#next-layer-expert-reads).
-15. [ ] **Trace concurrent checkpoint restores.** In the [three-client Rust run](evidence/experiments/n1x-1017-vs-1214.md)
-    each slot reused about 7,130 tokens. Processing the first 2,045
-    rows took 210 s. Reproduce with staggered and simultaneous arrivals.
-    Check batch widths, restore times and expert reads before changing
-    the scheduler. Compare each reply with an isolated request.
 
 ### Prior decisions
 

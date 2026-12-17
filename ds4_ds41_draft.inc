@@ -691,6 +691,10 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
      * be diffed against the score path on the same sequence. */
     const char *gen_lg = getenv("DS41_GEN_LOGITS");
     FILE *gen_fd = gen_lg ? fopen(gen_lg, "wb") : NULL;
+#ifdef _WIN32
+    const char *widths = getenv("DS41_N1X_VERIFY_BINS");
+    const bool use_bins = !verify_k && widths && !strcmp(widths, "1");
+#endif
     ds4_gpu_tensor *am = ds4_gpu_tensor_alloc((uint64_t)(DS4_MTP_MAX_BLOCK + 2u) * 16u);   /* per-row 16 B slots (sampling layout; argmax uses the first int) */
     /* Three routes (core_v41_api.c:139-167, executed by ds4_ds41_sample.inc):
      * temperature > 0 and no penalties = the device sample kernel (speculation
@@ -788,8 +792,15 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
          * in the first block.  Cleared right after the prefill
          * (core_v41_api.c:193) so decode / draft clones never see it. */
         st.vimg = imgs;
+        const char *prefix = getenv("DS41_N1X_PREFIX");
+        const bool save_prefix = g_v41_kv_reuse && prefix && !strcmp(prefix, "1") && !imgs;
         for (uint32_t c0 = reused; ok && c0 < np;) {
             ok = v41_prefill_chunk(e, &st, prompt, np, &c0, cap);
+            /* Leave at least a chunk editable. Save completed rows and the
+             * pending compressor state together at the chunk boundary. */
+            if (ok && save_prefix && np - c0 >= cap && np - c0 < 2u * cap && st.n_past == c0) {
+                v41_save_frontier(&v41_prefix, &st, prompt, c0, NULL, 0, NULL);
+            }
             /* The engine's per-chunk progress hook (core_v41_api.c:187-194):
              * nonzero = the caller wants out (the server's client-gone check),
              * stop before the remaining chunks. */
@@ -908,8 +919,18 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             }
             if (have_draft) {
                 drafted = true;
-                const uint32_t use = verify_k ? (uint32_t)verify_k
-                                              : v41_draft_pick_k(dr.host_conf, dr.block, &sched_val, &cal);
+                uint32_t use = (uint32_t)verify_k;
+#ifdef _WIN32
+                // The first A run on N1X separated low- and high-yield
+                // rounds by fourth-position confidence. Limit graph shapes
+                // and avoid fitting a latency slope to cold storage waits.
+                if (use_bins && dr.block == 5u && !sampling) {
+                    const float confidence = v41_sched_sigmoid(dr.host_conf[3]);
+                    use = confidence >= 0.8f ? 5u : confidence >= 0.4f ? 3u : 1u;
+                    sched_val = 1.f;
+                }
+#endif
+                if (!use) use = v41_draft_pick_k(dr.host_conf, dr.block, &sched_val, &cal);
                 if (!verify_k && sched_val < 1.0f) spec_skipped++;   /* predicted not to repay even the draft */
                 k = dr.block < use ? dr.block : use;
                 /* Only positions inside the real context can be verified. */
@@ -980,6 +1001,12 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             /* The engine's per-round account (core_v41_api.c:346-357), the
              * spec trace gate's instrument. */
             if (drafted && (g_ds4_v41_prof || g_ds4_v41_emit_trace)) {
+#ifdef _WIN32
+                if (g_ds4_v41_emit_trace && k) {
+                    fprintf(stderr, "[dspark-cost] k=%u verify_us=%.0f graph=%d\n",
+                            k, (tr3 - tr2) * 1e6, (int)walked_graph);
+                }
+#endif
                 fprintf(stderr, "[dspark] pos %u k %u val %.3f acc %u conf", pos_round, k, (double)sched_val, a);
                 for (uint32_t i = 0; i < dr.block; i++) {
                     const float c = dr.host_conf[i];

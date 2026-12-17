@@ -743,7 +743,11 @@ impl V41Feed {
                     }
                 } else {
                     for k in 0..self.n_layers {
+                        #[cfg(windows)]
+                        let before = io_timer(tokens.len());
                         c.serial_round(k as u32, start, end, dst[k])?;
+                        #[cfg(windows)]
+                        log_io(before, k, tokens.len());
                     }
                 }
             } else if !self.io_mode {
@@ -807,7 +811,11 @@ impl V41Feed {
     /// so the layers between them cover its reads.  With the worker the call
     /// waits the layer's completion bit instead (`:350-358`).
     pub fn wait_layer(&mut self, k: u32) -> std::result::Result<(), String> {
+        #[cfg(windows)]
+        let before = io_timer(self.block_end - self.block_start);
         let r = self.wait_layer_inner(k);
+        #[cfg(windows)]
+        log_io(before, k as usize, self.block_end - self.block_start);
         if let Err(e) = &r {
             self.err = Some(e.clone());
         }
@@ -1053,6 +1061,23 @@ struct FeedCore {
 }
 
 #[cfg(windows)]
+fn io_timer(n: usize) -> Option<Instant> {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    (n <= 6 && *TRACE.get_or_init(|| std::env::var_os("DS41_N1X_IO_TRACE").is_some()))
+        .then(Instant::now)
+}
+
+#[cfg(windows)]
+fn log_io(start: Option<Instant>, layer: usize, n: usize) {
+    if let Some(t) = start {
+        eprintln!(
+            "ds41: engram slot={layer} n={n} wait_us={}",
+            t.elapsed().as_micros()
+        );
+    }
+}
+
+#[cfg(windows)]
 fn parallel_prefill() -> bool {
     std::env::var("DS41_N1X_ENGRAM").as_deref() == Ok("1")
 }
@@ -1170,7 +1195,9 @@ impl FeedCore {
     ) -> std::result::Result<(), String> {
         let k = ei as usize;
         #[cfg(windows)]
-        if end - start >= 128 && parallel_prefill() {
+        let decode = end - start <= 6 && self.shards[k].decode_enabled();
+        #[cfg(windows)]
+        if decode || (end - start >= 128 && parallel_prefill()) {
             let rows = (start..end)
                 .flat_map(|p| {
                     self.hash
@@ -1178,17 +1205,22 @@ impl FeedCore {
                 })
                 .map(|r| r as u64)
                 .collect::<Vec<_>>();
-            if rows.len() != (end - start) * self.cols as usize
-                || rows.iter().any(|&r| r >= self.rows[k])
-            {
+            if rows.len() != (end - start) * self.cols as usize {
                 return Err(format!("invalid engram rows for layer {k}"));
             }
-            if let Some(block) = self.shards[k].prefill_rows(
-                &rows,
-                self.weight_off[k],
-                self.scale_off[k],
-                self.head_dim,
-            ) {
+            if let Some(row_id) = rows.iter().find(|&&r| r >= self.rows[k]) {
+                return Err(format!(
+                    "engram row {row_id} out of range (layer {k}, rows {})",
+                    self.rows[k]
+                ));
+            }
+            let (w, s) = (self.weight_off[k], self.scale_off[k]);
+            let batch = if decode {
+                self.shards[k].decode_rows(&rows, w, s, self.head_dim)
+            } else {
+                self.shards[k].prefill_rows(&rows, w, s, self.head_dim)
+            };
+            if let Some(block) = batch {
                 // SAFETY: the native slot holds one stride for each validated row.
                 assert_eq!(block.len(), rows.len() * self.stride as usize);
                 unsafe { std::ptr::copy_nonoverlapping(block.as_ptr(), base, block.len()) };
@@ -2507,12 +2539,17 @@ mod tests {
             feed.prepare(1, tokens, &dst).unwrap();
             for k in [0, 1, 1] {
                 feed.wait_layer(k).unwrap();
-                let mut expected = vec![0; STRIDE * tokens.len()];
-                feed.core
-                    .lock()
-                    .unwrap()
-                    .serial_round(k, 1, 1 + tokens.len(), expected.as_mut_ptr())
-                    .unwrap();
+                // Compute the fixture offsets independently of the selected
+                // reader, including after the second speculative overwrite.
+                let (now, prev) = if k == 0 { (1, 3) } else { (5, 7) };
+                let mut expected = Vec::new();
+                let mut prior = 2;
+                for &token in tokens {
+                    let row = ((token * now) ^ (prior * prev)) as usize % ROWS;
+                    expected.extend((0..WIDTH).map(|i| ((row * WIDTH + i) % 251) as u8));
+                    expected.push(((ROWS * WIDTH + row) % 251) as u8);
+                    prior = token;
+                }
                 assert_eq!(&slots[k as usize][..expected.len()], expected);
             }
         }

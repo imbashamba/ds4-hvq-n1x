@@ -37,7 +37,7 @@ static cuda_model_range published;
 static int publications, staged;
 static int cuda_mem_src_index(const void *) { return 0; }
 static char *cuda_vq_blob_build_aligned(const void *map, uint64_t, uint64_t offset,
-                                      uint64_t bytes, uint64_t *, const char *, int *flat) {
+                                      uint64_t bytes, uint64_t *, const char *, int *flat, int) {
     *flat = copy_mode == Copy::Flat;
     if (copy_mode != Copy::Aligned) { return nullptr; }
     const char *src = static_cast<const char *>(map) + offset;

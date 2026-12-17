@@ -348,6 +348,10 @@ static bool dg_launch(ds4_engine *e, ds4_v41_state *st, const int32_t *ids, uint
      * 2026-09-19 illegal-access conviction: a direct verify batch grew the
      * backend scratch and a captured graph read a freed page).  The
      * generation is global: one move invalidates every n. */
+#ifdef _WIN32
+    const bool had_exec = in->exec != NULL;
+    const char *capture = "reuse";
+#endif
     if (in->exec && in->gen != ds4_gpu_v41_scratch_generation()) dg_invalidate(g, "backend scratch moved");
     if (in->exec && in->idx_gen != st->iscap_gen) dg_invalidate(g, "index scratch grew");
     /* Port addition: the captured engram upload baked the pinned addresses. */
@@ -357,6 +361,9 @@ static bool dg_launch(ds4_engine *e, ds4_v41_state *st, const int32_t *ids, uint
         }
     }
     if (!in->exec || st->pos0 < in->lo || st->pos0 + n - 1u > in->cap) {
+#ifdef _WIN32
+        capture = in->exec ? "bucket" : had_exec ? "invalidated" : "new";
+#endif
         const double tc0 = now_sec();
         const bool cap_ok = dg_capture(e, st, n);
         g->t_capture += now_sec() - tc0; g->n_capture++;   /* capture host time is accounted separately (it inflates the start mean in short runs) */
@@ -381,6 +388,12 @@ static bool dg_launch(ds4_engine *e, ds4_v41_state *st, const int32_t *ids, uint
     const double tp2 = now_sec();
     if (!ds4_gpu_decode_graph_launch(in->exec)) return false;
     g->t_launched = now_sec();
+#ifdef _WIN32
+    if (g_ds4_v41_emit_trace) {
+        fprintf(stderr, "[graph-cost] pos=%u n=%u capture=%s prep_us=%.0f check_us=%.0f launch_us=%.0f\n",
+                st->pos0, n, capture, (tp1 - tp0) * 1e6, (t1 - tp1) * 1e6, (g->t_launched - tp2) * 1e6);
+    }
+#endif
     if (g->cur_pure) { g->t_prep += t1 - t0; g->t_launch += g->t_launched - t1; }
     else { g->b_prep += tp2 - t0; g->b_launch += g->t_launched - tp2; g->b_n++;
            g->b_begin += tp0 - t0; g->b_engram += tp1 - tp0; g->b_check += t1 - tp1; g->b_arm += tp2 - t1; }

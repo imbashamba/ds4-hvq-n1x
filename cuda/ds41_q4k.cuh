@@ -410,7 +410,7 @@ static int v41_q4p_weight(const void *model_map, uint64_t model_size, uint64_t o
 
 /* x [n][cols] (BF16-valued F32) as q4p's FP16 operand in `scratch`. */
 static int v41_q4p_input(v41_scratch *scratch, const float *x, uint32_t n_tok, uint32_t cols, glmvq_q4p_input *in) {
-    void *p = v41_grow(scratch, glmvq_q4p_bytes(n_tok, cols), "v41 q4p x");
+    void *p = v41_grow(v41_prefill_slot(scratch, n_tok), glmvq_q4p_bytes(n_tok, cols), "v41 q4p x");
     if (!p) { return 0; }
     *in = glmvq_q4p_layout(p, n_tok, cols);
     return cuda_ok(glmvq_q4p_prepare(*in, x, n_tok, cols, ds4_current_stream()), "v41 q4p prep");
@@ -492,7 +492,7 @@ extern "C" int ds4_gpu_v41_out_proj_q4k_tensor(ds4_gpu_tensor *out, const void *
     if (ta <= 0 || tb <= 0) { return ta < 0 || tb < 0 ? -1 : 0; }
 
     const cudaStream_t stream = ds4_current_stream();
-    void *xa = v41_grow(&g_v41_q4p_x, glmvq_q4p_bytes(n_tok * groups, (uint32_t)group_dim), "v41 q4p x");
+    void *xa = v41_grow(v41_prefill_slot(&g_v41_q4p_x, n_tok), glmvq_q4p_bytes(n_tok * groups, (uint32_t)group_dim), "v41 q4p x");
     __nv_bfloat16 *planes = (__nv_bfloat16 *)v41_grow(&g_v41_q4p_planes, (uint64_t)n_tok * low * 2u, "v41 q4p wo_a planes");
     void *xb = v41_grow(&g_v41_q4p_x2, glmvq_q4p_bytes(n_tok, (uint32_t)low), "v41 q4p wo_b x");
     if (!xa || !planes || !xb) { return 0; }

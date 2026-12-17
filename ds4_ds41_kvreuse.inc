@@ -88,6 +88,8 @@ typedef struct {
  * end and before decode (core_v41_kvreuse.c:16-19).  T: the port addition,
  * written when the run ends (v41_kvreuse_save_turn). */
 static v41_kv_slot K, T;
+/* A volatile prefill boundary for edits inside a prior prompt. */
+static v41_kv_slot v41_prefix;
 
 /* Which checkpoint a disk payload carries.  K is the prompt class: the
  * reference's boundary checkpoint, stored under the reasons "cold" and
@@ -136,7 +138,7 @@ static void v41_turn_ids_add(v41_turn_ids *t, const int32_t *ids, uint32_t n) {
 
 static void v41_turn_ids_free(v41_turn_ids *t) { free(t->ids); memset(t, 0, sizeof *t); }
 
-static void v41_kvreuse_drop(void) { K.valid = 0; T.valid = 0; }
+static void v41_kvreuse_drop(void) { K.valid = 0; T.valid = 0; v41_prefix.valid = 0; }
 
 /* T's key: the prompt the turn checkpoint was saved with, then the ids the
  * state committed after it (v41_kvreuse_save_turn).  Answers that count and
@@ -266,34 +268,35 @@ static void v41_kvreuse_save(const ds4_v41_state *st, const int32_t *prompt, uin
     K.n = np; K.bytes = total; K.valid = 1;
 }
 
-/* The port addition: the checkpoint the reference does not have.  Called when
- * the run ends, with the state (st) at its last committed position, so the
- * next turn reuses the block the model itself sampled instead of re-prefilling
- * it.  `gen` are the ids the state committed after the prompt (v41_turn_ids, in
- * order); the key is the prompt followed by them.  No logits row: the restore
- * requires T.n < np, so the suffix prefill always writes the head's row. */
+/* Both partial and turn checkpoints omit logits. Only a strict extension
+ * can use one. A turn also includes committed generation IDs in its key. */
+static void v41_save_frontier(v41_kv_slot *s, const ds4_v41_state *st, const int32_t *prompt,
+                              uint32_t np, const int32_t *gen, uint32_t ng, const uint64_t *sig) {
+    s->valid = 0;
+    bool ok = true;
+    const uint64_t total = v41_kv_save_spans(s, st, &ok);
+    if (ok && !ds4_gpu_synchronize()) ok = false;
+    const uint32_t n = np + ng;
+    if (!ok) { fprintf(stderr, "ds4: [v41] KV frontier does not fit, skipping reuse\n"); return; }
+    if (s->tok_cap < n) {
+        free(s->tok); free(s->sig);
+        s->tok_cap = n + n / 2;
+        s->tok = xmalloc((size_t)s->tok_cap * 4);
+        s->sig = xmalloc((size_t)s->tok_cap * 8);
+    }
+    memcpy(s->tok, prompt, (size_t)np * 4);
+    if (ng) { memcpy(s->tok + np, gen, (size_t)ng * 4); }
+    if (sig) { memcpy(s->sig, sig, (size_t)np * 8); }
+    else { memset(s->sig, 0, (size_t)np * 8); }
+    memset(s->sig + np, 0, (size_t)ng * 8);   /* a sampled position is text: no image identity */
+    s->n = n; s->bytes = total; s->valid = 1;
+    fprintf(stderr, "[v41] KV %s checkpoint %u token (%.1f MB)\n", s == &T ? "turn" : "prefix", n, (double)total / 1048576.0);
+}
+
 static void v41_kvreuse_save_turn(const ds4_v41_state *st, const int32_t *prompt, uint32_t np,
                                   const int32_t *gen, uint32_t ng, const uint64_t *sig) {
     if (!g_v41_kv_reuse || !ng) return;
-    T.valid = 0;
-    bool ok = true;
-    const uint64_t total = v41_kv_save_spans(&T, st, &ok);
-    if (ok && !ds4_gpu_synchronize()) ok = false;
-    const uint32_t n = np + ng;
-    if (!ok) { fprintf(stderr, "ds4: [v41] KV turn checkpoint does not fit (VRAM); the next turn starts at the prompt end\n"); return; }
-    if (T.tok_cap < n) {
-        free(T.tok); free(T.sig);
-        T.tok_cap = n + n / 2;
-        T.tok = xmalloc((size_t)T.tok_cap * 4);
-        T.sig = xmalloc((size_t)T.tok_cap * 8);
-    }
-    memcpy(T.tok, prompt, (size_t)np * 4);
-    memcpy(T.tok + np, gen, (size_t)ng * 4);
-    if (sig) { memcpy(T.sig, sig, (size_t)np * 8); }
-    else { memset(T.sig, 0, (size_t)np * 8); }
-    memset(T.sig + np, 0, (size_t)ng * 8);   /* a sampled position is text: no image identity */
-    T.n = n; T.bytes = total; T.valid = 1;
-    fprintf(stderr, "[v41] KV turn checkpoint %u token (%.1f MB)\n", n, (double)total / 1048576.0);
+    v41_save_frontier(&T, st, prompt, np, gen, ng, sig);
 }
 
 /* YoungAi 846c929c core_v41_kvreuse.c:97-100. Compare only the saved
@@ -315,6 +318,10 @@ static bool v41_kv_sig_match(const v41_kv_slot *s, const uint64_t *sig) {
 static const v41_kv_slot *v41_kvreuse_pick(const int32_t *prompt, uint32_t np, const uint64_t *sig) {
     if (T.valid && T.n < np && memcmp(T.tok, prompt, (size_t)T.n * 4) == 0 && v41_kv_sig_match(&T, sig)) return &T;
     if (K.valid && K.n <= np && memcmp(K.tok, prompt, (size_t)K.n * 4) == 0 && v41_kv_sig_match(&K, sig)) return &K;
+    /* A skipped decoder segment needs at least a full fresh window. */
+    const v41_kv_slot *p = &v41_prefix;
+    if (p->valid && p->n < np && np - p->n >= DS4_N_SWA &&
+        memcmp(p->tok, prompt, (size_t)p->n * 4) == 0 && v41_kv_sig_match(p, sig)) { return p; }
     return NULL;
 }
 
@@ -348,7 +355,7 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
         fprintf(stderr, "ds4: [v41] KV checkpoint does not copy into the fresh state; this request prefills whole\n");
         return 0;
     }
-    v41_kvreuse_adopt(st, s, np, s == &T ? "turn " : "");
+    v41_kvreuse_adopt(st, s, np, s == &T ? "turn " : s == &v41_prefix ? "prefix " : "");
     return s->n;
 }
 
@@ -652,6 +659,7 @@ static void v41_kv_release(v41_kv_slot *s) {
 static void v41_kvreuse_cleanup(void) {
     v41_kv_release(&K);
     v41_kv_release(&T);
+    v41_kv_release(&v41_prefix);
     g_v41_kv_mount_has = 0; g_v41_kv_mount_hash = 0;   /* forget the previous model identity */
     free(g_v41_kv_span_buf);
     g_v41_kv_span_buf = NULL;

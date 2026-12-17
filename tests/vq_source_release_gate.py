@@ -27,3 +27,8 @@ with tempfile.TemporaryDirectory(prefix="ds4-vq-source-release-") as tmp:
         str(root / "tests/test_vq_source_release.cpp"), "-o", str(binary),
     ], check=True)
     subprocess.run([str(binary)], cwd=root, check=True)
+    subprocess.run([
+        "c++", "-std=c++17", "-O2", "-Wall", "-Wextra",
+        str(root / "tests/test_ds41_vq_stream.cpp"), "-o", str(directory / "stream"),
+    ], check=True)
+    subprocess.run([str(directory / "stream")], check=True)

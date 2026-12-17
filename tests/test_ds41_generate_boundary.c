@@ -153,6 +153,14 @@ static void v41_sched_draft_cost(v41_sched *cal, double ms) {}
 static void v41_sched_observe(v41_sched *cal, const float *conf, bool accepted) {}
 static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int *ids, uint32_t n, const uint64_t *sig) { return 0; }
 static void v41_kvreuse_save(ds4_v41_state *st, const int *ids, uint32_t n, const uint64_t *sig) {}
+/* All prompts in this fixture fit one chunk, so even with prefix reuse
+ * enabled there must be no intermediate checkpoint. */
+static const int g_v41_kv_reuse = 1;
+static int v41_prefix;
+static void v41_save_frontier(int *slot, const ds4_v41_state *st, const int32_t *ids,
+                              uint32_t np, const int32_t *gen, uint32_t ng, const uint64_t *sig) {
+    abort();
+}
 /* The post-generation checkpoint's ids: what the run appended and what the
  * save was handed.  The two must be the state's own advance -- a step that
  * commits a position without appending shows up as a short buffer, and the
@@ -273,6 +281,7 @@ static int vision_suffix(void) {
 }
 
 int main(void) {
+    setenv("DS41_N1X_PREFIX", "1", 1);
     const uint32_t prompts[] = {1u, 2u, 5u, 6u};
     const int outputs[] = {1, 16};
     int failures = vision_suffix(), cases = 1;
