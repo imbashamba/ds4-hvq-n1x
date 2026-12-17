@@ -1,0 +1,121 @@
+# DeepSeek V4.1 Flash 1214 hVQ on Windows ARM64
+
+On December 16, 2026, one RTX Spark N1X running `da5ff387` completed a
+32-point full-prefill sweep and a separate two-hour endurance test.
+The sweep averaged **675.70 prefill and 19.51 decode tokens/s**. Long
+prompts spent most of their time waiting for the first token. All 798
+endurance requests completed without a reported error.
+
+## N1X and GB10
+
+![Prefill, decode and first-token latency on N1X and GB10](throughput.svg)
+
+The [N1X sweep](sweep.csv) matched all 32 rendered prompt lengths in
+both GB10 archives, totaling 1,091,005 input tokens with zero KV reuse.
+Each row below uses the mean over the 32 points. For GB10 take the
+median of three such means per metric. N1X has one pass.
+
+| Platform and model | Prefill tok/s | Decode tok/s | First token s | Wall s | Tokens/step |
+|---|---:|---:|---:|---:|---:|
+| N1X Windows ARM64, 1214 hVQ | 675.70 | 19.51 | 50.90 | 57.41 | 2.36 |
+| GB10 Linux, [1017 hVQ](../ds41-hvq-spark-64k-2026-11-12-dense/README.md) | 1,662.18 | 32.52 | 20.36 | 24.27 | 2.10 |
+| GB10 Linux, [VQ + code GR](../ds41-spark-64k-2026-10-13/README.md) | 1,039.65 | 38.17 | 33.12 | 36.52 | 2.55 |
+
+The N1X run averaged 59.3% lower prefill and 40.0% lower decode throughput
+than the archived 1017 hVQ runs. This comparison cannot isolate the
+effect of Windows versus Linux. The GPU, model revision, engine build,
+driver, cache state and prefill kernels all changed. The separate
+[1214 GB10 report](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#serving)
+records a 24,027-token recall and 44 sampled requests on the same model.
+Those workloads have different prompts and decoding settings.
+
+Each pair below gives N1X 1214 first and the GB10 1017 hVQ median second.
+The nominal sizes refer to target lengths before tokenization.
+
+| Target | Actual tokens | Prefill tok/s | Decode tok/s | First token s | Wall s |
+|---|---:|---:|---:|---:|---:|
+| 2K | 2,149 | 546.6 / 1,291.1 | 18.1 / 34.9 | 3.94 / 1.67 | 10.98 / 5.32 |
+| 8K | 8,449 | 716.5 / 1,621.8 | 20.0 / 31.1 | 11.81 / 5.22 | 18.19 / 9.31 |
+| 16K | 16,546 | 700.8 / 1,716.6 | 22.0 / 35.5 | 23.63 / 9.66 | 29.42 / 13.25 |
+| 32K | 32,749 | 659.8 / 1,672.8 | 18.9 / 32.3 | 49.68 / 19.61 | 56.39 / 23.55 |
+| 48K | 49,440 | 665.9 / 1,615.9 | 19.4 / 30.3 | 74.30 / 30.64 | 80.86 / 34.85 |
+| 64K | 66,608 | 661.6 / 1,646.8 | 19.3 / 30.8 | 100.74 / 40.51 | 107.32 / 44.66 |
+
+### What the timings suggest
+
+- **Prefill.** At 64K, 100.74 of 107.32 seconds elapsed before the
+  first token. N1X used BF16 expert prefill with 1,024-row chunks for
+  memory headroom. The GB10 build used 2,048 rows and
+  [FP8 expert kernels](../../evidence/campaigns/2026-11/deepseek41-optimization-2026-11-12.md).
+  [Earlier N1X comparisons](../../evidence/experiments/n1x-1214-session.md#precision-comparison)
+  found faster FP8 prefill with more numerical drift at 16K.
+- **Decode.** The [Windows trace](sweep.json) averaged 94.36 ms per
+  verified round and 0.943 accepted draft tokens, compared with about
+  59.2 ms and 0.99 on [GB10](../ds41-hvq-spark-64k-2026-11-12-dense/receipt.json).
+  On N1X the reported graph dispatch gap averaged 32.57 ms, including
+  about 28.46 ms preparing Engram rows and 0.58 ms launching the graph.
+  These estimates weight rounded per-request means by reported samples.
+  Preparation can include skipped rounds. The GB10 archive lacks the
+  equivalent wait breakdown, so attribution remains uncertain.
+
+## Two-hour run
+
+One server stayed up for 7,215.45 seconds of workload after 21.88 s
+of startup. The [request log](soak.csv) contains 49 full cycles and
+one final cycle that reached the time limit before its calibration
+and long prompt. There were 6,863,355 prompt tokens, including 3,038,385
+cached, and 47,621 generated tokens. An earlier attempt stopped after
+six cycles without a completion record. Its measurements are excluded.
+
+| Workload | Requests or sessions | Median wall s | p95 wall s | Check |
+|---|---:|---:|---:|---|
+| 8,291-token retrieval | 50 | 8.72 | 8.83 | All returned 72519 |
+| Exact resend | 50 | 0.55 | 0.64 | Same answer, all 8,291 tokens reused each time |
+| Five-turn coding session | 50 | 26.60 | 27.20 | Rejected edit, retry, test command and final run ID |
+| 32K full prefill and decode | 25 | 55.31 | 58.42 | All outputs matched the sweep SHA-256 |
+| 64K full prefill and decode | 24 | 104.10 | 107.71 | All outputs matched the sweep SHA-256 |
+
+The [HTTP fixture](../../../native/windows/hvq_session.py) simulates
+OpenCode tools in memory. It never executes generated code. The two
+Python prompts and prose request test repeatability at a 128-token
+limit. All 100 arithmetic replies reached 41 but included the working
+despite the integer-only instruction. These checks measure serving
+stability and selected task behavior, not general coding accuracy.
+
+Median 64K wall time was 105.32 s in hour one and 103.74 s in hour
+two (12 requests each). Median 32K time went from 56.42 to 55.20 s.
+The [15-minute windows](soak.json) show process private memory medians
+of 107.16–107.20 GiB. Host free memory stayed above 4.83 GiB, GPU
+memory peaked at 98,248 MiB and temperature peaked at 78.01 °C.
+Both server logs reported that CUDA skipped a host registration for
+lack of memory during startup. Both processes reached readiness and
+completed their workloads. Neither triggered the 2 GiB stop threshold.
+
+## Reproduction
+
+Use the [1214 files](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#artifact)
+with the Windows ARM64 Rust/CUDA release. This run used CUDA 13.5 and
+driver 621.47. With Python, psutil and nvidia-smi available, run from
+the repository root with the GPU and port 8081 free. Use a new output
+directory for each run. The [driver](../../../native/windows/hvq_benchmark.py)
+starts and stops its own server and samples free RAM every 250 ms and
+GPU telemetry once per second. Generate the reports on the same host
+and time zone as the run.
+
+```powershell
+python native/windows/hvq_benchmark.py sweep target/hvq-sweep
+python native/windows/hvq_benchmark_report.py target/hvq-sweep
+python native/windows/hvq_benchmark.py soak target/hvq-soak --minutes 120
+python native/windows/hvq_benchmark_report.py target/hvq-soak
+```
+
+The sweep follows [ds41_spark_sweep.sh](../../../speed-bench/ds41_spark_sweep.sh).
+Normalize the corpus to LF before slicing. The first 8,192 bytes yielded
+2,512 tokens. Start the measured text at byte 262,144 and increase
+the target by 2,048 tokens each step. Use one serial sequence, greedy
+decoding, automatic DSpark, no reasoning and up to 128 output tokens.
+At 58K the model stopped after 85 tokens. The other 31 prompts reached
+128. Windows retained OS caches. The Linux benchmark cleared caches
+between runs. The [report script](../../../native/windows/hvq_benchmark_report.py)
+uses server timings for throughput and client elapsed time for wall
+time. Percentiles use nearest rank for p95.

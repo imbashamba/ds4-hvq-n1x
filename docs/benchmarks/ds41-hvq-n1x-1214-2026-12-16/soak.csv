@@ -1,0 +1,799 @@
+cycle,case,topic,target,elapsed,seconds,ttft_ms,prompt,cached,output,finish,prefill_tok_s,decode_tok_s,tok_per_step,sha256,answer
+1,warmup,sliding window maximum,,25.132,3.241,3022.5,16,0,1,stop,5.3,,1.0,,4
+1,retrieve,sliding window maximum,,35.815,10.683,10339.6,8291,0,2,stop,802.6,3.0,2.0,,72519
+1,resend,sliding window maximum,,36.244,0.429,127.5,8291,8291,2,stop,71150.6,3.4,2.0,,72519
+1,read,sliding window maximum,,38.9889,2.74,1434.1,474,0,42,tool_calls,331.0,32.0,4.67,,
+1,edit,sliding window maximum,,57.9159,18.927,16779.7,17141,517,86,tool_calls,1022.9,39.8,5.38,,
+1,retry,sliding window maximum,,60.6809,2.765,917.2,17252,17228,86,tool_calls,19242.4,46.3,5.38,,
+1,test,sliding window maximum,,62.3599,1.679,573.4,17353,17339,39,tool_calls,31709.8,34.7,4.88,,
+1,summary,sliding window maximum,,63.4119,1.052,712.8,17414,17393,2,stop,25224.4,3.2,2.0,,
+1,code-0,sliding window maximum,,69.0051,5.591,649.4,30,0,128,length,46.2,25.8,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+1,math-0,sliding window maximum,,71.0751,2.07,902.5,48,0,27,stop,53.2,22.8,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+1,guide-0,sliding window maximum,,78.6291,7.554,728.6,35,0,128,length,48.1,18.6,2.42,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+1,code-1,sliding window maximum,,81.7801,3.151,353.4,30,0,128,length,85.1,45.7,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+1,math-1,sliding window maximum,,82.9131,1.133,425.0,48,0,27,stop,113.1,37.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+1,guide-1,sliding window maximum,,87.8101,4.897,392.0,35,0,128,length,89.5,28.3,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+1,calibration,,,92.9592,5.1492,5032.1,2512,0,1,length,499.7,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+1,sweep,,32768,149.2424,56.2816,49783.4,32749,0,128,length,658.3,19.6,2.1,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+2,warmup,stable binary insertion sort,,149.8508,0.603,422.0,16,0,1,stop,37.9,,1.0,,4
+2,retrieve,stable binary insertion sort,,158.5968,8.746,8430.4,8291,0,2,stop,984.7,3.3,2.0,,72519
+2,resend,stable binary insertion sort,,159.1718,0.575,110.3,8291,8291,2,stop,82525.5,2.2,2.0,,72519
+2,read,stable binary insertion sort,,161.8548,2.683,1397.6,474,0,42,tool_calls,339.5,32.4,4.67,,
+2,edit,stable binary insertion sort,,180.4908,18.636,16573.2,17141,517,86,tool_calls,1035.7,41.7,5.38,,
+2,retry,stable binary insertion sort,,183.2718,2.781,965.2,17252,17228,86,tool_calls,18304.2,47.4,5.38,,
+2,test,stable binary insertion sort,,184.9948,1.723,589.9,17353,17339,39,tool_calls,30951.6,34.0,4.88,,
+2,summary,stable binary insertion sort,,186.0308,1.036,712.0,17414,17392,2,stop,25245.9,3.3,2.0,,
+2,code-0,stable binary insertion sort,,192.6485,6.615,593.8,31,0,128,length,52.2,21.2,2.51,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+2,math-0,stable binary insertion sort,,194.7595,2.111,993.7,48,0,27,stop,48.3,23.4,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+2,guide-0,stable binary insertion sort,,201.9595,7.2,726.7,35,0,128,length,48.2,19.6,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+2,code-1,stable binary insertion sort,,205.8185,3.859,347.3,31,0,128,length,89.4,36.4,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+2,math-1,stable binary insertion sort,,206.9945,1.176,426.5,48,0,27,stop,112.7,35.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+2,guide-1,stable binary insertion sort,,211.5305,4.536,391.0,35,0,128,length,89.7,30.8,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+2,calibration,,,216.6132,5.0806,4962.5,2512,0,1,length,506.9,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+2,sweep,,65536,324.3261,107.7121,100874.4,66608,0,128,length,660.7,18.6,2.42,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+3,warmup,sliding window maximum,,325.0079,0.677,455.1,16,0,1,stop,35.2,,1.0,,4
+3,retrieve,sliding window maximum,,333.7269,8.719,8386.6,8291,0,2,stop,989.8,3.2,2.0,,72519
+3,resend,sliding window maximum,,334.3249,0.598,122.9,8291,8291,2,stop,75792.7,2.1,2.0,,72519
+3,read,sliding window maximum,,337.028,2.703,1393.5,474,0,42,tool_calls,340.8,31.8,4.67,,
+3,edit,sliding window maximum,,355.629,18.601,16484.9,17141,517,86,tool_calls,1041.3,40.6,5.38,,
+3,retry,sliding window maximum,,358.449,2.82,1006.6,17252,17228,86,tool_calls,17650.3,47.5,5.38,,
+3,test,sliding window maximum,,360.077,1.628,526.1,17353,17339,39,tool_calls,34527.0,35.3,4.88,,
+3,summary,sliding window maximum,,361.14,1.063,740.0,17414,17392,2,stop,24269.5,3.3,2.0,,
+3,code-0,sliding window maximum,,366.3829,5.241,623.3,30,0,128,length,48.2,27.5,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+3,math-0,sliding window maximum,,368.4179,2.035,931.7,48,0,27,stop,51.6,24.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+3,guide-0,sliding window maximum,,375.9679,7.55,698.6,35,0,128,length,50.2,18.6,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+3,code-1,sliding window maximum,,379.2559,3.288,328.4,30,0,128,length,91.5,43.1,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+3,math-1,sliding window maximum,,380.4079,1.152,434.3,48,0,27,stop,110.6,36.7,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+3,guide-1,sliding window maximum,,384.9969,4.589,375.0,35,0,128,length,93.5,30.2,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+3,calibration,,,390.078,5.0802,4964.7,2512,0,1,length,506.6,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+3,sweep,,65536,495.8456,105.7669,99212.5,66608,0,128,length,671.8,19.4,2.33,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+4,warmup,stable binary insertion sort,,496.5181,0.667,437.3,16,0,1,stop,36.6,,1.0,,4
+4,retrieve,stable binary insertion sort,,505.2571,8.739,8436.0,8291,0,2,stop,984.1,3.4,2.0,,72519
+4,resend,stable binary insertion sort,,505.8511,0.594,112.3,8291,8291,2,stop,82416.2,2.1,2.0,,72519
+4,read,stable binary insertion sort,,508.492,2.64,1375.9,474,0,42,tool_calls,345.2,32.9,4.67,,
+4,edit,stable binary insertion sort,,527.168,18.676,16554.3,17141,517,86,tool_calls,1036.8,40.3,5.38,,
+4,retry,stable binary insertion sort,,529.965,2.797,1026.9,17252,17228,86,tool_calls,17185.1,48.3,5.38,,
+4,test,stable binary insertion sort,,531.607,1.642,538.3,17353,17339,39,tool_calls,33673.7,35.0,4.88,,
+4,summary,stable binary insertion sort,,532.593,0.986,686.0,17414,17393,2,stop,26266.4,3.5,2.0,,
+4,code-0,stable binary insertion sort,,539.0529,6.458,666.7,31,0,128,length,46.5,22.0,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+4,math-0,stable binary insertion sort,,541.2469,2.194,1021.3,48,0,27,stop,47.0,22.6,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+4,guide-0,stable binary insertion sort,,548.8269,7.58,817.9,35,0,128,length,42.8,18.8,2.17,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+4,code-1,stable binary insertion sort,,552.8209,3.994,335.9,31,0,128,length,92.5,34.9,2.98,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+4,math-1,stable binary insertion sort,,553.9759,1.155,426.5,48,0,27,stop,112.7,36.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+4,guide-1,stable binary insertion sort,,558.7189,4.743,374.2,35,0,128,length,93.7,29.1,1.94,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+4,calibration,,,563.8049,5.0845,4971.7,2512,0,1,length,506.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+4,sweep,,32768,620.4815,56.6761,49469.4,32749,0,128,length,662.5,17.7,1.97,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+5,warmup,sliding window maximum,,621.0895,0.603,401.5,16,0,1,stop,39.9,,1.0,,4
+5,retrieve,sliding window maximum,,629.8125,8.723,8410.0,8291,0,2,stop,987.1,3.3,2.0,,72519
+5,resend,sliding window maximum,,630.4065,0.594,120.0,8291,8291,2,stop,76162.6,2.2,2.0,,72519
+5,read,sliding window maximum,,633.0733,2.666,1390.6,474,0,42,tool_calls,341.4,32.6,4.67,,
+5,edit,sliding window maximum,,652.0503,18.977,16859.4,17141,517,86,tool_calls,1018.0,40.5,5.38,,
+5,retry,sliding window maximum,,654.8163,2.766,1012.6,17252,17228,86,tool_calls,17514.2,48.8,5.38,,
+5,test,sliding window maximum,,656.4523,1.636,533.3,17353,17339,39,tool_calls,34005.4,34.7,4.88,,
+5,summary,sliding window maximum,,657.4543,1.002,682.0,17414,17393,2,stop,26412.9,3.3,2.0,,
+5,code-0,sliding window maximum,,662.5993,5.143,651.9,30,0,128,length,46.0,28.4,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+5,math-0,sliding window maximum,,664.7163,2.117,960.1,48,0,27,stop,50.0,22.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+5,guide-0,sliding window maximum,,672.0023,7.286,752.7,35,0,128,length,46.5,19.5,2.13,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+5,code-1,sliding window maximum,,675.3053,3.303,341.0,30,0,128,length,88.1,43.2,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+5,math-1,sliding window maximum,,676.4963,1.191,426.7,48,0,27,stop,112.7,34.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+5,guide-1,sliding window maximum,,681.4993,5.003,396.3,35,0,128,length,88.4,27.7,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+5,calibration,,,686.9115,5.412,5280.9,2512,0,1,length,476.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+5,sweep,,32768,743.8671,56.9551,50134.9,32749,0,128,length,653.7,18.7,2.33,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+6,warmup,stable binary insertion sort,,744.4634,0.592,413.3,16,0,1,stop,38.7,,1.0,,4
+6,retrieve,stable binary insertion sort,,753.2534,8.79,8474.7,8291,0,2,stop,979.5,3.4,2.0,,72519
+6,resend,stable binary insertion sort,,753.8894,0.636,119.6,8291,8291,2,stop,75833.2,2.0,2.0,,72519
+6,read,stable binary insertion sort,,756.6171,2.727,1430.4,474,0,42,tool_calls,332.0,32.0,4.67,,
+6,edit,stable binary insertion sort,,775.5991,18.982,16870.5,17141,517,86,tool_calls,1017.5,40.5,5.38,,
+6,retry,stable binary insertion sort,,778.3861,2.787,1007.5,17252,17228,86,tool_calls,17491.2,48.4,5.38,,
+6,test,stable binary insertion sort,,780.0891,1.703,538.9,17353,17339,39,tool_calls,33562.7,32.9,4.88,,
+6,summary,stable binary insertion sort,,781.0941,1.005,699.6,17414,17393,2,stop,25758.2,3.5,2.0,,
+6,code-0,stable binary insertion sort,,787.5517,6.455,635.6,31,0,128,length,48.8,21.9,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+6,math-0,stable binary insertion sort,,789.6157,2.064,944.7,48,0,27,stop,50.8,23.6,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+6,guide-0,stable binary insertion sort,,797.3667,7.751,771.8,35,0,128,length,45.4,18.2,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+6,code-1,stable binary insertion sort,,801.4287,4.062,333.4,31,0,128,length,93.1,34.2,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+6,math-1,stable binary insertion sort,,802.6477,1.219,448.8,48,0,27,stop,107.0,34.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+6,guide-1,stable binary insertion sort,,807.2707,4.623,405.3,35,0,128,length,86.4,30.2,2.21,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+6,calibration,,,812.3001,5.0282,4909.9,2512,0,1,length,512.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+6,sweep,,65536,918.6203,106.3184,99969.4,66608,0,128,length,666.7,20.1,2.67,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+7,warmup,sliding window maximum,,919.2916,0.667,464.8,16,0,1,stop,34.5,,1.0,,4
+7,retrieve,sliding window maximum,,928.0376,8.746,8436.8,8291,0,2,stop,984.1,3.3,2.0,,72519
+7,resend,sliding window maximum,,928.6316,0.594,118.3,8291,8291,2,stop,77507.7,2.1,2.0,,72519
+7,read,sliding window maximum,,931.3824,2.75,1485.6,474,0,42,tool_calls,319.6,32.7,4.67,,
+7,edit,sliding window maximum,,950.1604,18.778,16624.8,17141,517,86,tool_calls,1032.5,39.6,5.38,,
+7,retry,sliding window maximum,,952.8854,2.725,919.2,17252,17228,86,tool_calls,19243.2,47.4,5.38,,
+7,test,sliding window maximum,,954.5624,1.677,539.8,17353,17339,39,tool_calls,33757.3,33.7,4.88,,
+7,summary,sliding window maximum,,955.5714,1.009,699.4,17414,17393,2,stop,25785.9,3.4,2.0,,
+7,code-0,sliding window maximum,,960.8096,5.236,669.0,30,0,128,length,44.9,27.9,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+7,math-0,sliding window maximum,,962.9326,2.123,951.9,48,0,27,stop,50.5,22.5,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+7,guide-0,sliding window maximum,,970.4706,7.538,758.9,35,0,128,length,46.2,18.8,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+7,code-1,sliding window maximum,,973.7626,3.292,355.4,30,0,128,length,84.6,43.5,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+7,math-1,sliding window maximum,,974.9246,1.162,433.1,48,0,27,stop,111.0,36.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+7,guide-1,sliding window maximum,,979.6156,4.691,372.1,35,0,128,length,94.2,29.4,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+7,calibration,,,984.6555,5.0397,4911.7,2512,0,1,length,512.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+7,sweep,,65536,1090.8361,106.1798,100098.1,66608,0,128,length,665.9,21.0,2.67,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+8,warmup,stable binary insertion sort,,1091.478,0.639,427.0,16,0,1,stop,37.5,,1.0,,4
+8,retrieve,stable binary insertion sort,,1100.281,8.803,8493.6,8291,0,2,stop,977.2,3.4,2.0,,72519
+8,resend,stable binary insertion sort,,1100.856,0.575,113.9,8291,8291,2,stop,81449.6,2.2,2.0,,72519
+8,read,stable binary insertion sort,,1103.5385,2.681,1423.4,474,0,42,tool_calls,333.8,33.0,4.67,,
+8,edit,stable binary insertion sort,,1122.4725,18.934,16834.5,17141,517,86,tool_calls,1019.7,40.9,5.38,,
+8,retry,stable binary insertion sort,,1125.2825,2.81,947.9,17252,17228,86,tool_calls,18646.2,45.9,5.38,,
+8,test,stable binary insertion sort,,1126.9605,1.678,584.2,17353,17339,39,tool_calls,31526.7,35.4,4.88,,
+8,summary,stable binary insertion sort,,1127.9485,0.988,676.5,17414,17393,2,stop,26565.3,3.5,2.0,,
+8,code-0,stable binary insertion sort,,1133.9429,5.993,585.5,31,0,128,length,53.0,23.5,2.46,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+8,math-0,stable binary insertion sort,,1135.8949,1.952,928.5,48,0,27,stop,51.8,25.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+8,guide-0,stable binary insertion sort,,1142.8419,6.947,695.0,35,0,128,length,50.4,20.4,2.25,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+8,code-1,stable binary insertion sort,,1146.7819,3.94,346.9,31,0,128,length,89.5,35.5,2.72,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+8,math-1,stable binary insertion sort,,1147.9919,1.21,459.2,48,0,27,stop,104.7,35.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+8,guide-1,stable binary insertion sort,,1152.7339,4.742,399.3,35,0,128,length,87.9,29.4,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+8,calibration,,,1159.7994,7.0641,6934.8,2512,0,1,length,362.5,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+8,sweep,,32768,1217.1369,57.3369,50887.1,32749,0,128,length,644.0,19.7,2.25,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+9,warmup,sliding window maximum,,1217.7325,0.591,400.0,16,0,1,stop,40.0,,1.0,,4
+9,retrieve,sliding window maximum,,1226.6465,8.914,8632.8,8291,0,2,stop,961.5,3.7,2.0,,72519
+9,resend,sliding window maximum,,1227.2255,0.579,122.9,8291,8291,2,stop,75160.8,2.3,2.0,,72519
+9,read,sliding window maximum,,1229.9616,2.734,1492.7,474,0,42,tool_calls,317.9,33.2,4.67,,
+9,edit,sliding window maximum,,1249.1036,19.142,17069.4,17141,517,86,tool_calls,1005.5,41.4,5.38,,
+9,retry,sliding window maximum,,1252.0846,2.981,1007.1,17252,17228,86,tool_calls,17552.7,43.2,5.38,,
+9,test,sliding window maximum,,1253.8406,1.756,615.2,17353,17339,39,tool_calls,29328.8,33.7,4.88,,
+9,summary,sliding window maximum,,1254.9206,1.08,738.1,17414,17392,2,stop,24299.9,3.1,2.0,,
+9,code-0,sliding window maximum,,1260.3194,5.397,641.1,30,0,128,length,46.8,26.7,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+9,math-0,sliding window maximum,,1262.3844,2.065,917.4,48,0,27,stop,52.4,22.9,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+9,guide-0,sliding window maximum,,1270.0954,7.711,815.2,35,0,128,length,43.0,18.4,2.21,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+9,code-1,sliding window maximum,,1273.3944,3.299,349.3,30,0,128,length,86.1,43.2,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+9,math-1,sliding window maximum,,1274.5784,1.184,426.7,48,0,27,stop,112.6,35.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+9,guide-1,sliding window maximum,,1279.2314,4.653,393.1,35,0,128,length,89.2,29.9,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+9,calibration,,,1284.3589,5.1261,4997.3,2512,0,1,length,503.5,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+9,sweep,,32768,1343.0321,58.6727,51698.7,32749,0,128,length,633.9,18.3,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+10,warmup,stable binary insertion sort,,1343.6735,0.637,443.2,16,0,1,stop,36.1,,1.0,,4
+10,retrieve,stable binary insertion sort,,1352.3185,8.645,8322.8,8291,0,2,stop,997.5,3.2,2.0,,72519
+10,resend,stable binary insertion sort,,1352.7965,0.478,113.4,8291,8291,2,stop,80921.9,2.8,2.0,,72519
+10,read,stable binary insertion sort,,1355.4761,2.679,1427.1,474,0,42,tool_calls,332.7,33.3,4.67,,
+10,edit,stable binary insertion sort,,1374.6171,19.141,17057.8,17141,517,86,tool_calls,1006.2,41.1,5.38,,
+10,retry,stable binary insertion sort,,1377.2741,2.657,839.5,17252,17228,86,tool_calls,21206.5,47.2,5.38,,
+10,test,stable binary insertion sort,,1378.9251,1.651,572.6,17353,17339,39,tool_calls,31956.2,35.6,4.88,,
+10,summary,stable binary insertion sort,,1379.9121,0.987,687.7,17414,17393,2,stop,26184.7,3.4,2.0,,
+10,code-0,stable binary insertion sort,,1386.0665,6.152,596.4,31,0,128,length,52.0,22.9,2.56,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+10,math-0,stable binary insertion sort,,1388.2115,2.145,963.0,48,0,27,stop,49.9,22.2,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+10,guide-0,stable binary insertion sort,,1395.8175,7.606,706.3,35,0,128,length,49.6,18.5,2.33,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+10,code-1,stable binary insertion sort,,1399.8015,3.984,335.8,31,0,128,length,92.5,35.0,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+10,math-1,stable binary insertion sort,,1401.0285,1.227,465.5,48,0,27,stop,103.3,35.1,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+10,guide-1,stable binary insertion sort,,1405.5785,4.55,370.6,35,0,128,length,94.5,30.4,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+10,calibration,,,1410.6236,5.044,4925.1,2512,0,1,length,510.8,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+10,sweep,,65536,1516.8751,106.2509,99588.3,66608,0,128,length,669.3,19.1,2.37,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+11,warmup,sliding window maximum,,1517.5756,0.696,474.6,16,0,1,stop,33.7,,1.0,,4
+11,retrieve,sliding window maximum,,1526.2836,8.708,8391.7,8291,0,2,stop,989.2,3.3,2.0,,72519
+11,resend,sliding window maximum,,1526.8226,0.539,115.8,8291,8291,2,stop,78935.0,2.5,2.0,,72519
+11,read,sliding window maximum,,1529.5197,2.696,1430.9,474,0,42,tool_calls,331.9,32.8,4.67,,
+11,edit,sliding window maximum,,1548.1157,18.596,16537.8,17141,517,86,tool_calls,1038.0,41.7,5.38,,
+11,retry,sliding window maximum,,1550.8697,2.754,971.2,17252,17228,86,tool_calls,18154.2,48.4,5.38,,
+11,test,sliding window maximum,,1552.5177,1.648,536.3,17353,17339,39,tool_calls,33714.3,34.7,4.88,,
+11,summary,sliding window maximum,,1553.5327,1.015,702.9,17414,17392,2,stop,25591.4,3.3,2.0,,
+11,code-0,sliding window maximum,,1558.7856,5.251,689.5,30,0,128,length,43.5,27.9,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+11,math-0,sliding window maximum,,1560.8366,2.051,875.2,48,0,27,stop,54.9,22.3,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+11,guide-0,sliding window maximum,,1568.2576,7.421,737.2,35,0,128,length,47.5,19.0,2.13,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+11,code-1,sliding window maximum,,1571.6126,3.355,336.9,30,0,128,length,89.2,42.2,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+11,math-1,sliding window maximum,,1572.8056,1.193,421.4,48,0,27,stop,114.1,34.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+11,guide-1,sliding window maximum,,1577.4366,4.631,384.9,35,0,128,length,91.0,30.0,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+11,calibration,,,1582.4557,5.0171,4897.2,2512,0,1,length,513.6,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+11,sweep,,65536,1690.4026,107.9462,101003.5,66608,0,128,length,659.9,18.4,2.42,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+12,warmup,stable binary insertion sort,,1691.0719,0.665,440.0,16,0,1,stop,36.4,,1.0,,4
+12,retrieve,stable binary insertion sort,,1699.8339,8.762,8455.6,8291,0,2,stop,981.7,3.5,2.0,,72519
+12,resend,stable binary insertion sort,,1700.3589,0.525,114.9,8291,8291,2,stop,79238.9,2.6,2.0,,72519
+12,read,stable binary insertion sort,,1703.099,2.739,1443.5,474,0,42,tool_calls,328.9,32.0,4.67,,
+12,edit,stable binary insertion sort,,1722.39,19.291,17235.7,17141,517,86,tool_calls,995.8,41.6,5.38,,
+12,retry,stable binary insertion sort,,1725.097,2.707,928.2,17252,17228,86,tool_calls,19056.7,48.2,5.38,,
+12,test,stable binary insertion sort,,1726.762,1.665,529.0,17353,17339,39,tool_calls,34285.3,33.7,4.88,,
+12,summary,stable binary insertion sort,,1727.802,1.04,721.2,17414,17392,2,stop,25011.2,3.3,2.0,,
+12,code-0,stable binary insertion sort,,1734.192,6.389,637.5,31,0,128,length,48.7,22.2,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+12,math-0,stable binary insertion sort,,1736.366,2.174,1032.7,48,0,27,stop,46.5,23.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+12,guide-0,stable binary insertion sort,,1743.604,7.238,710.2,35,0,128,length,49.3,19.5,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+12,code-1,stable binary insertion sort,,1747.381,3.777,356.4,31,0,128,length,87.2,37.3,2.72,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+12,math-1,stable binary insertion sort,,1748.546,1.165,428.1,48,0,27,stop,112.3,36.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+12,guide-1,stable binary insertion sort,,1753.136,4.59,386.2,35,0,128,length,90.8,30.4,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+12,calibration,,,1758.2754,5.1381,4999.5,2512,0,1,length,503.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+12,sweep,,32768,1816.5828,58.307,51256.0,32749,0,128,length,639.4,18.0,2.03,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+13,warmup,sliding window maximum,,1817.2643,0.678,434.3,16,0,1,stop,36.9,,1.0,,4
+13,retrieve,sliding window maximum,,1826.0553,8.791,8466.2,8291,0,2,stop,980.4,3.1,2.0,,72519
+13,resend,sliding window maximum,,1826.6533,0.598,129.6,8291,8291,2,stop,69299.2,2.2,2.0,,72519
+13,read,sliding window maximum,,1829.4196,2.765,1482.5,474,0,42,tool_calls,320.1,32.6,4.67,,
+13,edit,sliding window maximum,,1848.2126,18.793,16729.7,17141,517,86,tool_calls,1026.2,41.5,5.38,,
+13,retry,sliding window maximum,,1851.0316,2.819,1059.4,17252,17228,86,tool_calls,16654.0,48.5,5.38,,
+13,test,sliding window maximum,,1852.6856,1.654,575.9,17353,17339,39,tool_calls,31333.6,35.7,4.88,,
+13,summary,sliding window maximum,,1853.7616,1.076,771.2,17414,17392,2,stop,23338.6,3.4,2.0,,
+13,code-0,sliding window maximum,,1859.4011,5.638,634.1,30,0,128,length,47.3,25.5,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+13,math-0,sliding window maximum,,1861.4571,2.056,1001.6,48,0,27,stop,48.0,25.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+13,guide-0,sliding window maximum,,1868.7641,7.307,748.8,35,0,128,length,46.8,19.4,2.61,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+13,code-1,sliding window maximum,,1872.2141,3.45,375.9,30,0,128,length,80.0,41.6,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+13,math-1,sliding window maximum,,1873.3621,1.148,444.8,48,0,27,stop,108.1,37.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+13,guide-1,sliding window maximum,,1878.3421,4.98,386.1,35,0,128,length,90.9,27.7,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+13,calibration,,,1883.3068,4.9627,4851.5,2512,0,1,length,518.5,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+13,sweep,,32768,1939.3445,56.0373,49169.9,32749,0,128,length,666.5,18.5,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+14,warmup,stable binary insertion sort,,1939.9749,0.624,432.2,16,0,1,stop,37.0,,1.0,,4
+14,retrieve,stable binary insertion sort,,1948.7999,8.825,8509.3,8291,0,2,stop,975.5,3.4,2.0,,72519
+14,resend,stable binary insertion sort,,1949.4439,0.644,139.5,8291,8291,2,stop,64884.1,2.0,2.0,,72519
+14,read,stable binary insertion sort,,1952.1075,2.663,1420.3,474,0,42,tool_calls,334.3,33.0,4.67,,
+14,edit,stable binary insertion sort,,1970.6815,18.574,16506.2,17141,517,86,tool_calls,1039.8,41.5,5.38,,
+14,retry,stable binary insertion sort,,1973.4265,2.745,1000.5,17252,17228,86,tool_calls,17628.3,49.1,5.38,,
+14,test,stable binary insertion sort,,1975.0375,1.611,528.1,17353,17339,39,tool_calls,34441.8,35.6,4.88,,
+14,summary,stable binary insertion sort,,1976.0675,1.03,718.5,17414,17393,2,stop,25072.8,3.3,2.0,,
+14,code-0,stable binary insertion sort,,1982.5819,6.513,642.3,31,0,128,length,48.3,21.7,2.51,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+14,math-0,stable binary insertion sort,,1984.7109,2.129,1022.3,48,0,27,stop,47.0,23.7,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+14,guide-0,stable binary insertion sort,,1992.2489,7.538,766.3,35,0,128,length,45.7,18.8,2.78,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+14,code-1,stable binary insertion sort,,1996.2559,4.007,355.1,31,0,128,length,87.4,35.0,2.84,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+14,math-1,stable binary insertion sort,,1997.4519,1.196,459.6,48,0,27,stop,104.6,36.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+14,guide-1,stable binary insertion sort,,2002.4199,4.968,398.1,35,0,128,length,88.1,27.9,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+14,calibration,,,2007.4167,4.9939,4877.6,2512,0,1,length,515.7,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+14,sweep,,65536,2112.2843,104.8669,98371.9,66608,0,128,length,677.6,19.6,2.21,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+15,warmup,sliding window maximum,,2112.8985,0.609,406.5,16,0,1,stop,39.4,,1.0,,4
+15,retrieve,sliding window maximum,,2121.6295,8.731,8420.1,8291,0,2,stop,985.9,3.4,2.0,,72519
+15,resend,sliding window maximum,,2122.1995,0.57,119.3,8291,8291,2,stop,76401.8,2.3,2.0,,72519
+15,read,sliding window maximum,,2124.884,2.684,1403.4,474,0,42,tool_calls,338.4,32.4,4.67,,
+15,edit,sliding window maximum,,2143.472,18.588,16604.3,17141,517,86,tool_calls,1033.8,43.4,5.38,,
+15,retry,sliding window maximum,,2146.208,2.736,1023.0,17252,17228,86,tool_calls,17226.0,49.8,5.38,,
+15,test,sliding window maximum,,2147.792,1.584,534.2,17353,17339,39,tool_calls,33848.7,36.5,4.88,,
+15,summary,sliding window maximum,,2148.807,1.015,702.1,17414,17393,2,stop,25626.5,3.5,2.0,,
+15,code-0,sliding window maximum,,2153.9155,5.107,609.5,30,0,128,length,49.3,28.3,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+15,math-0,sliding window maximum,,2155.9595,2.044,982.2,48,0,27,stop,48.9,25.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+15,guide-0,sliding window maximum,,2163.1335,7.174,716.2,35,0,128,length,48.9,19.7,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+15,code-1,sliding window maximum,,2166.4245,3.291,353.6,30,0,128,length,85.1,43.5,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+15,math-1,sliding window maximum,,2167.5695,1.145,424.4,48,0,27,stop,113.3,36.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+15,guide-1,sliding window maximum,,2172.1835,4.614,371.5,35,0,128,length,94.4,30.0,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+15,calibration,,,2177.4897,5.3048,5187.1,2512,0,1,length,485.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+15,sweep,,65536,2281.8146,104.3242,98310.4,66608,0,128,length,678.0,21.2,2.42,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+16,warmup,stable binary insertion sort,,2282.4136,0.596,405.2,16,0,1,stop,39.5,,1.0,,4
+16,retrieve,stable binary insertion sort,,2291.2036,8.79,8482.0,8291,0,2,stop,978.7,3.4,2.0,,72519
+16,resend,stable binary insertion sort,,2291.7446,0.541,115.1,8291,8291,2,stop,79280.0,2.4,2.0,,72519
+16,read,stable binary insertion sort,,2294.4046,2.66,1414.9,474,0,42,tool_calls,335.6,33.5,4.67,,
+16,edit,stable binary insertion sort,,2312.9516,18.547,16553.5,17141,517,86,tool_calls,1036.8,42.9,5.38,,
+16,retry,stable binary insertion sort,,2315.6526,2.701,934.4,17252,17228,86,tool_calls,18932.4,48.5,5.38,,
+16,test,stable binary insertion sort,,2317.2296,1.577,535.2,17353,17339,39,tool_calls,33875.0,36.9,4.88,,
+16,summary,stable binary insertion sort,,2318.1886,0.959,684.3,17414,17393,2,stop,26324.5,3.7,2.0,,
+16,code-0,stable binary insertion sort,,2323.934,5.743,565.8,31,0,128,length,54.8,24.6,2.56,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+16,math-0,stable binary insertion sort,,2325.885,1.951,897.0,48,0,27,stop,53.5,24.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+16,guide-0,stable binary insertion sort,,2333.27,7.385,664.2,35,0,128,length,52.7,18.9,2.13,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+16,code-1,stable binary insertion sort,,2337.415,4.145,364.4,31,0,128,length,85.1,33.7,2.91,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+16,math-1,stable binary insertion sort,,2338.623,1.208,461.0,48,0,27,stop,104.3,35.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+16,guide-1,stable binary insertion sort,,2343.291,4.668,398.8,35,0,128,length,87.9,29.8,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+16,calibration,,,2348.3466,5.0545,4941.9,2512,0,1,length,509.1,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+16,sweep,,32768,2403.9159,55.5689,48782.6,32749,0,128,length,671.8,18.7,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+17,warmup,sliding window maximum,,2404.5573,0.638,425.0,16,0,1,stop,37.7,,1.0,,4
+17,retrieve,sliding window maximum,,2413.2593,8.702,8403.4,8291,0,2,stop,987.8,3.6,2.0,,72519
+17,resend,sliding window maximum,,2413.8633,0.604,142.0,8291,8291,2,stop,62971.9,2.2,2.0,,72519
+17,read,sliding window maximum,,2416.539,2.675,1398.3,474,0,42,tool_calls,339.6,32.4,4.67,,
+17,edit,sliding window maximum,,2435.108,18.569,16512.7,17141,517,86,tool_calls,1039.5,41.7,5.38,,
+17,retry,sliding window maximum,,2437.873,2.765,1011.3,17252,17228,86,tool_calls,17415.8,48.9,5.38,,
+17,test,sliding window maximum,,2439.497,1.624,559.6,17353,17339,39,tool_calls,32293.1,36.1,4.88,,
+17,summary,sliding window maximum,,2440.492,0.995,663.7,17414,17393,2,stop,27143.5,3.2,2.0,,
+17,code-0,sliding window maximum,,2445.6102,5.116,581.8,30,0,128,length,51.6,28.0,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+17,math-0,sliding window maximum,,2447.4962,1.886,812.6,48,0,27,stop,59.1,24.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+17,guide-0,sliding window maximum,,2454.7342,7.238,628.9,35,0,128,length,55.7,19.3,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+17,code-1,sliding window maximum,,2458.4662,3.732,360.7,30,0,128,length,83.3,37.9,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+17,math-1,sliding window maximum,,2459.6382,1.172,440.3,48,0,27,stop,109.2,36.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+17,guide-1,sliding window maximum,,2464.1532,4.515,398.3,35,0,128,length,88.1,30.9,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+17,calibration,,,2469.1225,4.9682,4845.9,2512,0,1,length,519.1,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+17,sweep,,32768,2525.6895,56.5664,49720.6,32749,0,128,length,659.1,18.6,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+18,warmup,stable binary insertion sort,,2526.3338,0.641,433.6,16,0,1,stop,36.9,,1.0,,4
+18,retrieve,stable binary insertion sort,,2535.0488,8.715,8391.5,8291,0,2,stop,989.3,3.4,2.0,,72519
+18,resend,stable binary insertion sort,,2535.6898,0.641,153.8,8291,8291,2,stop,58389.5,2.1,2.0,,72519
+18,read,stable binary insertion sort,,2538.3321,2.641,1399.8,474,0,42,tool_calls,339.3,33.6,4.67,,
+18,edit,stable binary insertion sort,,2556.7661,18.434,16396.7,17141,517,86,tool_calls,1046.8,41.9,5.38,,
+18,retry,stable binary insertion sort,,2559.4461,2.68,940.5,17252,17228,86,tool_calls,18785.4,49.5,5.38,,
+18,test,stable binary insertion sort,,2561.1551,1.709,616.7,17353,17339,39,tool_calls,29265.7,35.6,4.88,,
+18,summary,stable binary insertion sort,,2562.1761,1.021,706.1,17414,17393,2,stop,25514.3,3.4,2.0,,
+18,code-0,stable binary insertion sort,,2568.3622,6.183,697.1,31,0,128,length,44.5,23.3,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+18,math-0,stable binary insertion sort,,2570.5272,2.165,994.5,48,0,27,stop,48.3,22.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+18,guide-0,stable binary insertion sort,,2578.3222,7.795,738.1,35,0,128,length,47.4,18.0,2.37,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+18,code-1,stable binary insertion sort,,2582.2482,3.926,361.0,31,0,128,length,86.1,35.7,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+18,math-1,stable binary insertion sort,,2583.4042,1.156,435.1,48,0,27,stop,110.5,36.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+18,guide-1,stable binary insertion sort,,2588.3142,4.91,388.6,35,0,128,length,90.3,28.2,1.88,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+18,calibration,,,2593.248,4.9334,4804.2,2512,0,1,length,523.6,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+18,sweep,,65536,2696.6132,103.3645,97007.9,66608,0,128,length,687.1,20.0,2.33,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+19,warmup,sliding window maximum,,2697.2848,0.668,442.0,16,0,1,stop,36.2,,1.0,,4
+19,retrieve,sliding window maximum,,2705.9158,8.631,8340.5,8291,0,2,stop,995.2,3.6,2.0,,72519
+19,resend,sliding window maximum,,2706.5548,0.639,140.6,8291,8291,2,stop,64212.0,2.1,2.0,,72519
+19,read,sliding window maximum,,2709.2343,2.679,1411.1,474,0,42,tool_calls,336.5,32.9,4.67,,
+19,edit,sliding window maximum,,2727.5573,18.323,16307.4,17141,517,86,tool_calls,1052.5,42.5,5.38,,
+19,retry,sliding window maximum,,2730.2363,2.679,892.4,17252,17228,86,tool_calls,19852.9,48.3,5.38,,
+19,test,sliding window maximum,,2732.0423,1.806,686.8,17353,17339,39,tool_calls,26447.3,34.5,4.88,,
+19,summary,sliding window maximum,,2733.0613,1.019,692.8,17414,17392,2,stop,25962.7,3.3,2.0,,
+19,code-0,sliding window maximum,,2738.3774,5.314,608.9,30,0,128,length,49.3,27.1,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+19,math-0,sliding window maximum,,2740.4164,2.039,873.8,48,0,27,stop,55.0,22.7,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+19,guide-0,sliding window maximum,,2747.5164,7.1,659.5,35,0,128,length,53.1,19.8,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+19,code-1,sliding window maximum,,2751.0744,3.558,338.9,30,0,128,length,88.8,39.7,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+19,math-1,sliding window maximum,,2752.2114,1.137,430.7,48,0,27,stop,111.7,37.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+19,guide-1,sliding window maximum,,2756.8284,4.617,383.3,35,0,128,length,91.5,30.1,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+19,calibration,,,2761.7201,4.8896,4773.1,2512,0,1,length,527.1,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+19,sweep,,65536,2865.1413,103.4204,97075.4,66608,0,128,length,686.6,20.0,2.25,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+20,warmup,stable binary insertion sort,,2865.7963,0.652,422.4,16,0,1,stop,37.9,,1.0,,4
+20,retrieve,stable binary insertion sort,,2874.4783,8.682,8361.7,8291,0,2,stop,992.9,3.3,2.0,,72519
+20,resend,stable binary insertion sort,,2875.1393,0.661,173.5,8291,8291,2,stop,51826.4,2.1,2.0,,72519
+20,read,stable binary insertion sort,,2877.8059,2.665,1415.8,474,0,42,tool_calls,335.3,32.9,4.67,,
+20,edit,stable binary insertion sort,,2896.1059,18.3,16237.4,17141,517,86,tool_calls,1057.2,41.7,5.38,,
+20,retry,stable binary insertion sort,,2898.7879,2.682,942.1,17252,17228,86,tool_calls,18731.5,49.1,5.38,,
+20,test,stable binary insertion sort,,2900.5299,1.742,633.4,17353,17339,39,tool_calls,28376.2,34.7,4.88,,
+20,summary,stable binary insertion sort,,2901.4999,0.97,669.5,17414,17393,2,stop,26917.7,3.4,2.0,,
+20,code-0,stable binary insertion sort,,2907.4943,5.993,615.7,31,0,128,length,50.4,23.7,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+20,math-0,stable binary insertion sort,,2909.3733,1.879,792.7,48,0,27,stop,60.6,24.0,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+20,guide-0,stable binary insertion sort,,2916.4593,7.086,713.4,35,0,128,length,49.1,20.0,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+20,code-1,stable binary insertion sort,,2920.6483,4.189,359.3,31,0,128,length,86.4,33.3,2.98,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+20,math-1,stable binary insertion sort,,2921.8173,1.169,429.2,48,0,27,stop,112.0,36.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+20,guide-1,stable binary insertion sort,,2926.3643,4.547,389.0,35,0,128,length,90.1,30.7,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+20,calibration,,,2931.215,4.8491,4746.0,2512,0,1,length,530.1,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+20,sweep,,32768,2986.0303,54.8147,48422.7,32749,0,128,length,676.8,19.9,1.91,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+21,warmup,sliding window maximum,,2986.6227,0.59,412.8,16,0,1,stop,38.8,,1.0,,4
+21,retrieve,sliding window maximum,,2995.2577,8.635,8334.7,8291,0,2,stop,996.1,3.6,2.0,,72519
+21,resend,sliding window maximum,,2995.6527,0.395,118.4,8291,8291,2,stop,76511.3,3.8,2.0,,72519
+21,read,sliding window maximum,,2998.304,2.65,1414.2,474,0,42,tool_calls,335.7,33.4,4.67,,
+21,edit,sliding window maximum,,3016.715,18.411,16430.5,17141,517,86,tool_calls,1044.8,43.1,5.38,,
+21,retry,sliding window maximum,,3019.61,2.895,1153.9,17252,17228,86,tool_calls,15298.6,49.1,5.38,,
+21,test,sliding window maximum,,3021.212,1.602,549.0,17353,17339,39,tool_calls,32976.0,36.4,4.88,,
+21,summary,sliding window maximum,,3022.213,1.001,685.4,17414,17393,2,stop,26312.9,3.4,2.0,,
+21,code-0,sliding window maximum,,3027.26,5.046,672.9,30,0,128,length,44.6,29.1,3.46,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+21,math-0,sliding window maximum,,3029.32,2.06,879.6,48,0,27,stop,54.6,22.2,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+21,guide-0,sliding window maximum,,3036.34,7.02,682.9,35,0,128,length,51.3,20.1,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+21,code-1,sliding window maximum,,3039.628,3.288,343.8,30,0,128,length,87.3,43.4,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+21,math-1,sliding window maximum,,3040.807,1.179,453.0,48,0,27,stop,106.4,36.1,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+21,guide-1,sliding window maximum,,3045.376,4.569,402.2,35,0,128,length,87.2,30.6,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+21,calibration,,,3050.2943,4.9168,4800.4,2512,0,1,length,524.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+21,sweep,,32768,3105.287,54.9923,48343.6,32749,0,128,length,677.9,19.1,1.94,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+22,warmup,stable binary insertion sort,,3105.9374,0.647,448.8,16,0,1,stop,35.7,,1.0,,4
+22,retrieve,stable binary insertion sort,,3114.6354,8.698,8380.4,8291,0,2,stop,990.7,3.4,2.0,,72519
+22,resend,stable binary insertion sort,,3115.1354,0.5,120.2,8291,8291,2,stop,76632.4,2.7,2.0,,72519
+22,read,stable binary insertion sort,,3117.7891,2.653,1407.3,474,0,42,tool_calls,337.4,33.5,4.67,,
+22,edit,stable binary insertion sort,,3136.1591,18.37,16341.4,17141,517,86,tool_calls,1050.4,42.1,5.38,,
+22,retry,stable binary insertion sort,,3138.9921,2.833,1079.8,17252,17228,86,tool_calls,16324.0,48.8,5.38,,
+22,test,stable binary insertion sort,,3140.6461,1.654,541.3,17353,17339,39,tool_calls,33681.9,34.9,4.88,,
+22,summary,stable binary insertion sort,,3141.6971,1.051,713.9,17414,17392,2,stop,25240.3,3.2,2.0,,
+22,code-0,stable binary insertion sort,,3147.8742,6.175,581.1,31,0,128,length,53.4,22.8,2.46,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+22,math-0,stable binary insertion sort,,3149.8122,1.938,896.5,48,0,27,stop,53.6,25.1,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+22,guide-0,stable binary insertion sort,,3157.0032,7.191,662.6,35,0,128,length,52.9,19.5,2.13,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+22,code-1,stable binary insertion sort,,3160.9002,3.897,355.6,31,0,128,length,87.3,36.0,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+22,math-1,stable binary insertion sort,,3162.0852,1.185,445.0,48,0,27,stop,108.0,35.7,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+22,guide-1,stable binary insertion sort,,3166.5342,4.449,401.3,35,0,128,length,87.5,31.5,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+22,calibration,,,3171.4863,4.9503,4821.2,2512,0,1,length,521.8,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+22,sweep,,65536,3274.8659,103.3789,97072.4,66608,0,128,length,686.6,20.2,2.33,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+23,warmup,sliding window maximum,,3275.5612,0.692,497.4,16,0,1,stop,32.2,,1.0,,4
+23,retrieve,sliding window maximum,,3284.2872,8.726,8406.7,8291,0,2,stop,987.5,3.3,2.0,,72519
+23,resend,sliding window maximum,,3284.9162,0.629,130.9,8291,8291,2,stop,68871.2,2.1,2.0,,72519
+23,read,sliding window maximum,,3287.5628,2.646,1415.3,474,0,42,tool_calls,335.5,33.7,4.67,,
+23,edit,sliding window maximum,,3305.9998,18.437,16414.1,17141,517,86,tool_calls,1045.6,42.4,5.38,,
+23,retry,sliding window maximum,,3308.7678,2.768,1042.6,17252,17228,86,tool_calls,16929.6,49.6,5.38,,
+23,test,sliding window maximum,,3310.4068,1.639,547.4,17353,17339,39,tool_calls,33029.8,35.5,4.88,,
+23,summary,sliding window maximum,,3311.4388,1.032,724.2,17414,17393,2,stop,24847.3,3.5,2.0,,
+23,code-0,sliding window maximum,,3316.3783,4.938,652.2,30,0,128,length,46.0,29.7,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+23,math-0,sliding window maximum,,3318.4303,2.052,956.8,48,0,27,stop,50.2,24.2,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+23,guide-0,sliding window maximum,,3325.5203,7.09,673.2,35,0,128,length,52.0,19.8,2.33,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+23,code-1,sliding window maximum,,3328.7613,3.241,343.9,30,0,128,length,87.4,44.0,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+23,math-1,sliding window maximum,,3329.9523,1.191,465.1,48,0,27,stop,103.3,36.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+23,guide-1,sliding window maximum,,3334.7253,4.773,387.5,35,0,128,length,90.5,29.0,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+23,calibration,,,3339.7925,5.0663,4939.7,2512,0,1,length,509.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+23,sweep,,65536,3443.1542,103.361,97200.3,66608,0,128,length,685.7,20.7,2.46,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+24,warmup,stable binary insertion sort,,3443.7864,0.629,448.1,16,0,1,stop,35.7,,1.0,,4
+24,retrieve,stable binary insertion sort,,3452.5704,8.784,8464.1,8291,0,2,stop,981.0,3.2,2.0,,72519
+24,resend,stable binary insertion sort,,3453.1774,0.607,125.6,8291,8291,2,stop,72600.2,2.2,2.0,,72519
+24,read,stable binary insertion sort,,3455.8279,2.649,1415.3,474,0,42,tool_calls,335.6,33.9,4.67,,
+24,edit,stable binary insertion sort,,3474.3159,18.488,16428.4,17141,517,86,tool_calls,1044.9,41.5,5.38,,
+24,retry,stable binary insertion sort,,3477.0569,2.741,976.5,17252,17228,86,tool_calls,18113.7,48.8,5.38,,
+24,test,stable binary insertion sort,,3478.7379,1.681,587.9,17353,17339,39,tool_calls,30798.1,35.5,4.88,,
+24,summary,stable binary insertion sort,,3479.8029,1.065,744.8,17414,17392,2,stop,24148.9,3.2,2.0,,
+24,code-0,stable binary insertion sort,,3486.2767,6.472,666.0,31,0,128,length,46.6,21.9,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+24,math-0,stable binary insertion sort,,3488.3327,2.056,959.5,48,0,27,stop,50.1,23.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+24,guide-0,stable binary insertion sort,,3495.7067,7.374,790.1,35,0,128,length,44.3,19.3,2.17,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+24,code-1,stable binary insertion sort,,3499.4967,3.79,357.4,31,0,128,length,86.9,37.2,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+24,math-1,stable binary insertion sort,,3500.6747,1.178,457.5,48,0,27,stop,105.1,36.6,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+24,guide-1,stable binary insertion sort,,3505.2497,4.575,391.9,35,0,128,length,89.5,30.5,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+24,calibration,,,3510.2229,4.9727,4855.0,2512,0,1,length,518.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+24,sweep,,32768,3565.3201,55.0967,48477.7,32749,0,128,length,676.0,19.2,2.1,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+25,warmup,sliding window maximum,,3565.8896,0.566,390.5,16,0,1,stop,41.0,,1.0,,4
+25,retrieve,sliding window maximum,,3574.6596,8.77,8458.2,8291,0,2,stop,981.3,3.4,2.0,,72519
+25,resend,sliding window maximum,,3575.2436,0.584,125.0,8291,8291,2,stop,73194.6,2.3,2.0,,72519
+25,read,sliding window maximum,,3577.9566,2.712,1424.3,474,0,42,tool_calls,333.5,32.4,4.67,,
+25,edit,sliding window maximum,,3596.3716,18.415,16388.4,17141,517,86,tool_calls,1047.4,42.3,5.38,,
+25,retry,sliding window maximum,,3599.1866,2.815,1054.4,17252,17228,86,tool_calls,16710.7,48.7,5.38,,
+25,test,sliding window maximum,,3600.8316,1.645,572.3,17353,17339,39,tool_calls,31584.5,36.0,4.88,,
+25,summary,sliding window maximum,,3601.8786,1.047,738.0,17414,17393,2,stop,24349.9,3.4,2.0,,
+25,code-0,sliding window maximum,,3606.8651,4.985,642.6,30,0,128,length,46.7,29.3,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+25,math-0,sliding window maximum,,3608.9621,2.097,1012.0,48,0,27,stop,47.5,24.4,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+25,guide-0,sliding window maximum,,3615.8341,6.872,736.7,35,0,128,length,47.6,20.8,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+25,code-1,sliding window maximum,,3619.4051,3.571,353.2,30,0,128,length,85.1,39.7,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+25,math-1,sliding window maximum,,3620.5981,1.193,445.8,48,0,27,stop,107.8,35.7,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+25,guide-1,sliding window maximum,,3625.1131,4.515,388.2,35,0,128,length,90.4,30.9,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+25,calibration,,,3630.1553,5.0405,4911.2,2512,0,1,length,512.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+25,sweep,,32768,3685.0206,54.8648,48449.8,32749,0,128,length,676.4,19.9,2.1,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+26,warmup,stable binary insertion sort,,3685.6887,0.666,492.2,16,0,1,stop,32.5,,1.0,,4
+26,retrieve,stable binary insertion sort,,3694.4107,8.722,8397.2,8291,0,2,stop,988.7,3.2,2.0,,72519
+26,resend,stable binary insertion sort,,3695.0057,0.595,127.7,8291,8291,2,stop,72793.9,2.3,2.0,,72519
+26,read,stable binary insertion sort,,3697.6685,2.662,1407.4,474,0,42,tool_calls,337.4,33.2,4.67,,
+26,edit,stable binary insertion sort,,3716.2085,18.54,16520.8,17141,517,86,tool_calls,1039.0,42.4,5.38,,
+26,retry,stable binary insertion sort,,3718.9915,2.783,1002.8,17252,17228,86,tool_calls,17609.7,48.3,5.38,,
+26,test,stable binary insertion sort,,3720.6825,1.691,558.5,17353,17339,39,tool_calls,32344.1,34.2,4.88,,
+26,summary,stable binary insertion sort,,3721.6815,0.999,705.1,17414,17393,2,stop,25445.9,3.5,2.0,,
+26,code-0,stable binary insertion sort,,3728.0321,6.35,666.9,31,0,128,length,46.5,22.5,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+26,math-0,stable binary insertion sort,,3729.9781,1.946,870.8,48,0,27,stop,55.2,24.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+26,guide-0,stable binary insertion sort,,3737.1161,7.138,696.3,35,0,128,length,50.3,19.8,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+26,code-1,stable binary insertion sort,,3741.0661,3.95,364.4,31,0,128,length,85.3,35.6,2.91,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+26,math-1,stable binary insertion sort,,3742.2201,1.154,443.5,48,0,27,stop,108.3,36.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+26,guide-1,stable binary insertion sort,,3746.8921,4.672,392.3,35,0,128,length,89.4,29.8,2.13,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+26,calibration,,,3751.752,4.8586,4732.0,2512,0,1,length,531.5,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+26,sweep,,65536,3855.4424,103.6897,97212.3,66608,0,128,length,685.7,19.7,2.37,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+27,warmup,sliding window maximum,,3856.0553,0.609,415.5,16,0,1,stop,38.5,,1.0,,4
+27,retrieve,sliding window maximum,,3864.7403,8.685,8375.0,8291,0,2,stop,991.3,3.4,2.0,,72519
+27,resend,sliding window maximum,,3865.3583,0.618,130.2,8291,8291,2,stop,70309.7,2.1,2.0,,72519
+27,read,sliding window maximum,,3868.0776,2.718,1419.4,474,0,42,tool_calls,334.6,32.1,4.67,,
+27,edit,sliding window maximum,,3886.4706,18.393,16371.3,17141,517,86,tool_calls,1048.6,42.3,5.38,,
+27,retry,sliding window maximum,,3889.1856,2.715,940.7,17252,17228,86,tool_calls,18808.1,48.3,5.38,,
+27,test,sliding window maximum,,3890.8136,1.628,558.4,17353,17339,39,tool_calls,32435.8,36.2,4.88,,
+27,summary,sliding window maximum,,3891.8076,0.994,690.4,17414,17393,2,stop,26105.1,3.5,2.0,,
+27,code-0,sliding window maximum,,3896.9427,5.134,617.8,30,0,128,length,48.6,28.3,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+27,math-0,sliding window maximum,,3898.9187,1.976,920.0,48,0,27,stop,52.2,25.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+27,guide-0,sliding window maximum,,3906.2457,7.327,690.4,35,0,128,length,50.8,19.2,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+27,code-1,sliding window maximum,,3909.4627,3.217,376.4,30,0,128,length,79.8,44.9,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+27,math-1,sliding window maximum,,3910.6297,1.167,426.2,48,0,27,stop,112.8,36.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+27,guide-1,sliding window maximum,,3915.1847,4.555,374.7,35,0,128,length,93.6,30.5,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+27,calibration,,,3920.1217,4.9375,4817.2,2512,0,1,length,522.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+27,sweep,,65536,4023.6927,103.5703,97083.0,66608,0,128,length,686.6,19.6,2.25,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+28,warmup,stable binary insertion sort,,4024.2962,0.601,397.6,16,0,1,stop,40.3,,1.0,,4
+28,retrieve,stable binary insertion sort,,4032.9852,8.689,8373.3,8291,0,2,stop,991.4,3.4,2.0,,72519
+28,resend,stable binary insertion sort,,4033.5642,0.579,123.0,8291,8291,2,stop,74484.7,2.3,2.0,,72519
+28,read,stable binary insertion sort,,4036.2592,2.695,1405.1,474,0,42,tool_calls,338.0,32.2,4.67,,
+28,edit,stable binary insertion sort,,4054.5902,18.331,16318.1,17141,517,86,tool_calls,1051.9,42.5,5.38,,
+28,retry,stable binary insertion sort,,4057.3022,2.712,953.2,17252,17228,86,tool_calls,18527.9,48.7,5.38,,
+28,test,stable binary insertion sort,,4058.8992,1.597,522.7,17353,17339,39,tool_calls,34651.6,35.5,4.88,,
+28,summary,stable binary insertion sort,,4059.9282,1.029,720.5,17414,17392,2,stop,24902.9,3.4,2.0,,
+28,code-0,stable binary insertion sort,,4066.2371,6.307,662.8,31,0,128,length,46.8,22.5,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+28,math-0,stable binary insertion sort,,4068.1451,1.908,804.4,48,0,27,stop,59.7,24.1,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+28,guide-0,stable binary insertion sort,,4075.4471,7.302,691.5,35,0,128,length,50.7,19.2,2.37,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+28,code-1,stable binary insertion sort,,4079.1901,3.743,369.1,31,0,128,length,84.1,37.8,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+28,math-1,stable binary insertion sort,,4080.3781,1.188,464.7,48,0,27,stop,103.4,37.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+28,guide-1,stable binary insertion sort,,4084.9041,4.526,390.8,35,0,128,length,89.7,30.8,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+28,calibration,,,4089.9029,4.997,4874.4,2512,0,1,length,516.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+28,sweep,,32768,4144.9774,55.073,48510.2,32749,0,128,length,675.6,19.4,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+29,warmup,sliding window maximum,,4145.59,0.609,408.3,16,0,1,stop,39.2,,1.0,,4
+29,retrieve,sliding window maximum,,4154.311,8.721,8393.9,8291,0,2,stop,989.2,3.3,2.0,,72519
+29,resend,sliding window maximum,,4154.89,0.579,124.5,8291,8291,2,stop,72649.2,2.3,2.0,,72519
+29,read,sliding window maximum,,4157.5451,2.655,1418.0,474,0,42,tool_calls,334.8,33.3,4.67,,
+29,edit,sliding window maximum,,4176.0711,18.526,16464.3,17141,517,86,tool_calls,1042.5,41.7,5.38,,
+29,retry,sliding window maximum,,4178.8481,2.777,1034.4,17252,17228,86,tool_calls,17104.0,48.9,5.38,,
+29,test,sliding window maximum,,4180.4701,1.622,534.0,17353,17339,39,tool_calls,33827.1,35.7,4.88,,
+29,summary,sliding window maximum,,4181.4571,0.987,683.4,17414,17393,2,stop,26359.9,3.4,2.0,,
+29,code-0,sliding window maximum,,4186.6762,5.217,684.1,30,0,128,length,43.9,28.1,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+29,math-0,sliding window maximum,,4188.6652,1.989,844.8,48,0,27,stop,56.9,23.1,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+29,guide-0,sliding window maximum,,4195.9812,7.316,682.9,35,0,128,length,51.3,19.2,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+29,code-1,sliding window maximum,,4199.5622,3.581,336.7,30,0,128,length,89.3,39.2,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+29,math-1,sliding window maximum,,4200.7702,1.208,459.7,48,0,27,stop,104.6,35.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+29,guide-1,sliding window maximum,,4205.4672,4.697,384.0,35,0,128,length,91.5,29.6,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+29,calibration,,,4210.3372,4.8693,4755.4,2512,0,1,length,529.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+29,sweep,,32768,4265.5335,55.1959,48463.8,32749,0,128,length,676.2,18.9,2.03,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+30,warmup,stable binary insertion sort,,4266.1797,0.644,447.0,16,0,1,stop,35.8,,1.0,,4
+30,retrieve,stable binary insertion sort,,4274.8357,8.656,8351.0,8291,0,2,stop,994.0,3.5,2.0,,72519
+30,resend,stable binary insertion sort,,4275.3527,0.517,127.6,8291,8291,2,stop,70796.1,2.6,2.0,,72519
+30,read,stable binary insertion sort,,4278.0481,2.695,1417.5,474,0,42,tool_calls,335.0,32.5,4.67,,
+30,edit,stable binary insertion sort,,4296.5611,18.513,16481.4,17141,517,86,tool_calls,1041.4,42.0,5.38,,
+30,retry,stable binary insertion sort,,4299.2871,2.726,969.2,17252,17228,86,tool_calls,18246.9,48.8,5.38,,
+30,test,stable binary insertion sort,,4300.9181,1.631,539.8,17353,17339,39,tool_calls,33543.6,35.2,4.88,,
+30,summary,stable binary insertion sort,,4301.9281,1.01,713.1,17414,17393,2,stop,25249.0,3.5,2.0,,
+30,code-0,stable binary insertion sort,,4308.0814,6.15,619.4,31,0,128,length,50.1,23.0,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+30,math-0,stable binary insertion sort,,4310.0974,2.016,949.6,48,0,27,stop,50.6,25.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+30,guide-0,stable binary insertion sort,,4317.4854,7.388,755.7,35,0,128,length,46.4,19.2,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+30,code-1,stable binary insertion sort,,4321.6154,4.13,365.2,31,0,128,length,85.0,33.9,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+30,math-1,stable binary insertion sort,,4322.7784,1.163,461.7,48,0,27,stop,104.0,37.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+30,guide-1,stable binary insertion sort,,4327.5024,4.724,376.8,35,0,128,length,93.1,29.4,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+30,calibration,,,4332.4563,4.9532,4837.4,2512,0,1,length,519.8,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+30,sweep,,65536,4435.9414,103.4844,97114.2,66608,0,128,length,686.4,20.0,2.25,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+31,warmup,sliding window maximum,,4436.5908,0.646,459.1,16,0,1,stop,34.9,,1.0,,4
+31,retrieve,sliding window maximum,,4445.3468,8.756,8418.9,8291,0,2,stop,986.2,3.1,2.0,,72519
+31,resend,sliding window maximum,,4445.8728,0.526,129.8,8291,8291,2,stop,69418.3,2.6,2.0,,72519
+31,read,sliding window maximum,,4448.5381,2.664,1417.2,474,0,42,tool_calls,335.1,33.2,4.67,,
+31,edit,sliding window maximum,,4466.9841,18.446,16396.2,17141,517,86,tool_calls,1047.0,41.9,5.38,,
+31,retry,sliding window maximum,,4469.7611,2.777,1011.6,17252,17228,86,tool_calls,17505.3,48.8,5.38,,
+31,test,sliding window maximum,,4471.3941,1.633,537.8,17353,17339,39,tool_calls,33761.3,35.2,4.88,,
+31,summary,sliding window maximum,,4472.4521,1.058,722.1,17414,17392,2,stop,24899.6,3.2,2.0,,
+31,code-0,sliding window maximum,,4477.5474,5.094,611.6,30,0,128,length,49.1,28.5,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+31,math-0,sliding window maximum,,4479.4354,1.888,861.8,48,0,27,stop,55.7,25.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+31,guide-0,sliding window maximum,,4486.5234,7.088,685.0,35,0,128,length,51.1,19.8,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+31,code-1,sliding window maximum,,4489.8384,3.315,374.0,30,0,128,length,80.4,43.4,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+31,math-1,sliding window maximum,,4491.0044,1.166,445.1,48,0,27,stop,108.1,36.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+31,guide-1,sliding window maximum,,4495.3854,4.381,398.5,35,0,128,length,88.1,31.9,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+31,calibration,,,4500.4132,5.0266,4901.2,2512,0,1,length,513.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+31,sweep,,65536,4603.9076,103.4936,97131.3,66608,0,128,length,686.2,20.0,2.37,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+32,warmup,stable binary insertion sort,,4604.5431,0.632,415.2,16,0,1,stop,38.6,,1.0,,4
+32,retrieve,stable binary insertion sort,,4613.2331,8.69,8362.8,8291,0,2,stop,992.7,3.3,2.0,,72519
+32,resend,stable binary insertion sort,,4613.7541,0.521,133.0,8291,8291,2,stop,68760.2,2.7,2.0,,72519
+32,read,stable binary insertion sort,,4616.4326,2.678,1411.2,474,0,42,tool_calls,336.4,32.8,4.67,,
+32,edit,stable binary insertion sort,,4634.8196,18.387,16362.6,17141,517,86,tool_calls,1049.0,42.2,5.38,,
+32,retry,stable binary insertion sort,,4637.5326,2.713,976.3,17252,17228,86,tool_calls,18092.0,49.5,5.38,,
+32,test,stable binary insertion sort,,4639.1786,1.646,562.6,17353,17339,39,tool_calls,32159.2,35.7,4.88,,
+32,summary,stable binary insertion sort,,4640.1856,1.007,694.8,17414,17393,2,stop,25926.1,3.4,2.0,,
+32,code-0,stable binary insertion sort,,4646.3941,6.207,665.8,31,0,128,length,46.6,23.0,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+32,math-0,stable binary insertion sort,,4648.4551,2.061,968.2,48,0,27,stop,49.6,24.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+32,guide-0,stable binary insertion sort,,4655.6621,7.207,667.1,35,0,128,length,52.5,19.5,2.17,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+32,code-1,stable binary insertion sort,,4659.4221,3.76,356.2,31,0,128,length,87.2,37.6,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+32,math-1,stable binary insertion sort,,4660.5791,1.157,440.3,48,0,27,stop,109.2,36.6,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+32,guide-1,stable binary insertion sort,,4665.2061,4.627,367.5,35,0,128,length,95.4,30.0,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+32,calibration,,,4670.1054,4.8985,4762.0,2512,0,1,length,528.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+32,sweep,,32768,4725.1601,55.0543,48378.1,32749,0,128,length,677.5,19.0,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+33,warmup,sliding window maximum,,4725.7754,0.612,421.3,16,0,1,stop,38.0,,1.0,,4
+33,retrieve,sliding window maximum,,4734.4754,8.7,8358.6,8291,0,2,stop,993.2,3.2,2.0,,72519
+33,resend,sliding window maximum,,4735.0204,0.545,125.2,8291,8291,2,stop,71604.0,2.4,2.0,,72519
+33,read,sliding window maximum,,4737.7191,2.698,1402.5,474,0,42,tool_calls,338.4,32.2,4.67,,
+33,edit,sliding window maximum,,4756.1761,18.457,16411.0,17141,517,86,tool_calls,1045.9,41.9,5.38,,
+33,retry,sliding window maximum,,4758.9191,2.743,965.3,17252,17228,86,tool_calls,18316.3,48.2,5.38,,
+33,test,sliding window maximum,,4760.5521,1.633,551.4,17353,17339,39,tool_calls,32749.9,35.7,4.88,,
+33,summary,sliding window maximum,,4761.5591,1.007,687.5,17414,17393,2,stop,26333.5,3.4,2.0,,
+33,code-0,sliding window maximum,,4766.6553,5.094,630.3,30,0,128,length,47.6,28.6,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+33,math-0,sliding window maximum,,4768.6623,2.007,822.7,48,0,27,stop,58.4,22.4,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+33,guide-0,sliding window maximum,,4775.7043,7.042,724.9,35,0,128,length,48.4,20.2,2.25,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+33,code-1,sliding window maximum,,4779.0673,3.363,359.9,30,0,128,length,83.5,42.4,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+33,math-1,sliding window maximum,,4780.2073,1.14,427.4,48,0,27,stop,112.4,37.6,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+33,guide-1,sliding window maximum,,4784.7583,4.551,363.3,35,0,128,length,96.4,30.5,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+33,calibration,,,4789.8537,5.0946,4972.9,2512,0,1,length,505.9,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+33,sweep,,32768,4848.2725,58.4182,51548.9,32749,0,128,length,635.7,18.5,2.17,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+34,warmup,stable binary insertion sort,,4848.9717,0.696,491.7,16,0,1,stop,32.6,,1.0,,4
+34,retrieve,stable binary insertion sort,,4857.7557,8.784,8457.7,8291,0,2,stop,981.5,3.2,2.0,,72519
+34,resend,stable binary insertion sort,,4858.3177,0.562,125.3,8291,8291,2,stop,71498.5,2.3,2.0,,72519
+34,read,stable binary insertion sort,,4861.0202,2.702,1420.6,474,0,42,tool_calls,334.3,32.3,4.67,,
+34,edit,stable binary insertion sort,,4879.6102,18.59,16528.0,17141,517,86,tool_calls,1038.6,41.6,5.38,,
+34,retry,stable binary insertion sort,,4882.2712,2.661,879.5,17252,17228,86,tool_calls,20153.3,48.3,5.38,,
+34,test,stable binary insertion sort,,4883.9562,1.685,562.7,17353,17339,39,tool_calls,32180.9,34.3,4.88,,
+34,summary,stable binary insertion sort,,4885.0012,1.045,698.4,17414,17393,2,stop,25801.0,3.0,2.0,,
+34,code-0,stable binary insertion sort,,4891.1464,6.143,577.3,31,0,128,length,53.7,22.9,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+34,math-0,stable binary insertion sort,,4893.0984,1.952,829.8,48,0,27,stop,57.9,23.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+34,guide-0,stable binary insertion sort,,4900.1904,7.092,649.4,35,0,128,length,54.0,19.7,2.25,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+34,code-1,stable binary insertion sort,,4903.9694,3.779,365.3,31,0,128,length,85.0,37.3,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+34,math-1,stable binary insertion sort,,4905.1434,1.174,443.5,48,0,27,stop,108.3,36.1,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+34,guide-1,stable binary insertion sort,,4909.8674,4.724,388.6,35,0,128,length,90.2,29.4,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+34,calibration,,,4914.922,5.054,4932.4,2512,0,1,length,510.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+34,sweep,,65536,5019.3233,104.4005,98145.8,66608,0,128,length,679.1,20.3,2.67,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+35,warmup,sliding window maximum,,5019.9378,0.611,412.9,16,0,1,stop,38.8,,1.0,,4
+35,retrieve,sliding window maximum,,5028.7548,8.817,8512.0,8291,0,2,stop,975.4,3.4,2.0,,72519
+35,resend,sliding window maximum,,5029.3098,0.555,132.0,8291,8291,2,stop,68282.0,2.4,2.0,,72519
+35,read,sliding window maximum,,5031.9929,2.682,1426.7,474,0,42,tool_calls,333.0,33.1,4.67,,
+35,edit,sliding window maximum,,5050.6669,18.674,16661.0,17141,517,86,tool_calls,1030.3,42.5,5.38,,
+35,retry,sliding window maximum,,5053.4419,2.775,989.4,17252,17228,86,tool_calls,17864.9,47.9,5.38,,
+35,test,sliding window maximum,,5055.0919,1.65,559.6,17353,17339,39,tool_calls,32347.5,35.5,4.88,,
+35,summary,sliding window maximum,,5056.1349,1.043,725.9,17414,17393,2,stop,24706.0,3.4,2.0,,
+35,code-0,sliding window maximum,,5061.2346,5.098,620.1,30,0,128,length,48.4,28.4,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+35,math-0,sliding window maximum,,5063.1236,1.889,824.9,48,0,27,stop,58.2,24.8,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+35,guide-0,sliding window maximum,,5070.1026,6.979,652.2,35,0,128,length,53.7,20.1,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+35,code-1,sliding window maximum,,5073.3376,3.235,335.8,30,0,128,length,89.4,44.2,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+35,math-1,sliding window maximum,,5074.5656,1.228,474.1,48,0,27,stop,101.4,34.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+35,guide-1,sliding window maximum,,5079.2256,4.66,390.7,35,0,128,length,89.8,29.8,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+35,calibration,,,5084.2994,5.0717,4950.8,2512,0,1,length,508.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+35,sweep,,65536,5188.7874,104.4873,98259.6,66608,0,128,length,678.3,20.4,2.37,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+36,warmup,stable binary insertion sort,,5189.4033,0.611,414.9,16,0,1,stop,38.6,,1.0,,4
+36,retrieve,stable binary insertion sort,,5198.1953,8.792,8444.4,8291,0,2,stop,983.4,3.1,2.0,,72519
+36,resend,stable binary insertion sort,,5198.7383,0.543,128.1,8291,8291,2,stop,71099.8,2.5,2.0,,72519
+36,read,stable binary insertion sort,,5201.3568,2.618,1428.9,474,0,42,tool_calls,332.3,35.0,4.67,,
+36,edit,stable binary insertion sort,,5219.8568,18.5,16442.1,17141,517,86,tool_calls,1044.0,41.7,5.38,,
+36,retry,stable binary insertion sort,,5222.6158,2.759,983.4,17252,17228,86,tool_calls,17957.3,48.1,5.38,,
+36,test,stable binary insertion sort,,5224.2468,1.631,537.6,17353,17339,39,tool_calls,33636.7,35.8,4.88,,
+36,summary,stable binary insertion sort,,5225.2748,1.028,709.6,17414,17393,2,stop,25454.7,3.4,2.0,,
+36,code-0,stable binary insertion sort,,5231.6506,6.373,641.1,31,0,128,length,48.4,22.2,2.46,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+36,math-0,stable binary insertion sort,,5233.6736,2.023,953.2,48,0,27,stop,50.4,24.6,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+36,guide-0,stable binary insertion sort,,5241.1846,7.511,706.8,35,0,128,length,49.6,18.7,2.17,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+36,code-1,stable binary insertion sort,,5245.0456,3.861,366.1,31,0,128,length,84.9,36.5,2.84,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+36,math-1,stable binary insertion sort,,5246.2346,1.189,467.5,48,0,27,stop,102.9,36.7,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+36,guide-1,stable binary insertion sort,,5250.8746,4.64,390.4,35,0,128,length,89.8,30.0,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+36,calibration,,,5255.8552,4.9792,4856.5,2512,0,1,length,518.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+36,sweep,,32768,5310.8031,54.9474,48548.4,32749,0,128,length,675.0,19.9,1.97,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+37,warmup,sliding window maximum,,5311.3927,0.587,401.2,16,0,1,stop,39.9,,1.0,,4
+37,retrieve,sliding window maximum,,5320.0747,8.682,8358.7,8291,0,2,stop,993.3,3.2,2.0,,72519
+37,resend,sliding window maximum,,5320.5787,0.504,130.2,8291,8291,2,stop,68744.4,2.7,2.0,,72519
+37,read,sliding window maximum,,5323.1499,2.571,1402.5,474,0,42,tool_calls,338.6,35.5,4.67,,
+37,edit,sliding window maximum,,5341.6069,18.457,16331.9,17141,517,86,tool_calls,1051.1,40.4,5.38,,
+37,retry,sliding window maximum,,5344.4279,2.821,1050.3,17252,17228,86,tool_calls,16848.5,48.7,5.38,,
+37,test,sliding window maximum,,5346.1079,1.68,555.5,17353,17339,39,tool_calls,32573.4,34.5,4.88,,
+37,summary,sliding window maximum,,5347.1689,1.061,734.9,17414,17393,2,stop,24486.0,3.2,2.0,,
+37,code-0,sliding window maximum,,5352.1749,5.004,653.9,30,0,128,length,45.9,29.3,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+37,math-0,sliding window maximum,,5354.2139,2.039,954.0,48,0,27,stop,50.4,24.5,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+37,guide-0,sliding window maximum,,5361.3609,7.147,747.9,35,0,128,length,46.9,19.9,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+37,code-1,sliding window maximum,,5364.9819,3.621,355.8,30,0,128,length,84.4,39.1,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+37,math-1,sliding window maximum,,5366.1639,1.182,458.3,48,0,27,stop,105.1,36.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+37,guide-1,sliding window maximum,,5370.7439,4.58,410.4,35,0,128,length,85.5,30.6,2.06,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+37,calibration,,,5375.7258,4.9815,4857.7,2512,0,1,length,517.8,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+37,sweep,,32768,5430.4948,54.7683,48545.5,32749,0,128,length,675.1,20.4,2.25,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+38,warmup,stable binary insertion sort,,5431.0541,0.557,388.9,16,0,1,stop,41.2,,1.0,,4
+38,retrieve,stable binary insertion sort,,5439.7641,8.71,8394.9,8291,0,2,stop,989.0,3.2,2.0,,72519
+38,resend,stable binary insertion sort,,5440.2781,0.514,126.7,8291,8291,2,stop,72692.2,2.7,2.0,,72519
+38,read,stable binary insertion sort,,5442.9724,2.693,1410.3,474,0,42,tool_calls,336.4,32.4,4.67,,
+38,edit,stable binary insertion sort,,5461.4754,18.503,16467.9,17141,517,86,tool_calls,1042.3,42.2,5.38,,
+38,retry,stable binary insertion sort,,5464.1904,2.715,974.3,17252,17228,86,tool_calls,18143.3,49.2,5.38,,
+38,test,stable binary insertion sort,,5465.8384,1.648,553.9,17353,17339,39,tool_calls,32721.3,35.5,4.88,,
+38,summary,stable binary insertion sort,,5466.8524,1.014,711.2,17414,17393,2,stop,25270.8,3.4,2.0,,
+38,code-0,stable binary insertion sort,,5472.7624,5.908,619.7,31,0,128,length,50.1,24.1,2.56,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+38,math-0,stable binary insertion sort,,5474.8284,2.066,970.2,48,0,27,stop,49.5,24.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+38,guide-0,stable binary insertion sort,,5482.2354,7.407,721.9,35,0,128,length,48.5,19.0,2.21,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+38,code-1,stable binary insertion sort,,5486.3934,4.158,361.2,31,0,128,length,85.9,33.6,2.78,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+38,math-1,stable binary insertion sort,,5487.5514,1.158,445.6,48,0,27,stop,108.0,37.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+38,guide-1,stable binary insertion sort,,5492.2714,4.72,388.4,35,0,128,length,90.2,29.4,1.94,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+38,calibration,,,5497.2344,4.9602,4837.8,2512,0,1,length,520.0,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+38,sweep,,65536,5600.9669,103.7318,97319.4,66608,0,128,length,684.9,19.9,2.46,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+39,warmup,sliding window maximum,,5601.6017,0.632,447.7,16,0,1,stop,35.8,,1.0,,4
+39,retrieve,sliding window maximum,,5610.2107,8.609,8296.2,8291,0,2,stop,1000.7,3.4,2.0,,72519
+39,resend,sliding window maximum,,5610.7447,0.534,125.9,8291,8291,2,stop,72479.5,2.6,2.0,,72519
+39,read,sliding window maximum,,5613.4424,2.697,1407.8,474,0,42,tool_calls,337.3,32.4,4.67,,
+39,edit,sliding window maximum,,5631.8594,18.417,16336.2,17141,517,86,tool_calls,1050.7,41.1,5.38,,
+39,retry,sliding window maximum,,5634.5574,2.698,927.2,17252,17228,86,tool_calls,19055.6,48.6,5.38,,
+39,test,sliding window maximum,,5636.1984,1.641,563.0,17353,17339,39,tool_calls,32163.6,35.9,4.88,,
+39,summary,sliding window maximum,,5637.2394,1.041,727.7,17414,17393,2,stop,24724.7,3.4,2.0,,
+39,code-0,sliding window maximum,,5642.5081,5.267,586.9,30,0,128,length,51.1,27.2,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+39,math-0,sliding window maximum,,5644.4711,1.963,879.1,48,0,27,stop,54.6,24.4,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+39,guide-0,sliding window maximum,,5651.6721,7.201,736.0,35,0,128,length,47.6,19.7,2.17,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+39,code-1,sliding window maximum,,5655.2201,3.548,354.0,30,0,128,length,84.9,39.9,3.88,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+39,math-1,sliding window maximum,,5656.4401,1.22,472.3,48,0,27,stop,101.9,35.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+39,guide-1,sliding window maximum,,5661.1491,4.709,408.4,35,0,128,length,85.9,29.6,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+39,calibration,,,5666.091,4.9413,4807.5,2512,0,1,length,523.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+39,sweep,,65536,5769.9828,103.8911,97825.5,66608,0,128,length,681.3,21.0,2.46,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+40,warmup,stable binary insertion sort,,5770.588,0.604,418.0,16,0,1,stop,38.3,,1.0,,4
+40,retrieve,stable binary insertion sort,,5779.285,8.697,8390.8,8291,0,2,stop,989.7,3.4,2.0,,72519
+40,resend,stable binary insertion sort,,5779.851,0.566,127.0,8291,8291,2,stop,72302.2,2.4,2.0,,72519
+40,read,stable binary insertion sort,,5782.4708,2.619,1416.7,474,0,42,tool_calls,335.4,34.3,4.67,,
+40,edit,stable binary insertion sort,,5800.9968,18.526,16434.8,17141,517,86,tool_calls,1044.5,41.0,5.38,,
+40,retry,stable binary insertion sort,,5803.6588,2.662,833.7,17252,17228,86,tool_calls,21333.7,47.2,5.38,,
+40,test,stable binary insertion sort,,5805.3808,1.722,583.4,17353,17339,39,tool_calls,30930.1,34.1,4.88,,
+40,summary,stable binary insertion sort,,5806.4528,1.072,718.9,17414,17393,2,stop,25026.2,2.9,2.0,,
+40,code-0,stable binary insertion sort,,5812.6343,6.179,610.7,31,0,128,length,50.8,22.9,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+40,math-0,stable binary insertion sort,,5814.5953,1.961,873.8,48,0,27,stop,55.0,24.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+40,guide-0,stable binary insertion sort,,5821.9113,7.316,728.6,35,0,128,length,48.1,19.3,2.67,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+40,code-1,stable binary insertion sort,,5826.1243,4.213,360.8,31,0,128,length,86.0,33.0,2.98,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+40,math-1,stable binary insertion sort,,5827.2773,1.153,443.4,48,0,27,stop,108.5,37.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+40,guide-1,stable binary insertion sort,,5832.1223,4.845,378.4,35,0,128,length,92.8,28.6,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+40,calibration,,,5837.0394,4.9151,4784.5,2512,0,1,length,526.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+40,sweep,,32768,5892.5187,55.4788,48657.8,32749,0,128,length,673.6,18.7,1.97,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+41,warmup,sliding window maximum,,5893.1831,0.661,454.1,16,0,1,stop,35.2,,1.0,,4
+41,retrieve,sliding window maximum,,5901.9191,8.736,8404.8,8291,0,2,stop,987.7,3.2,2.0,,72519
+41,resend,sliding window maximum,,5902.4221,0.503,130.4,8291,8291,2,stop,69551.3,2.8,2.0,,72519
+41,read,sliding window maximum,,5905.1096,2.687,1415.0,474,0,42,tool_calls,335.5,32.8,4.67,,
+41,edit,sliding window maximum,,5923.5866,18.477,16434.8,17141,517,86,tool_calls,1044.4,42.0,5.38,,
+41,retry,sliding window maximum,,5926.2606,2.674,898.8,17252,17228,86,tool_calls,19697.4,48.3,5.38,,
+41,test,sliding window maximum,,5927.9206,1.66,564.7,17353,17339,39,tool_calls,32051.1,35.5,4.88,,
+41,summary,sliding window maximum,,5928.9696,1.049,735.6,17414,17393,2,stop,24425.0,3.3,2.0,,
+41,code-0,sliding window maximum,,5934.0041,5.033,682.6,30,0,128,length,44.0,29.3,3.56,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+41,math-0,sliding window maximum,,5936.0151,2.011,899.0,48,0,27,stop,53.4,23.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+41,guide-0,sliding window maximum,,5943.5641,7.549,786.1,35,0,128,length,44.5,18.8,2.21,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+41,code-1,sliding window maximum,,5946.9551,3.391,353.9,30,0,128,length,84.9,42.0,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+41,math-1,sliding window maximum,,5948.0951,1.14,426.5,48,0,27,stop,112.7,37.2,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+41,guide-1,sliding window maximum,,5952.9381,4.843,389.1,35,0,128,length,90.1,28.6,1.91,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+41,calibration,,,5957.8342,4.8948,4779.2,2512,0,1,length,526.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+41,sweep,,32768,6013.0603,55.2257,48549.5,32749,0,128,length,675.0,19.1,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+42,warmup,stable binary insertion sort,,6013.7126,0.649,433.9,16,0,1,stop,36.9,,1.0,,4
+42,retrieve,stable binary insertion sort,,6022.5126,8.8,8461.6,8291,0,2,stop,981.1,3.1,2.0,,72519
+42,resend,stable binary insertion sort,,6023.0186,0.506,127.3,8291,8291,2,stop,71749.4,2.8,2.0,,72519
+42,read,stable binary insertion sort,,6025.7103,2.691,1417.3,474,0,42,tool_calls,334.9,32.7,4.67,,
+42,edit,stable binary insertion sort,,6044.1423,18.432,16433.9,17141,517,86,tool_calls,1044.5,42.8,5.38,,
+42,retry,stable binary insertion sort,,6046.8323,2.69,914.6,17252,17228,86,tool_calls,19345.5,48.3,5.38,,
+42,test,stable binary insertion sort,,6048.4063,1.574,538.0,17353,17339,39,tool_calls,33577.1,36.8,4.88,,
+42,summary,stable binary insertion sort,,6049.4563,1.05,705.6,17414,17392,2,stop,25562.8,3.1,2.0,,
+42,code-0,stable binary insertion sort,,6055.5453,6.087,614.9,31,0,128,length,50.4,23.2,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+42,math-0,stable binary insertion sort,,6057.6343,2.089,944.1,48,0,27,stop,50.9,23.0,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+42,guide-0,stable binary insertion sort,,6064.9543,7.32,741.2,35,0,128,length,47.3,19.3,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+42,code-1,stable binary insertion sort,,6068.6873,3.733,366.4,31,0,128,length,84.8,37.8,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+42,math-1,stable binary insertion sort,,6069.8303,1.143,435.9,48,0,27,stop,110.4,37.6,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+42,guide-1,stable binary insertion sort,,6074.3753,4.545,371.4,35,0,128,length,94.5,30.6,2.03,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+42,calibration,,,6079.4004,5.0244,4889.5,2512,0,1,length,514.6,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+42,sweep,,65536,6184.3748,104.9737,98674.3,66608,0,128,length,675.5,20.2,2.51,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+43,warmup,sliding window maximum,,6184.9686,0.592,394.9,16,0,1,stop,40.5,,1.0,,4
+43,retrieve,sliding window maximum,,6193.7886,8.82,8490.9,8291,0,2,stop,977.8,3.2,2.0,,72519
+43,resend,sliding window maximum,,6194.3286,0.54,130.8,8291,8291,2,stop,68588.1,2.5,2.0,,72519
+43,read,sliding window maximum,,6197.0152,2.686,1418.3,474,0,42,tool_calls,334.8,32.7,4.67,,
+43,edit,sliding window maximum,,6215.5002,18.485,16447.7,17141,517,86,tool_calls,1043.6,42.0,5.38,,
+43,retry,sliding window maximum,,6218.2152,2.715,943.4,17252,17228,86,tool_calls,18735.5,48.2,5.38,,
+43,test,sliding window maximum,,6219.8622,1.647,556.4,17353,17339,39,tool_calls,32578.2,35.4,4.88,,
+43,summary,sliding window maximum,,6220.8522,0.99,690.2,17414,17393,2,stop,26042.8,3.4,2.0,,
+43,code-0,sliding window maximum,,6225.7251,4.871,596.5,30,0,128,length,50.3,29.7,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+43,math-0,sliding window maximum,,6227.6011,1.876,880.9,48,0,27,stop,54.5,26.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+43,guide-0,sliding window maximum,,6234.6231,7.022,704.2,35,0,128,length,49.8,20.2,2.29,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+43,code-1,sliding window maximum,,6237.8401,3.217,345.6,30,0,128,length,87.0,44.5,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+43,math-1,sliding window maximum,,6239.0251,1.185,448.1,48,0,27,stop,107.2,36.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+43,guide-1,sliding window maximum,,6243.7561,4.731,375.4,35,0,128,length,93.4,29.3,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+43,calibration,,,6248.7118,4.9537,4821.3,2512,0,1,length,521.7,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+43,sweep,,65536,6352.4526,103.7401,97587.8,66608,0,128,length,683.0,20.7,2.46,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+44,warmup,stable binary insertion sort,,6353.1121,0.657,443.3,16,0,1,stop,36.1,,1.0,,4
+44,retrieve,stable binary insertion sort,,6361.7901,8.678,8351.9,8291,0,2,stop,994.0,3.2,2.0,,72519
+44,resend,stable binary insertion sort,,6362.3291,0.539,133.3,8291,8291,2,stop,68691.0,2.5,2.0,,72519
+44,read,stable binary insertion sort,,6364.9923,2.663,1422.9,474,0,42,tool_calls,333.7,33.7,4.67,,
+44,edit,stable binary insertion sort,,6383.5693,18.577,16531.8,17141,517,86,tool_calls,1038.4,41.8,5.38,,
+44,retry,stable binary insertion sort,,6386.2373,2.668,872.5,17252,17228,86,tool_calls,20340.7,47.7,5.38,,
+44,test,stable binary insertion sort,,6387.9263,1.689,568.7,17353,17339,39,tool_calls,31882.2,34.5,4.88,,
+44,summary,stable binary insertion sort,,6388.9413,1.015,690.9,17414,17393,2,stop,26136.6,3.3,2.0,,
+44,code-0,stable binary insertion sort,,6395.0413,6.098,650.9,31,0,128,length,47.6,23.3,2.51,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+44,math-0,stable binary insertion sort,,6396.9713,1.93,897.2,48,0,27,stop,53.5,25.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+44,guide-0,stable binary insertion sort,,6404.2853,7.314,704.0,35,0,128,length,49.8,19.3,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+44,code-1,stable binary insertion sort,,6408.3683,4.083,342.8,31,0,128,length,90.6,34.2,2.78,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+44,math-1,stable binary insertion sort,,6409.5393,1.171,438.7,48,0,27,stop,109.5,36.8,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+44,guide-1,stable binary insertion sort,,6414.0833,4.544,376.2,35,0,128,length,93.2,30.7,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+44,calibration,,,6419.0658,4.982,4830.0,2512,0,1,length,520.9,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+44,sweep,,32768,6474.5063,55.44,48746.7,32749,0,128,length,672.3,19.0,2.13,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+45,warmup,sliding window maximum,,6475.1577,0.648,450.4,16,0,1,stop,35.6,,1.0,,4
+45,retrieve,sliding window maximum,,6483.8767,8.719,8375.7,8291,0,2,stop,991.2,3.1,2.0,,72519
+45,resend,sliding window maximum,,6484.4157,0.539,124.0,8291,8291,2,stop,73304.6,2.5,2.0,,72519
+45,read,sliding window maximum,,6487.1488,2.733,1410.0,474,0,42,tool_calls,336.7,31.4,4.67,,
+45,edit,sliding window maximum,,6505.6398,18.491,16389.6,17141,517,86,tool_calls,1047.3,40.8,5.38,,
+45,retry,sliding window maximum,,6508.3618,2.722,947.1,17252,17228,86,tool_calls,18671.1,48.5,5.38,,
+45,test,sliding window maximum,,6510.0028,1.641,555.0,17353,17339,39,tool_calls,32625.1,35.6,4.88,,
+45,summary,sliding window maximum,,6511.0468,1.044,708.5,17414,17392,2,stop,25412.7,3.1,2.0,,
+45,code-0,sliding window maximum,,6516.0442,4.995,581.7,30,0,128,length,51.6,28.9,3.66,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+45,math-0,sliding window maximum,,6518.1402,2.096,971.6,48,0,27,stop,49.4,23.2,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+45,guide-0,sliding window maximum,,6525.3462,7.206,698.4,35,0,128,length,50.2,19.6,2.21,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+45,code-1,sliding window maximum,,6528.5442,3.198,332.6,30,0,128,length,90.4,44.6,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+45,math-1,sliding window maximum,,6529.6972,1.153,445.2,48,0,27,stop,107.9,37.0,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+45,guide-1,sliding window maximum,,6534.4862,4.789,376.8,35,0,128,length,93.0,28.8,1.94,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+45,calibration,,,6539.4765,4.9884,4853.9,2512,0,1,length,518.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+45,sweep,,32768,6594.7882,55.3112,48707.7,32749,0,128,length,672.9,19.3,2.13,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+46,warmup,stable binary insertion sort,,6595.4343,0.642,441.4,16,0,1,stop,36.3,,1.0,,4
+46,retrieve,stable binary insertion sort,,6604.1353,8.701,8372.1,8291,0,2,stop,991.7,3.2,2.0,,72519
+46,resend,stable binary insertion sort,,6604.6103,0.475,133.0,8291,8291,2,stop,69197.1,3.0,2.0,,72519
+46,read,stable binary insertion sort,,6607.2447,2.633,1399.9,474,0,42,tool_calls,339.2,33.6,4.67,,
+46,edit,stable binary insertion sort,,6625.6657,18.421,16365.4,17141,517,86,tool_calls,1048.9,41.6,5.38,,
+46,retry,stable binary insertion sort,,6628.3207,2.655,896.2,17252,17228,86,tool_calls,19751.9,49.0,5.38,,
+46,test,stable binary insertion sort,,6629.9607,1.64,536.3,17353,17339,39,tool_calls,33799.3,34.8,4.88,,
+46,summary,stable binary insertion sort,,6631.0257,1.065,731.7,17414,17392,2,stop,24566.2,3.2,2.0,,
+46,code-0,stable binary insertion sort,,6637.4143,6.388,611.2,31,0,128,length,50.8,22.0,2.51,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+46,math-0,stable binary insertion sort,,6639.4093,1.995,919.3,48,0,27,stop,52.2,24.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+46,guide-0,stable binary insertion sort,,6646.6583,7.249,771.6,35,0,128,length,45.4,19.6,2.17,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+46,code-1,stable binary insertion sort,,6650.5033,3.845,376.0,31,0,128,length,82.6,36.9,2.61,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+46,math-1,stable binary insertion sort,,6651.6903,1.187,451.1,48,0,27,stop,106.5,35.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+46,guide-1,stable binary insertion sort,,6656.2173,4.527,418.4,35,0,128,length,83.8,31.0,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+46,calibration,,,6661.1668,4.9484,4817.5,2512,0,1,length,522.1,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+46,sweep,,65536,6765.4692,104.3018,97716.9,66608,0,128,length,682.1,19.3,2.29,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+47,warmup,sliding window maximum,,6766.0965,0.624,427.1,16,0,1,stop,37.5,,1.0,,4
+47,retrieve,sliding window maximum,,6774.8505,8.754,8411.0,8291,0,2,stop,987.0,3.1,2.0,,72519
+47,resend,sliding window maximum,,6775.3575,0.507,127.3,8291,8291,2,stop,71292.7,2.7,2.0,,72519
+47,read,sliding window maximum,,6778.0558,2.697,1413.4,474,0,42,tool_calls,336.0,32.4,4.67,,
+47,edit,sliding window maximum,,6796.5908,18.535,16467.5,17141,517,86,tool_calls,1042.5,41.5,5.38,,
+47,retry,sliding window maximum,,6799.3538,2.763,973.6,17252,17228,86,tool_calls,18162.8,47.9,5.38,,
+47,test,sliding window maximum,,6800.9978,1.644,552.0,17353,17339,39,tool_calls,32823.3,35.3,4.88,,
+47,summary,sliding window maximum,,6801.9988,1.001,702.0,17414,17393,2,stop,25636.5,3.4,2.0,,
+47,code-0,sliding window maximum,,6807.256,5.256,610.4,30,0,128,length,49.2,27.4,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+47,math-0,sliding window maximum,,6809.338,2.082,980.7,48,0,27,stop,49.0,24.0,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+47,guide-0,sliding window maximum,,6816.63,7.292,740.2,35,0,128,length,47.3,19.4,2.33,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+47,code-1,sliding window maximum,,6819.749,3.119,359.0,30,0,128,length,83.7,46.3,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+47,math-1,sliding window maximum,,6820.888,1.139,441.5,48,0,27,stop,108.9,37.7,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+47,guide-1,sliding window maximum,,6825.644,4.756,415.8,35,0,128,length,84.4,29.4,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+47,calibration,,,6830.6601,5.0152,4883.1,2512,0,1,length,515.4,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+47,sweep,,65536,6934.3103,103.6495,97531.0,66608,0,128,length,683.4,20.8,2.51,cbcd7de53445d67db3a0a2e38be84cfae936bab0eceedef40db56f07aab9be08,
+48,warmup,stable binary insertion sort,,6934.9189,0.605,416.5,16,0,1,stop,38.4,,1.0,,4
+48,retrieve,stable binary insertion sort,,6943.6069,8.688,8356.5,8291,0,2,stop,993.5,3.3,2.0,,72519
+48,resend,stable binary insertion sort,,6944.0699,0.463,123.3,8291,8291,2,stop,73463.4,3.0,2.0,,72519
+48,read,stable binary insertion sort,,6946.718,2.647,1422.2,474,0,42,tool_calls,333.8,33.7,4.67,,
+48,edit,stable binary insertion sort,,6965.115,18.397,16402.6,17141,517,86,tool_calls,1046.5,42.8,5.38,,
+48,retry,stable binary insertion sort,,6967.793,2.678,927.3,17252,17228,86,tool_calls,19068.6,48.8,5.38,,
+48,test,stable binary insertion sort,,6969.422,1.629,547.0,17353,17339,39,tool_calls,33032.0,35.4,4.88,,
+48,summary,stable binary insertion sort,,6970.44,1.018,707.6,17414,17393,2,stop,25497.5,3.4,2.0,,
+48,code-0,stable binary insertion sort,,6976.3193,5.878,612.8,31,0,128,length,50.6,24.2,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+48,math-0,stable binary insertion sort,,6978.3003,1.981,883.3,48,0,27,stop,54.4,24.1,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+48,guide-0,stable binary insertion sort,,6985.5633,7.263,773.7,35,0,128,length,45.3,19.6,2.25,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+48,code-1,stable binary insertion sort,,6989.3703,3.807,362.9,31,0,128,length,85.6,37.1,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+48,math-1,stable binary insertion sort,,6990.6133,1.243,470.3,48,0,27,stop,102.1,33.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+48,guide-1,stable binary insertion sort,,6995.4243,4.811,388.6,35,0,128,length,90.3,28.8,2.0,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+48,calibration,,,7000.3785,4.9514,4826.6,2512,0,1,length,521.2,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+48,sweep,,32768,7055.6249,55.2459,48580.0,32749,0,128,length,674.6,19.1,2.0,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+49,warmup,sliding window maximum,,7056.2344,0.606,411.1,16,0,1,stop,38.9,,1.0,,4
+49,retrieve,sliding window maximum,,7064.9554,8.721,8388.3,8291,0,2,stop,989.7,3.2,2.0,,72519
+49,resend,sliding window maximum,,7065.4134,0.458,123.4,8291,8291,2,stop,73048.7,3.1,2.0,,72519
+49,read,sliding window maximum,,7068.0455,2.632,1406.6,474,0,42,tool_calls,337.6,33.6,4.67,,
+49,edit,sliding window maximum,,7086.4925,18.447,16398.3,17141,517,86,tool_calls,1046.8,41.8,5.38,,
+49,retry,sliding window maximum,,7089.1985,2.706,946.7,17252,17228,86,tool_calls,18723.6,48.7,5.38,,
+49,test,sliding window maximum,,7090.8615,1.663,560.3,17353,17339,39,tool_calls,32249.4,34.6,4.88,,
+49,summary,sliding window maximum,,7091.8795,1.018,687.7,17414,17392,2,stop,26158.5,3.2,2.0,,
+49,code-0,sliding window maximum,,7097.1243,5.242,599.8,30,0,128,length,50.0,27.4,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+49,math-0,sliding window maximum,,7099.3043,2.18,972.8,48,0,27,stop,49.4,21.9,3.0,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+49,guide-0,sliding window maximum,,7106.3933,7.089,668.7,35,0,128,length,52.4,19.9,2.25,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+49,code-1,sliding window maximum,,7109.5143,3.121,344.4,30,0,128,length,87.3,45.9,3.76,,782f215d3b5dfba634640d8250531cc1cd88b8ccaa3e125800568dfde9832c68
+49,math-1,sliding window maximum,,7110.7153,1.201,443.3,48,0,27,stop,108.4,34.9,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+49,guide-1,sliding window maximum,,7115.3743,4.659,393.1,35,0,128,length,89.2,29.9,1.97,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+49,calibration,,,7120.3121,4.936,4798.1,2512,0,1,length,524.3,,1.0,334359b90efed75da5f0ada1d5e6b256f4a6bd0aee7eb39c0f90182a021ffc8b,
+49,sweep,,32768,7175.3858,55.0732,48653.5,32749,0,128,length,673.6,19.8,2.13,c7df6c81c6c29f7bed3d74a7caafd44680e9e4d352aa44230757081560a9c25f,
+50,warmup,stable binary insertion sort,,7176.0085,0.62,409.8,16,0,1,stop,39.1,,1.0,,4
+50,retrieve,stable binary insertion sort,,7184.7325,8.724,8390.7,8291,0,2,stop,989.4,3.2,2.0,,72519
+50,resend,stable binary insertion sort,,7185.2125,0.48,126.8,8291,8291,2,stop,71221.1,3.0,2.0,,72519
+50,read,stable binary insertion sort,,7187.8892,2.676,1404.4,474,0,42,tool_calls,338.1,32.6,4.67,,
+50,edit,stable binary insertion sort,,7206.2662,18.377,16330.2,17141,517,86,tool_calls,1051.2,41.8,5.38,,
+50,retry,stable binary insertion sort,,7208.9652,2.699,919.7,17252,17228,86,tool_calls,19279.2,48.5,5.38,,
+50,test,stable binary insertion sort,,7210.6002,1.635,539.0,17353,17339,39,tool_calls,33656.0,35.1,4.88,,
+50,summary,stable binary insertion sort,,7211.6062,1.006,688.0,17414,17393,2,stop,26177.9,3.4,2.0,,
+50,code-0,stable binary insertion sort,,7218.1478,6.54,720.6,31,0,128,length,43.0,21.9,2.46,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+50,math-0,stable binary insertion sort,,7220.3098,2.162,1031.2,48,0,27,stop,46.6,23.5,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+50,guide-0,stable binary insertion sort,,7227.7518,7.442,665.0,35,0,128,length,52.7,18.8,2.21,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363
+50,code-1,stable binary insertion sort,,7231.7088,3.957,359.5,31,0,128,length,86.4,35.5,2.67,,e4257c070ae4b159ccdbd38809b0db91a97a21de7660eb5969d99417e737154a
+50,math-1,stable binary insertion sort,,7232.8688,1.16,449.0,48,0,27,stop,107.0,37.3,3.38,,130 - 81 - 3*4 + 4 = 130 - 81 - 12 + 4 = 41
+50,guide-1,stable binary insertion sort,,7237.3238,4.455,382.3,35,0,128,length,91.7,31.4,2.1,,dacc77a482ee6520b49183a52c341f1ce683bd7dcfbb06d9d406831f5e5ac363

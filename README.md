@@ -67,6 +67,7 @@ documented whole-model results are omitted.
 | Naive-N0.5-Flash MQ87 | 518.85 | 18.85 | [8K + 32, plain](docs/benchmarks/performance.md#naive) |
 | IQuest-Q1 mixed quant | 132.72 | 6.77 | [8K + 32, cold KV, plain](docs/benchmarks/2026-10-01-iquest-q1-optimization-gb10.md) |
 | DeepSeek V4.1 Flash VQ + code GR | 1,039.65 | 38.17 | [2K–64K full-prefill sweep, MTP auto](docs/benchmarks/performance.md#deepseek-v41) |
+| DeepSeek V4.1 Flash 1214 hVQ, N1X Windows ARM64 | 675.70 | 19.51 | [2K–64K full prefill, MTP auto, one pass vs. GB10](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/README.md) |
 | Prism Bonsai 2 27B PQ2_0 | 1,023.3 | 17.50–18.00 | [2,140 + 64, RTX 4070 SUPER](docs/benchmarks/performance.md#bonsai) |
 
 ![Qwen3.8 Flash Next Q5 paired BF16 and FP8 PLE throughput](docs/benchmarks/qwen38/qwen38-ple-fp8-base.png)
@@ -167,6 +168,11 @@ partition, so leave room in Windows RAM. The first request can load deferred
 weights. Use `-MtpMode off` at startup for plain decode. The `run` command
 requests direct answers unless you set `-ReasoningEffort`. See the
 [N1X hVQ and STC2 comparison](docs/evidence/experiments/n1x-1214-hvq.md).
+
+The [two-hour N1X run](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/README.md#two-hour-run)
+completed 798 requests with no recorded errors. Median 8K retrieval took
+8.72 s, falling to 0.55 s on exact resend. The test used 1,024-row
+prefill chunks and automatic DSpark.
 
 Automatic DSpark verification works best across the mixed checks. For a
 coding comparison, start hVQ with `-DSparkVerify 3`. This checks up to

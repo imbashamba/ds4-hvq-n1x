@@ -1,0 +1,139 @@
+"""Extract comparable sweep CSVs and endurance metrics from hvq_benchmark.py."""
+
+import argparse
+import csv
+from datetime import datetime
+import json
+import math
+from pathlib import Path
+import re
+import statistics as stats
+
+
+GIB = 1 << 30
+
+
+def percentile(values, fraction):
+    return sorted(values)[math.ceil(fraction * len(values)) - 1]
+
+
+def write_csv(path, rows):
+    with path.open("w", newline="", encoding="utf8") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def summarize(rows):
+    latency = [r["ttft_ms"] for r in rows]
+    return dict(requests=len(rows), prompt=sum(r["prompt"] for r in rows),
+                cached=sum(r["cached"] for r in rows), generated=sum(r["output"] for r in rows),
+                ttft_ms_p50=round(stats.median(latency), 2),
+                ttft_ms_p95=percentile(latency, .95),
+                wall_s_p50=round(stats.median(r["seconds"] for r in rows), 4),
+                wall_s_p95=percentile([r["seconds"] for r in rows], .95),
+                wall_s_total=round(sum(r["seconds"] for r in rows), 3))
+
+
+def sweep_rows(rows, gpu):
+    # Same columns as speed-bench/ds41_spark_sweep.sh. The Windows monitor
+    # samples SM frequency once per second through the entire server lifetime.
+    if [r["target"] for r in rows] != list(range(2048, 65537, 2048)) or any(r["cached"] for r in rows):
+        raise ValueError("Expected 32 complete zero-reuse measurements")
+    for r in rows:
+        clocks = [sm for t, _, sm, _, _ in gpu if r["elapsed"] - r["seconds"] <= t <= r["elapsed"]]
+        yield dict(ctx_tokens=r["target"], prefill_tokens=r["prompt"], prefill_cached_tokens=r["cached"],
+                   prefill_tps=r["prefill_tok_s"], gen_tokens=r["output"], gen_tps=r["decode_tok_s"],
+                   first_token_sec=round(r["ttft_ms"] / 1000, 4), tok_per_step=r["tok_per_step"],
+                   wall_s=r["seconds"], clock_mhz=stats.median(clocks))
+
+
+def dispatch(source):
+    """Approximate per-round costs from the server's rounded per-request means."""
+    text = (source / "server.log").read_text(errors="replace")
+    rounds = [tuple(map(float, m)) for m in re.findall(
+        r"DSpark: (\d+) rounds .*?average accept ([\d.]+)/[^\n]*\n\[v41\] one round ([\d.]+) ms", text)]
+    gaps = [tuple(map(float, m)) for m in re.findall(
+        r"draft end->verify graph out ([\d.]+) ms .*?engram prep ([\d.]+) \+ graph checks ([\d.]+)"
+        r".*?cudaGraphLaunch ([\d.]+)\); samples (\d+)/", text)]
+
+    def weighted(samples, field, weight):
+        return round(sum(row[field] * row[weight] for row in samples) / sum(row[weight] for row in samples), 3)
+
+    result = {}
+    if rounds:
+        result.update(verified_rounds=int(sum(r[0] for r in rounds)),
+                      accepted_per_round=weighted(rounds, 1, 0), round_ms=weighted(rounds, 2, 0))
+    if sum(g[4] for g in gaps):
+        result.update(graph_samples=int(sum(g[4] for g in gaps)),
+                      gap_ms=weighted(gaps, 0, 4), engram_prep_ms=weighted(gaps, 1, 4),
+                      checks_ms=weighted(gaps, 2, 4), launch_ms=weighted(gaps, 3, 4))
+    return result
+
+
+def report(source):
+    meta = json.loads((source / "meta.json").read_text())
+    events = [json.loads(line) for line in (source / "requests.jsonl").read_text().splitlines()]
+    if events[0]["case"] != "ready" or events[-1]["case"] != "complete":
+        raise ValueError("Run is incomplete")
+    boot, elapsed = events[0]["elapsed"], events[-1]["elapsed"]
+    errors = [r for r in events if r["case"] == "error"]
+    rows = [r for r in events if "seconds" in r]
+    with (source / "host.csv").open() as f:
+        host = [{k: float(v) for k, v in row.items()} for row in csv.DictReader(f)]
+    with (source / "gpu.csv").open() as f:
+        gpu = [(datetime.strptime(ts, "%Y/%m/%d %H:%M:%S.%f").timestamp() - meta["started"],
+                int(mem), int(sm), int(util), float(temp))
+               for ts, mem, sm, util, temp in csv.reader(f)]
+    if host[-1]["elapsed"] < elapsed - 5 or gpu[-1][0] < elapsed - 5:
+        raise ValueError("Missing telemetry near end of run")
+    result = {k: meta[k] for k in ("action", "settings", "server_sha256", "corpus_sha256")}
+    result.update(ready_s=boot, workload_s=round(elapsed - boot, 3), errors=len(errors), dispatch=dispatch(source),
+                  free_gib_min=round(min(h["available"] for h in host) / GIB, 3),
+                  gpu_mib_peak=max(g[1] for g in gpu), temperature_c_peak=max(g[4] for g in gpu),
+                  private_gib_peak=round(max(h["private"] for h in host) / GIB, 3),
+                  rss_gib_peak=round(max(h["rss"] for h in host) / GIB, 3))
+    if meta["action"] == "sweep":
+        measured = [r for r in rows if r["case"] == "sweep"]
+        data = list(sweep_rows(measured, gpu))
+        result.update(summarize(measured), calibration_tokens=rows[0]["prompt"])
+        for col in ("prefill_tps", "gen_tps", "first_token_sec", "tok_per_step", "wall_s"):
+            result[col + "_mean"] = round(stats.mean(r[col] for r in data), 4)
+        result["clock_mhz_median"] = stats.median(r["clock_mhz"] for r in data)
+    else:
+        if elapsed - boot < 60 * meta["minutes"]:
+            raise ValueError("Soak ended early")
+        result.update(summarize(rows), failed_cycles=events[-1]["failed_cycles"])
+        data = [{k: row.get(k) for k in ("cycle", "case", "topic", "target", "elapsed", "seconds",
+                 "ttft_ms", "prompt", "cached", "output", "finish", "prefill_tok_s", "decode_tok_s",
+                 "tok_per_step", "sha256", "answer")} for row in rows]
+        by_case = {}
+        for row in rows:
+            name = row["case"] if "target" not in row else f"sweep-{row['target']}"
+            by_case.setdefault(name, []).append(row)
+        result["cases"] = {k: summarize(v) for k, v in by_case.items()}
+        # Compare fixed wall-time windows. Exclude startup from both.
+        windows = []
+        for start in range(0, meta["minutes"] * 60, 900):
+            low, high = boot + start, min(boot + start + 900, elapsed)
+            if start + 900 >= meta["minutes"] * 60:
+                high = elapsed
+            h = [r for r in host if low < r["elapsed"] <= high]
+            g = [r for r in gpu if low < r[0] <= high]
+            windows.append(dict(minute=start // 60,
+                                requests=sum(low < r["elapsed"] <= high for r in rows),
+                                free_gib_min=round(min(r["available"] for r in h) / GIB, 3),
+                                private_gib_median=round(stats.median(r["private"] for r in h) / GIB, 3),
+                                rss_gib_median=round(stats.median(r["rss"] for r in h) / GIB, 3),
+                                gpu_mib_peak=max(r[1] for r in g), sm_mhz_median=stats.median(r[2] for r in g),
+                                gpu_util_median=stats.median(r[3] for r in g), temp_c_max=max(r[4] for r in g)))
+        result["windows"] = windows
+    write_csv(source / (meta["action"] + ".csv"), data)
+    (source / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    print(json.dumps(report(parser.parse_args().source), indent=2))
