@@ -112,7 +112,7 @@ def soak(endpoint, record, minutes, child):
     return errors
 
 
-def run(args):
+def run(args, *, workload=None, overrides=None, trace=False, verify_width=None):
     endpoint = f"http://127.0.0.1:{args.port}"
     model = args.model_dir / "DeepSeek-V4.1-Flash-vq8sh14-q4k-mtpnative.gguf"
     if not model.is_file() or not SERVER.is_file():
@@ -131,10 +131,17 @@ def run(args):
     settings = dict(DS41_N1X_CHUNK=str(args.chunk), DS4_CUDA_NO_VQ_ALIGN="1",
                     DS4_DS41_VQ_FP8="0", DS4_WEIGHT_RESIDENCY="eager",
                     DS4_N1X_DIRECT_WEIGHTS="1", DS41_N1X_ENGRAM="1")
+    settings.update(overrides or {})
+    if settings.get("DS41_N1X_STREAM_VQ") == "1":
+        del settings["DS4_CUDA_NO_VQ_ALIGN"]
     cmd = [str(SERVER), "--cuda", "-m", str(model), "--engram-dir", str(args.model_dir / "deepseek-engram"),
            "--vision-gguf", str(args.model_dir / "DeepSeek-V4.1-Flash.vision.gguf"),
            "--model-id", MODEL, "--port", str(args.port), "--mtp-mode", "auto",
            "--mem-budget-mb", "110000", "--mem-floor-gb", "2"]
+    if trace:
+        cmd.append("--emit-trace")
+    if verify_width is not None:
+        cmd.extend(["--dspark-verify", str(verify_width)])
     meta = dict(command=cmd, settings=settings, action=args.action, minutes=args.minutes,
                 server_sha256=hashlib.sha256(SERVER.read_bytes()).hexdigest(),
                 corpus_sha256=hashlib.sha256(CORPUS).hexdigest(), started=time.time())
@@ -191,7 +198,9 @@ def run(args):
                     time.sleep(.25)
             record(case="ready", pid=child.pid)
             errors = 0
-            if args.action == "sweep":
+            if workload:
+                workload(endpoint, record)
+            elif args.action == "sweep":
                 sweep(endpoint, record, range(2048, 65537, 2048))
             else:
                 errors = soak(endpoint, record, args.minutes, child)

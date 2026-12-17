@@ -17,11 +17,13 @@
     "verified_rounds": 1757,
     "accepted_per_round": 0.943,
     "round_ms": 94.361,
+    "verify_ms": 85.668,
     "graph_samples": 1624,
     "gap_ms": 32.574,
-    "engram_prep_ms": 28.457,
-    "checks_ms": 0.594,
-    "launch_ms": 0.58
+    "all_graph_samples": 2222,
+    "all_graph_engram_prep_ms": 27.893,
+    "all_graph_checks_ms": 0.589,
+    "all_graph_launch_ms": 0.553
   },
   "free_gib_min": 4.656,
   "gpu_mib_peak": 98246,

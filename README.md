@@ -179,14 +179,19 @@ coding comparison, start hVQ with `-DSparkVerify 3`. This checks up to
 three of five proposals. Omit the flag to restore automatic scheduling.
 See [option measurements](docs/evidence/experiments/n1x-1214-hvq.md#option-measurements).
 
-On N1X the launcher reads the base weights directly from disk and keeps
-Engram rows in the Windows file cache. To repeat the original timings,
-set `$env:DS4_N1X_DIRECT_WEIGHTS='0'` and `$env:DS41_N1X_ENGRAM='0'`
-before startup. Each setting disables its own optimization.
-To try [asynchronous Engram reads](docs/evidence/experiments/n1x-1214-hvq.md#asynchronous-engram-reads),
-set `$env:DS41_N1X_ASYNC='1'` before starting hVQ. Set it to `'0'`
-and restart to restore synchronous reads. `DS41_FEED_SYNC` forces
-synchronous reads when present.
+The N1X hVQ launcher uses [asynchronous Engram reads with four decode
+readers per shard](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/serving.md).
+BF16 remains the default. To restore the previous single-reader mode,
+set `$env:DS41_N1X_ASYNC='0'` and `$env:DS41_N1X_READERS='1'` before
+restarting the profile. The two settings are independent. The runtime
+accepts one to eight readers per shard. `DS41_FEED_SYNC` forces synchronous
+fetch when present. Remove the overrides and restart to use the defaults.
+
+The launcher reads the base weights directly from disk and keeps Engram
+rows in the Windows file cache. Set `$env:DS4_N1X_DIRECT_WEIGHTS='0'`
+to disable direct weight reads or `$env:DS41_N1X_ENGRAM='0'` to disable
+parallel prefill reads. The benchmark scripts set their own reader and
+prefill options to preserve the recorded comparisons.
 
 ```powershell
 .\ds4-n1x.ps1 start -Profile ds41f-1214-hVQ

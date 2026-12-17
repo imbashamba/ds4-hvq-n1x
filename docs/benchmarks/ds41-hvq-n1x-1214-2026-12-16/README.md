@@ -28,6 +28,13 @@ driver, cache state and prefill kernels all changed. The separate
 [1214 GB10 report](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#serving)
 records a 24,027-token recall and 44 sampled requests on the same model.
 Those workloads have different prompts and decoding settings.
+The [N1X reproduction](serving.md) matches the retrieval length and
+request mix with fixed local inputs. It also tests FP8 and Engram
+readers separately on the same novel excerpt.
+The [CUDA graph comparison](graphs.md) separates direct verification,
+first launches and replays on repeated short requests.
+The [follow-up trials](graph-reuse.md) measure verification width changes
+and a prototype that retains a workspace between requests.
 
 Each pair below gives N1X 1214 first and the GB10 1017 hVQ median second.
 The nominal sizes refer to target lengths before tokenization.
@@ -50,13 +57,18 @@ The nominal sizes refer to target lengths before tokenization.
   [Earlier N1X comparisons](../../evidence/experiments/n1x-1214-session.md#precision-comparison)
   found faster FP8 prefill with more numerical drift at 16K.
 - **Decode.** The [Windows trace](sweep.json) averaged 94.36 ms per
-  verified round and 0.943 accepted draft tokens, compared with about
-  59.2 ms and 0.99 on [GB10](../ds41-hvq-spark-64k-2026-11-12-dense/receipt.json).
-  On N1X the reported graph dispatch gap averaged 32.57 ms, including
-  about 28.46 ms preparing Engram rows and 0.58 ms launching the graph.
-  These estimates weight rounded per-request means by reported samples.
-  Preparation can include skipped rounds. The GB10 archive lacks the
-  equivalent wait breakdown, so attribution remains uncertain.
+  speculative round with at least one draft, including 85.67 ms in
+  verification. N1X accepted 0.943 draft tokens per round. The archived
+  [GB10 1017 runs](../ds41-hvq-spark-64k-2026-11-12-dense/receipt.json)
+  took 59.18 ms per whole round and accepted 0.987 tokens (medians).
+  The 1214 Spark report has no equivalent timing breakdown.
+- **Engram.** The dispatch gap averaged 32.57 ms across 1,624 verification
+  graphs. The engine divides preparation time by a different count, which
+  includes 598 additional single-token graphs when the scheduler skipped
+  verification. Weighting each request by all its graphs gives 27.89 ms
+  of Engram preparation and 0.55 ms of launch time across 2,222 graphs.
+  The earlier 28.46 ms estimate weighted those averages by verification
+  graphs alone. Neither average measures the time saved by overlapping I/O.
 
 ## Two-hour run
 

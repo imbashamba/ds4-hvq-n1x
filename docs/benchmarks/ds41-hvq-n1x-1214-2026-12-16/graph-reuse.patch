@@ -1,0 +1,223 @@
+--- a/ds4.c
++++ b/ds4.c
+@@ -76027,6 +76027,7 @@
+ }
+
+ #ifndef DS4_NO_GPU
++static void v41_workspace_cleanup(void);
+ static void v41_kvreuse_cleanup(void);
+ static void v41_vision_cleanup(void);
+ #endif
+@@ -76043,6 +76044,7 @@
+     ds4_ple_store_close(e->qwen_ple_store);
+     e->qwen_ple_store = NULL;
+ #ifndef DS4_NO_GPU
++    v41_workspace_cleanup();
+     /* The reader borrows the model and layer table until its join. */
+     glm53_stream_cancel(&e->glm53_stream);
+     /* The Gemma stream borrows the model map and the weight plan. */
+--- a/ds4_ds41_draft.inc
++++ b/ds4_ds41_draft.inc
+@@ -682,7 +682,15 @@
+     if (n_predict > room) n_predict = room;
+     const uint32_t cap = v41_gen_cap(e, np);
+     ds4_v41_state st;
+-    if (!v41_state_alloc(&st, cap, ctx, DS4_MTP_MAX_BLOCK + 2u)) return 1;
++    const char *reuse_graph = getenv("DS41_N1X_GRAPH_REUSE");
++    ds4_v41_feed *native = feed && feed->prepare == v41_feed_tramp ? (ds4_v41_feed *)feed->ud : NULL;
++    const bool retain = native && native->owner == e && &native->feed == feed && !imgs && !no_engram &&
++        np > 8 && np <= 64 && ctx <= 512 && g_ds4_v41.ctx >= 512 && !g_ds4_v41_prof && !v41_graph_diag() && v41_graph_enabled() &&
++        g_decode_sampling.temperature == 0.f && g_decode_sampling.dry_multiplier == 0.f &&
++        g_decode_sampling.freq_penalty == 0.f && g_decode_sampling.presence_penalty == 0.f &&
++        v41_dspark_mode() && reuse_graph && !strcmp(reuse_graph,"1");
++    if (!retain && native) { v41_workspace_free(native->workspace); native->workspace = NULL; }
++    if (!v41_workspace_start(&st, retain ? native : NULL, retain ? 64u : cap, retain ? 512u : ctx)) return 1;
+     st.head_last_only = 1;
+     st.no_engram = no_engram;   /* the gate's compare-only mode (the engine's --v41-no-engram) */
+     st.efeed = feed;            /* rows: the feed's prepare callback runs per block (spec), or the caller pre-fills and sets pos0 */
+@@ -694,6 +702,8 @@
+ #ifdef _WIN32
+     const char *widths = getenv("DS41_N1X_VERIFY_BINS");
+     const bool use_bins = !verify_k && widths && !strcmp(widths, "1");
++    const char *stable = getenv("DS41_N1X_STABLE");
++    const bool use_stable = !verify_k && !use_bins && stable && !strcmp(stable, "1");
+ #endif
+     ds4_gpu_tensor *am = ds4_gpu_tensor_alloc((uint64_t)(DS4_MTP_MAX_BLOCK + 2u) * 16u);   /* per-row 16 B slots (sampling layout; argmax uses the first int) */
+     /* Three routes (core_v41_api.c:139-167, executed by ds4_ds41_sample.inc):
+@@ -924,6 +934,22 @@
+                 // The first A run on N1X separated low- and high-yield
+                 // rounds by fourth-position confidence. Limit graph shapes
+                 // and avoid fitting a latency slope to cold storage waits.
++                if (use_stable && dr.block == 5u && !sampling) {
++                    /* Greedy only. Price the first two launches of a width using the
++                     * N1X trace: 10 ms draft + 40 ms base + 11 ms per proposal.
++                     * Start at three, then only pay for a new width if useful. */
++                    float best = 0.f, yield = 1.f, survival = 1.f;
++                    for (uint32_t j = 1; j <= 5; j++) {
++                        survival *= v41_sched_sigmoid(dr.host_conf[j-1]);
++                        yield += survival;
++                        if (j % 2 == 0) continue;
++                        const float setup = st.n_direct_n[j+1] ? 0.f : 13.f;
++                        const float gain = yield / (50.f + 11.f*j + setup);
++                        if (gain > best) { best = gain; use = j; }
++                    }
++                    if (!spec_rounds) use = 3;
++                    sched_val = 1.f;
++                }
+                 if (use_bins && dr.block == 5u && !sampling) {
+                     const float confidence = v41_sched_sigmoid(dr.host_conf[3]);
+                     use = confidence >= 0.8f ? 5u : confidence >= 0.4f ? 3u : 1u;
+@@ -1096,7 +1122,7 @@
+     if (gen_fd) fclose(gen_fd);
+     if (spec) v41_draft_free(&dr);
+     if (am) ds4_gpu_tensor_free(am);
+-    v41_state_free(&st);
++    if (!(retain && !rc && spec && v41_workspace_park(&st,native))) v41_state_free(&st);
+     return rc;
+ }
+
+--- a/ds4_ds41_forward.inc
++++ b/ds4_ds41_forward.inc
+@@ -90,6 +90,10 @@
+  * unit), and the cap comes from v41_gen_cap, so an armed draft tower's wider
+  * verification batch is included.  The backend's own scratch is not on the
+  * account: the server admits with a 2x margin (server_sched_v41.c:58). */
++static uint32_t v41_slot_rows(uint32_t cap) {
++    const char *env = getenv("DS41_N1X_GRAPH_REUSE");
++    return env && !strcmp(env, "1") && cap <= 64 && g_ds4_v41.ctx >= 512 ? 64u : cap;
++}
+ static uint64_t v41_bytes_rows(uint32_t cap, uint32_t logits_rows, int with_attn) {
+     const uint64_t E = DS4_N_EMBD, HC = DS4_N_HC, FF = DS4_N_FF_EXP, NE = DS4_N_EXPERT, K = DS4_N_EXPERT_USED;
+     const uint64_t mix = 2 * HC + HC * HC;
+@@ -118,7 +122,7 @@
+ uint64_t ds4_v41_prefill_bytes(void *engine, int n_prompt) {
+     const ds4_engine *e = (const ds4_engine *)engine;
+     const uint32_t np = n_prompt > 0 ? (uint32_t)n_prompt : 1u;
+-    const uint32_t cap = v41_gen_cap(e, np);
++    const uint32_t cap = v41_slot_rows(v41_gen_cap(e, np));
+     uint64_t b = v41_bytes_rows(cap, DS4_MTP_MAX_BLOCK + 2u, 1) + v41_bytes_kv(g_ds4_v41.ctx, cap);
+     if (g_ds4_v41.n_engram) {
+         const ds4_v41_cfg *v = &g_ds4_v41;
+@@ -145,7 +149,22 @@
+     void *next_ud;
+     void *raw[DS4_V41_MAX_ENGRAM];
+     uint32_t n_layers, rows_cap;
++    void *workspace;
++    void *owner;
++    int park;
+ };
++/* Single serial server only. The bridge drains the provider before close.
++ * Keep the pinned buffers with their graph, never per-request callbacks. */
++static ds4_v41_feed *v41_idle_feed;
++static void v41_workspace_free(void *workspace);
++static void v41_workspace_cleanup(void) {
++    ds4_v41_feed *f = v41_idle_feed;
++    if (f) {
++        v41_idle_feed = NULL;
++        f->park = 0;
++        ds4_v41_feed_close(f);
++    }
++}
+ static int v41_feed_tramp(uint32_t pos0, const int *tokens, int n, void *ud) {
+     ds4_v41_feed *f = (ds4_v41_feed *)ud;
+     if (n < 0 || (uint32_t)n > f->rows_cap) {
+@@ -170,6 +189,14 @@
+ }
+ void ds4_v41_feed_close(ds4_v41_feed *f) {
+     if (!f) return;
++    if (f->park && f->workspace && !v41_idle_feed) {
++        f->fn = NULL; f->ud = NULL; f->wait_fn = NULL; f->wait_ud = NULL;
++        f->next_fn = NULL; f->next_ud = NULL;
++        f->park = 0;
++        v41_idle_feed = f;
++        return;
++    }
++    v41_workspace_free(f->workspace);
+     for (uint32_t k = 0; k < DS4_V41_MAX_ENGRAM; k++) if (f->raw[k]) ds4_gpu_host_free(f->raw[k]);
+     if (f->feed.flags) ds4_gpu_host_free(f->feed.flags);
+     free(f);
+@@ -181,9 +208,21 @@
+     const uint32_t cols = (g_ds4_v41.engram_max_ngram - 1u) * g_ds4_v41.engram_heads;
+     const uint32_t stride = g_ds4_v41.engram_head_dim + g_ds4_v41.engram_head_dim / 32u;
+     const uint32_t np = n_prompt > 0 ? (uint32_t)n_prompt : 1u;
+-    const uint32_t cap = v41_gen_cap((const ds4_engine *)engine, np);
+-    ds4_v41_feed *f = calloc(1, sizeof *f);
++    const uint32_t cap = v41_slot_rows(v41_gen_cap((const ds4_engine *)engine, np));
++    ds4_v41_feed *f = v41_idle_feed;
++    if (f && f->owner == engine && f->rows_cap == cap && f->n_layers == g_ds4_v41.n_engram &&
++        !!f->feed.wait == !!wait && !!f->feed.prefetch_next == !!next) {
++        v41_idle_feed = NULL;
++        f->fn = fn; f->ud = ud; f->wait_fn = wait; f->wait_ud = wait_ud;
++        f->next_fn = next; f->next_ud = next_ud;
++        f->feed.pos0 = 0; f->feed.graph_seq = 0;
++        if (f->feed.flags) memset(f->feed.flags, 0, (DS4_V41_MAX_ENGRAM + 2) * sizeof(int32_t));
++        return f;
++    }
++    v41_workspace_cleanup();
++    f = calloc(1, sizeof *f);
+     if (!f) return NULL;
++    f->owner = engine;
+     f->fn = fn; f->ud = ud; f->rows_cap = cap; f->n_layers = g_ds4_v41.n_engram;
+     f->wait_fn = wait; f->wait_ud = wait_ud;
+     f->next_fn = next; f->next_ud = next_ud;
+--- a/ds4_ds41_graph.inc
++++ b/ds4_ds41_graph.inc
+@@ -475,4 +475,58 @@
+ }
+ static bool v41_graph_batch_wait(ds4_engine *e, ds4_v41_state *st, int32_t *next) { return dg_wait(e, st, next); }
+
++
++/* A bounded experiment, deliberately excluding sampling, images and large
++ * prefills. The feed owns every captured host address until engine close. */
++static void v41_workspace_free(void *workspace) {
++    if (workspace) {
++        v41_state_free((ds4_v41_state *)workspace);
++        free(workspace);
++    }
++}
++static bool v41_workspace_start(ds4_v41_state *st, ds4_v41_feed *f, uint32_t cap, uint32_t ctx) {
++    ds4_v41_state *prev = f ? f->workspace : NULL;
++    if (f) f->workspace = NULL;
++    if (!prev || prev->cap_tok != cap || prev->ctx != ctx) {
++        v41_workspace_free(prev);
++        return v41_state_alloc(st, cap, ctx, DS4_MTP_MAX_BLOCK + 2u);
++    }
++    *st = *prev;
++    free(prev);
++    /* Restore fresh logical state. Only the allocation sizes, warmed widths,
++     * pointer generations and graph executables survive. */
++    st->n_past = st->n = st->pos0 = st->last_logit_row = 0;
++    st->mainh_n = st->mainh_wrote = 0; st->mainh_end = -1;
++    st->egraph_uploaded = st->snap_on = st->snap_n = st->snap_past = 0;
++    st->ced_skip = st->ced_done = st->vrows_on = 0;
++    st->idx_topk = st->idx_ratio = 0; st->idx_owner = st->cand_owner = -1;
++    st->graph = st->graph_pos_lo = st->graph_pos_cap = 0;
++    memset(st->himg, 0, ctx);
++    memset(st->ng_src, 0, sizeof st->ng_src);
++    memset(st->win_from, 0, sizeof st->win_from);
++    memset(st->cpend, 0, sizeof st->cpend);
++    memset(st->snap_cpend, 0, sizeof st->snap_cpend);
++    for (uint32_t i = 0; i < DS4_N_LAYER; i++) {
++        if (!ds4_gpu_tensor_fill_f32(st->win[i], 0.f, (uint64_t)(DS4_N_SWA + cap)*DS4_N_HEAD_DIM)) {
++            v41_state_free(st);
++            return false;
++        }
++    }
++    fprintf(stderr, "[graph] restored verification workspace cap=%u ctx=%u\n",cap,ctx);
++    return true;
++}
++static bool v41_workspace_park(ds4_v41_state *st, ds4_v41_feed *f) {
++    decode_graph *g = st->dgraph;
++    if (!g || g->batch_off || g->n1_off || g->direct_pending || !g->bsteps || !f) return false;
++    ds4_v41_state *saved = malloc(sizeof *saved);
++    if (!saved) return false;
++    fprintf(stderr, "ds4: [graph] verify batches walked %u rounds, k=0 rounds walked %u steps on the n=1 graph (parked)\n", g->bsteps, g->k0steps);
++    /* Keep persistent slots and the feed identity. Clear the per-turn counters. */
++    memset(&g->steps, 0, offsetof(decode_graph, feed_raw) - offsetof(decode_graph, steps));
++    *saved = *st;
++    saved->blk_ids = NULL; saved->efeed = NULL; saved->vimg = NULL;
++    f->workspace = saved;
++    f->park = 1;
++    return true;
++}
+ #endif /* DS4_DS41_GRAPH_INC */

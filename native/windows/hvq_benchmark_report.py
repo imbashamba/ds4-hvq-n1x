@@ -52,7 +52,8 @@ def dispatch(source):
     """Approximate per-round costs from the server's rounded per-request means."""
     text = (source / "server.log").read_text(errors="replace")
     rounds = [tuple(map(float, m)) for m in re.findall(
-        r"DSpark: (\d+) rounds .*?average accept ([\d.]+)/[^\n]*\n\[v41\] one round ([\d.]+) ms", text)]
+        r"DSpark: (\d+) rounds .*?average accept ([\d.]+)/[^\n]*\n\[v41\] one round ([\d.]+) ms"
+        r".*?\+ verify ([\d.]+)", text)]
     gaps = [tuple(map(float, m)) for m in re.findall(
         r"draft end->verify graph out ([\d.]+) ms .*?engram prep ([\d.]+) \+ graph checks ([\d.]+)"
         r".*?cudaGraphLaunch ([\d.]+)\); samples (\d+)/", text)]
@@ -63,16 +64,28 @@ def dispatch(source):
     result = {}
     if rounds:
         result.update(verified_rounds=int(sum(r[0] for r in rounds)),
-                      accepted_per_round=weighted(rounds, 1, 0), round_ms=weighted(rounds, 2, 0))
+                      accepted_per_round=weighted(rounds, 1, 0), round_ms=weighted(rounds, 2, 0),
+                      verify_ms=weighted(rounds, 3, 0))
     if sum(g[4] for g in gaps):
-        result.update(graph_samples=int(sum(g[4] for g in gaps)),
-                      gap_ms=weighted(gaps, 0, 4), engram_prep_ms=weighted(gaps, 1, 4),
-                      checks_ms=weighted(gaps, 2, 4), launch_ms=weighted(gaps, 3, 4))
+        result.update(graph_samples=int(sum(g[4] for g in gaps)), gap_ms=weighted(gaps, 0, 4))
+        # The graph component averages use b_n, including k=0 graphs.
+        # Only the end-to-end gap is divided by the printed sample count.
+        walked = [tuple(map(int, pair)) for pair in re.findall(
+            r"verify batches walked (\d+) rounds, k=0 rounds walked (\d+) steps", text)]
+        sampled = [g for g in gaps if g[4]]
+        if [g[4] for g in sampled] == [n for n, _ in walked]:
+            graphs = [g + (n + skip,) for g, (n, skip) in zip(sampled, walked)]
+            result.update(all_graph_samples=sum(g[5] for g in graphs),
+                          all_graph_engram_prep_ms=weighted(graphs, 1, 5),
+                          all_graph_checks_ms=weighted(graphs, 2, 5),
+                          all_graph_launch_ms=weighted(graphs, 3, 5))
     return result
 
 
 def report(source):
     meta = json.loads((source / "meta.json").read_text())
+    if meta["action"] not in ("sweep", "soak"):
+        raise ValueError("Use hvq_serving_report.py for serving and trace runs")
     events = [json.loads(line) for line in (source / "requests.jsonl").read_text().splitlines()]
     if events[0]["case"] != "ready" or events[-1]["case"] != "complete":
         raise ValueError("Run is incomplete")

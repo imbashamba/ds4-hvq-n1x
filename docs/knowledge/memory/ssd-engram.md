@@ -21,8 +21,8 @@ truncation. See [N1X hVQ I/O](../../evidence/experiments/n1x-1214-hvq.md#windows
 With `DS41_N1X_ASYNC=1`, Windows hVQ publishes each layer from the
 fetch worker. Retire skipped layers before rewriting history. Compare
 whole responses because graph waits now absorb unfinished reads.
-Two mixed runs saved 2.4–5.8%, but the second run always won on new
-topics. Keep this opt-in. Test `windows_fetch_matches_serial` for
+Two early mixed runs saved 2.4–5.8%, but the second run always won on new
+topics. Test `windows_fetch_matches_serial` for
 both row planes, speculative rewrites and failure propagation.
 [N1X async measurements](../../evidence/experiments/n1x-1214-hvq.md#asynchronous-engram-reads)
 
@@ -39,8 +39,10 @@ Four isolated Hy4 tables needed 373–390 ms for 2,048-token batches. Reading ea
 
 On Windows N1X, DeepSeek 1017 UD-IQ2_XXS already merges page ranges across both Engram layers before prefetch. Repeated IDs accounted for 30.5–35.3% of lookups on two 8K+ prompts. The entire CPU gather took 0.10–0.15% of prefill time. Just one of 391 decode batches had any repeats with DSpark width three and cutoff 0.55. Keep the existing layout. [N1X measurements and output checks](../../evidence/experiments/n1x-1017-ssd.md#engram-row-reuse)
 
-On 1214 hVQ for Windows, [persistent readers and row caching](../../evidence/experiments/n1x-1214-session.md#engram-readers)
-remain opt-in. In two orders the row cache avoided a third of logical reads.
+The N1X 1214 hVQ launcher defaults to asynchronous fetch and four
+persistent decode readers per shard following the [24K comparison](../../benchmarks/ds41-hvq-n1x-1214-2026-12-16/serving.md#graph-measurements).
+The [row cache](../../evidence/experiments/n1x-1214-session.md#engram-readers)
+remains opt-in. In two orders the row cache avoided a third of logical reads.
 The physical disk counters include unrelated work and cannot measure the
 Windows file cache hit rate.
 

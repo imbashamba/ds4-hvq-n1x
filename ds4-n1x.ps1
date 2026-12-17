@@ -451,6 +451,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     # Stream the large weights without evicting cached Engram rows.
                     DS4_N1X_DIRECT_WEIGHTS = $(if ($env:DS4_N1X_DIRECT_WEIGHTS -ne '0') { '1' })
                     DS41_N1X_ENGRAM = $(if ($env:DS41_N1X_ENGRAM -ne '0') { '1' })
+                    # One fetch worker publishes each layer. Decode readers are per shard.
+                    DS41_N1X_ASYNC = $(if ($env:DS41_N1X_ASYNC) { $env:DS41_N1X_ASYNC } else { '1' })
+                    DS41_N1X_READERS = $(if ($env:DS41_N1X_READERS) { $env:DS41_N1X_READERS } else { '4' })
                     Path = "$env:CUDA_PATH/bin/arm64;$env:Path"
                 }
             } elseif ($qwen) {
