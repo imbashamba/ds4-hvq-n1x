@@ -494,6 +494,49 @@ static int message_boundary(void) {
     return !ok;
 }
 
+static int retry_bounds(void) {
+    int prompt[2060] = {2, 3, 9, 1, 2, 3};
+    int32_t ids[24];
+    for (int i = 0; i < 24; ++i) prompt[6 + i] = ids[i] = 10 + i;
+    prompt[30] = 1;
+    prompt[32] = 2;
+    prompt[33] = 3;
+    uint32_t len;
+    const int *src = v41_retry_source(prompt, 34, 2, 1, &len);
+    v41_turn_ids turn = {ids, 14, 24};
+    bool corrected = false;
+    bool ok = src == prompt + 6 && len == 25 && src[24] == 1 &&
+        !v41_retry_next(src, len, &turn, 24, 5, 24, false, &corrected);
+    turn.n = 15;
+    ok = ok && v41_retry_next(src, len, &turn, 25, 5, 21, false, &corrected) == src + 16 &&
+        !v41_retry_next(src, len, &turn, 25, 5, 20, false, &corrected) &&
+        !v41_retry_next(src, len, &turn, 26, 5, 24, true, &corrected) &&
+        !v41_retry_next(src, 20, &turn, 25, 5, 24, false, &corrected);
+    ids[0]++;
+    ok = ok && !v41_retry_next(src, len, &turn, 25, 5, 24, false, &corrected);
+    int32_t longer[48] = {0};
+    turn = (v41_turn_ids){longer, 31, 48};
+    ok = ok && !v41_retry_next(longer, 48, &turn, 7, 5, 48, true, &corrected) && !corrected;
+    turn.n++;
+    ok = ok && v41_retry_next(longer, 48, &turn, 7, 5, 48, true, &corrected) == longer + 33 && corrected;
+    turn.n++;
+    ok = ok && v41_retry_next(longer, 48, &turn, 0, 5, 48, true, &corrected) == longer + 34 &&
+         !v41_retry_next(longer, 48, &turn, 7, 5, 48, true, &corrected);
+    /* Do not skip a malformed last reply to use an older one. */
+    prompt[30] = 0;
+    ok = ok && !v41_retry_source(prompt, 34, 2, 1, &len) && !len;
+    prompt[30] = 1;
+    prompt[5] = 4;
+    ok = ok && !v41_retry_source(prompt, 34, 2, 1, &len);
+    prompt[32] = 0;
+    prompt[2058] = 2;
+    prompt[2059] = 3;
+    ok = ok && !v41_retry_source(prompt, 2060, 2, 1, &len) &&
+         !v41_retry_source(prompt, 1, 2, 1, &len);
+    printf("retry source, prefix and budget: %s\n", ok ? "PASS" : "FAIL");
+    return !ok;
+}
+
 int main(void) {
     setenv("DS41_N1X_PREFIX", "1", 1);
     const uint32_t prompts[] = {1u, 2u, 5u, 6u};
@@ -552,6 +595,7 @@ int main(void) {
         }
     }
     failures += message_boundary(); cases++;
+    failures += retry_bounds(); cases++;
     printf("ds41 generate boundary gate: %s (%d/%d failures)\n", failures ? "FAIL" : "PASS", failures, cases);
     return failures ? 1 : 0;
 }

@@ -1,6 +1,10 @@
 # DeepSeek V4.1 Flash (ds41) on ds4-dfm-rs
 
-For the Windows N1X six-shard Unsloth UD-IQ2_XXS artifact, see the [resident DSpark launcher and SSD layout measurements](../evidence/experiments/n1x-1017-ssd.md).
+On RTX Spark N1X, use [1214 hVQ on Windows 11 ARM64](../../README.md#quick-start).
+See the [CUDA 13.5 build guide](../../native/windows/README.md) and
+[Windows measurements](../benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md).
+
+For the older Windows N1X six-shard Unsloth UD-IQ2_XXS artifact, see the [resident DSpark launcher and SSD layout measurements](../evidence/experiments/n1x-1017-ssd.md).
 
 For DSML carriage, see the [function map](ds41-dsml-function-map.md) and
 [reference coverage](ds41-dsml-reference-matrix.md). The [conformance report](../evidence/experiments/ds41-dsml-conformance.md)

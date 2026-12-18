@@ -1,9 +1,9 @@
 # Performance references
 
-The [README table](../../README.md#performance-and-release-evidence) presents
-recorded whole-model prefill and decode examples. This guide explains their
-conditions and links to the original reports. Workloads, clocks, artifacts and
-sampling differ between rows; use the original protocol for a comparison.
+For RTX Spark N1X on Windows 11 ARM64, see the [1214 hVQ results](ds41-hvq-n1x-1214-2026-12-16/dec17.md)
+and [earlier sweep and endurance checks](ds41-hvq-n1x-1214-2026-12-16/README.md).
+The [whole-model examples](#whole-model-examples) retain their original
+hardware, artifacts and protocols.
 
 Rates are tokens/second. `K` means 1,024 tokens; `8K + 64` means 8,192 input
 tokens and 64 generated tokens. Prefill processes the prompt; decode generates
@@ -536,7 +536,7 @@ prompt with zero KV reuse and generates 128 greedy tokens with automatic
 embedded MTP. Clock range remains 300–2200 MHz; request-clock medians were
 2,184–2,190 MHz.
 
-![DeepSeek V4.1 Flash prefill and decode on one DGX Spark](ds41-spark-64k-2026-10-13/throughput.png)
+![DeepSeek V4.1 Flash VQ with code GR on one DGX Spark](ds41-spark-64k-2026-10-13/throughput.png)
 
 The warm path is measured separately, because the cache that holds the sidecar
 mount and the engram open across requests is invisible to a zero-reuse sweep.
@@ -613,3 +613,53 @@ and [migration evidence](../evidence/migration/README.md). The original split ma
 Qwen ABBA/soak, RC.3 serving checks, GLM smoke and K2 admission gates have their
 own commits and workload limits. Historical PASS results do not qualify a
 different artifact, a larger prompt or the current machine's live service.
+
+## Whole-model examples
+
+These archived rates are in tokens per second. Follow each link for its workload and hardware.
+
+| Model / artifact | Prefill | Decode | Workload / evidence |
+|---|---:|---:|---|
+| Qwen3.8 Flash Next Q5, FP8 PLE | 1,323.1 | 28.93 | [2K–64K sweep, MTP 2](#qwen) |
+| Tencent Hy4-flash MXQ | 1,170.10 | 20.97 | [2K–64K incremental, MQ-Q5-Q8, Q8_0 DFly2 depth 2](#hy4-flash-mxq) |
+| Baidu ERNIE 5.5 Flash Preview hVQ | 1,173.73 | 19.92 | [2K–64K incremental, plain target, six frontiers](#ernie-55-flash-preview-hvq) |
+| Qwen3.8 Uncensored Q5, FP8 PLE | 1,310.8 | 28.96 | [2K–64K sweep, MTP 2](#qwen-uncensored) |
+| Solar Open2 250B MXQ-v1 | 1,095.61 | 17.43 | [8K + 64, plain](#solar) |
+| Motif-3 MQ87-88 | 627.19 | 15.06 | [8K + 64, historical C](#motif) |
+| dots3-note MQ87 | 604.3 | 16.78 | [8K + 64, plain](#dots3) |
+| K2-Horizon MQ87 | 641.94–644.78 | 13.07–13.34 | [8K + 64, two samples](#k2) |
+| K2-Horizon hVQ (13-bit GVQ1 + Q8_0) | 711.9 | 13.96 | [2K–64K sweep, plain; 8K + 64: 1,060.8–1,064.6 / 15.40–15.72](#k2-horizon-hvq) |
+| Gemma-4 26B A4B hVQ (13-bit GVQ1) | 1,223.36 | 25.69 | [2K–64K sweep, plain; RTX 4070 SUPER full prompt: 2,635.6 / 42.6](#gemma-4-26b-a4b-hvq) |
+| Inkling Small MQ85GB | 452.58 | 13.07 | [8K + 64, plain](#inkling) |
+| Step 3.7 Flash MQ83 | 1,194.64 | 22.77 | [2K + 64, MTP 3](#step) |
+| Ling-3.0-flash-VL MQ-Q5 | 1,889 | 24.65 | [8K + 64, plain](#ling) |
+| MiMo-V2.6-Flash-RL mixed quant | 1,217.76 | 24.44 | [8K + 128, plain](#mimo) |
+| MiMo-V2.6-Flash-MOPD mixed quant | 1,206.29 | 24.18 | [8K + 128, plain](#mimo-mopd) |
+| GLM-5.3 Flash Uncensored mixed quant | 137.31 | 14.70 | [8K + 64, raw owner, SSD/MTP off](../../docs/models/glm53-uncensored.md#measured-performance) |
+| GLM-5.3 Flash VQ R13+8 + Q4_K | 1,101.3 | 30.93 | [2K–64K sweep, MTP 2](#glm-53-flash-vq) |
+| Sage-S2.1-Flash hVQ | 1,230.3 | 32.51 | [2K–64K incremental sweep, gated MTP 3](#sage-s21-flash-hvq) |
+| Ling-3.1-flash VQ v2 + Q4_K/FP8 | 774.1 | 17.70 | [2K–64K sweep, plain; MTP 2 to 32K: 23.58](#ling-31-flash-vq) |
+| Ling-3.2-flash VQ (12-bit hVQ + Q4_K) | 1,081.7 | 24.66 | [2K–64K sweep, MTP 2, plain 1,089.4 / 19.06](#ling-32-flash-vq) |
+| Beam-1.0 VQ (12/13-bit GVQ1 + Q4_K) | 830.4 | 15.86 | [2K–64K sweep, plain; DFlash2 on chat: 30.9](#beam-10-vq) |
+| MiniMax-M3.1 Flash VQ (13-bit GVQ1 + R8 + Q4_K) | 1,011.0 | 22.10 | [2K–64K sweep, DSpark 3 gated, 512K session](#minimax-m31-flash-vq) |
+| A.X-K2 VQ (9/10-bit GVQ1 + Q4_K/Q8_0) | 387.4 | 15.25 | [2K–64K sweep, plain](#ax-k2-vq) |
+| MiMo-V2.6-Flash VQ (13-bit GVQ1 + R8 + Q8_0) | 1,294.9 | 23.96 | [2K–64K sweep, plain; MTP 2: 26.35](#mimo-v26-flash-vq) |
+| Inkling-2-Small VQ (12-bit hVQ + Q4_K) | 1,428.9 | 31.53 | [2K–64K sweep, plain](#inkling-2-small-vq) |
+| Naive-N0.5-Flash MQ87 | 518.85 | 18.85 | [8K + 32, plain](#naive) |
+| IQuest-Q1 mixed quant | 132.72 | 6.77 | [8K + 32, cold KV, plain](2026-10-01-iquest-q1-optimization-gb10.md) |
+| DeepSeek V4.1 Flash VQ + code GR | 1,039.65 | 38.17 | [2K–64K full-prefill sweep, MTP auto](#deepseek-v41) |
+| DeepSeek V4.1 Flash 1214 hVQ, N1X Windows ARM64 (December 16) | 675.70 | 19.51 | [2K–64K full prefill, MTP auto, one pass vs. GB10](ds41-hvq-n1x-1214-2026-12-16/README.md) |
+| Prism Bonsai 2 27B PQ2_0 | 1,023.3 | 17.50–18.00 | [2,140 + 64, RTX 4070 SUPER](#bonsai) |
+
+![Qwen3.8 Flash Next Q5 paired BF16 and FP8 PLE throughput](qwen38/qwen38-ple-fp8-base.png)
+
+*Qwen on one DGX Spark. [Results, conditions and raw evidence](#qwen).*
+
+![DeepSeek V4.1 Flash prefill and decode on one DGX Spark](ds41-spark-64k-2026-10-13/throughput.png)
+
+*October 13, 2026 · DeepSeek V4.1 Flash VQ with code GR on one DGX Spark. [Results, conditions and raw evidence](#deepseek-v41).*
+*DeepSeek V4.1 Flash ported to ds4-dfm-rs by [JLFN](https://github.com/JLFN) ([#80](https://github.com/Baekpica/ds4-dfm-rs/pull/80)), using [YoungAi's VQ model artifacts](https://huggingface.co/wenzhouwu/YoungAi-DeepSeek-V4.1-Flash).*
+
+![GLM-5.3 Flash VQ prefill and decode on one DGX Spark](glm53-vq-spark-64k-19-layers-2026-10-19/throughput.png)
+
+*GLM-5.3-Flash VQ on one DGX Spark. [Results, conditions and raw evidence](#glm-53-flash-vq).*

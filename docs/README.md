@@ -9,9 +9,9 @@ particular build, artifact, host and workload.
 
 | Starting point | Read |
 |---|---|
-| Windows N1X DeepSeek performance work | [TODO and experiment status](releases/v0.1.6-ds41f-1214-hvq-todo.md) |
+| Windows N1X DeepSeek 1214 hVQ | [Windows 11 ARM64 and CUDA 13.5](../native/windows/README.md), [Quick start and OpenCode](../README.md#quick-start), [N1X results](benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md), [benchmarks](benchmarks/ds41-hvq-n1x-1214-2026-12-16/README.md), [release checklist](releases/v0.1.6-ds41f-1214-hvq-todo.md) |
 | I know the attention, recurrence, expert, cache or quantization scheme | [Mechanism index](knowledge/README.md), including [rejected techniques](knowledge/README.md#prior-rejections) |
-| I know the model | [Model-to-mechanism index](models/README.md), [family contracts](models/families.md) and the [Model Zoo](../README.md#model-zoo) |
+| I know the model | [Model-to-mechanism index](models/README.md), [family contracts](models/families.md) and the [Model Zoo](models/artifacts.md) |
 | I am porting a model | [Architecture fingerprint and porting sequence](playbooks/model-porting.md) |
 | I need to build or run the engine | [Quick start](../README.md#quick-start), [serving options and plans](serving/contract.md), [generated capability matrix](serving/capabilities.md) |
 | I need the measurements behind a claim | [Campaigns and experiments](evidence/README.md), [benchmark results](benchmarks/performance.md) and [release ledgers](#release-ledgers) |

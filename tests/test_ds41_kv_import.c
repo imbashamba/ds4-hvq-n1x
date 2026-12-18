@@ -39,6 +39,14 @@ static struct {
 static uint32_t g_ratio[DS4_MAX_LAYER] = {4u, 4u};
 static uint32_t g_live_tensors;
 
+static void ds4_die(const char *message) { fprintf(stderr, "%s\n", message); abort(); }
+
+static void *xrealloc(void *ptr, size_t bytes) {
+    void *p = realloc(ptr, bytes);
+    if (!p) ds4_die("out of memory");
+    return p;
+}
+
 static void *xmalloc(size_t bytes) {
     void *p = malloc(bytes);
     if (!p) { abort(); }
@@ -314,6 +322,18 @@ static int turn_cases(ds4_v41_state *st) {
     v41_turn_ids_free(&key);
     failures += check_result("the committed-id buffer keeps the state's order",
         assembled && !key.ids && !key.n && !key.cap);
+    /* Alternate between single target steps and fully accepted blocks. */
+    unsigned growths = 0;
+    for (int i = 0; i < 32768; ++i) {
+        const uint32_t cap = key.cap;
+        v41_turn_ids_add(&key, prompt, 1);
+        v41_turn_ids_add(&key, prompt + 1, 6);
+        growths += key.cap != cap;
+    }
+    int intact = key.n == 32768 * 7 && key.cap >= key.n && growths <= 13;
+    for (uint32_t i = 0; intact && i < key.n; ++i) intact = key.ids[i] == prompt[i % 7];
+    failures += check_result("long mixed-width turn keeps every id with bounded growth", intact);
+    v41_turn_ids_free(&key);
     v41_kvreuse_drop();
     v41_kvreuse_save_turn(st, prompt, PROMPT, committed, COMMITTED, NULL);
     failures += check_result("turn checkpoint serves the continuing prompt",
@@ -692,6 +712,7 @@ int main(void) {
     v41_kv_put_le64(mut + tail + 12u, 0u);
     memmove(mut + mainh_off, blob + mainh_off + mainh_bytes, tail_bytes);
     g_ds4_v41.mtp_towers = 0u; g_ds4_v41.n_mtp_target = 0u;
+    ds4_gpu_tensor_free(st.mainh);
     st.mainh = NULL; st.mainh_n = 0u; st.mainh_end = 0;
     const size_t no_mtp_bytes = bytes - (size_t)mainh_bytes;
     int no_mtp = write_blob(path, mut, no_mtp_bytes) &&
@@ -725,6 +746,13 @@ int main(void) {
     failures += disk_turn_cases(&st, path);
     unlink(path);
     v41_kvreuse_cleanup();
+    for (uint32_t il = 0; il < DS4_N_LAYER; il++) ds4_gpu_tensor_free(st.win[il]);
+    ds4_gpu_tensor_free(st.comp_kv[0]);
+    ds4_gpu_tensor_free(st.index_k[0]);
+    ds4_gpu_tensor_free(st.cpre_kv[0]);
+    ds4_gpu_tensor_free(st.cpre_sc[0]);
+    ds4_gpu_tensor_free(st.logits);
+    failures += check_result("fixture releases all host tensors", !g_live_tensors);
     free(mut); free(blob); free(st.himg);
     printf("ds41 KV import gate: %s (%d failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

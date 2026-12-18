@@ -111,7 +111,7 @@ For a local audit, the original workspace has `scratch/n1x-loop-review/extended/
 
 ## 2. Test LoopCD at the exit and whether it saves a pass
 
-**Scope.** Use zero-based inclusive layers 15–18, ordinary attention, and plain decode. A *visit* includes the original execution. `DS4_N1X_LOOP_REPEATS` counts extra visits. Apply the range and repeat settings before model load and verify the effective depth in the log. [Loop controls](README.md#experimental-deepseek-layer-looping-on-n1x)
+**Scope.** Use zero-based inclusive layers 15–18, ordinary attention, and plain decode. A *visit* includes the original execution. `DS4_N1X_LOOP_REPEATS` counts extra visits. Apply the range and repeat settings before model load and verify the effective depth in the log. [Loop controls](docs/evidence/experiments/n1x-legacy-profiles.md#experimental-deepseek-layer-looping-on-n1x)
 
 | Configuration | Range / extra repeats | Visits / logical layers | Comparison |
 |---|---|---|---|

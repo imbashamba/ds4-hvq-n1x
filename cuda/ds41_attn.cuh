@@ -293,16 +293,26 @@ extern "C" int ds4_gpu_v41_idxk_pack_tensor(ds4_gpu_tensor *cache, uint32_t g0, 
  * engine's 2026-09-15 conviction: same input, two runs, different results). */
 #define V41_ATTN_HEADS_PER_BLOCK 8u
 #define V41_ATTN_KTILE 8u
+/* Gather writes consecutive dimensions. Dot-product lanes each read
+ * 16 consecutive dimensions, so a plain layout hits only two banks per
+ * instruction. XOR the low four bits with the 32-word row index so
+ * both access patterns visit each bank once per warp. */
+__device__ __forceinline__ static uint32_t v41_attn_slot(uint32_t d) {
+    return d ^ (d >> 5);
+}
+
 __global__ static void v41_sparse_attn_kernel(float *o, const float *q, const float *kvw, const uint8_t *kvc, const int32_t *idx,
                                               const float *sink, uint32_t pos0, uint32_t window, uint32_t ng, uint32_t topk,
-                                              uint32_t n_head, uint32_t hd, float scale, uint32_t full_block, uint32_t ring,
+                                              uint32_t n_head, float scale, uint32_t full_block, uint32_t ring,
                                               uint32_t win_lo) {
     const uint32_t i = blockIdx.x, lane = threadIdx.x & 31u, warp = threadIdx.x >> 5;
-    const uint32_t per = hd / 32u;                 /* 512/32 = 16 dims per lane */
+    constexpr uint32_t hd = 512u, per = hd / 32u;  /* shape checked at entry */
     __shared__ float ks[V41_ATTN_KTILE][512];
     __shared__ int   kok[V41_ATTN_KTILE];
     __shared__ float ksc[V41_ATTN_KTILE][32];      /* the compressed row's 32 scales, decoded once per row */
     float qa[2][16], acc[2][16], mx[2], sum[2];
+    /* Fixed head indices keep the query and accumulator arrays in registers. */
+    #pragma unroll
     for (int hh = 0; hh < 2; hh++) {
         const uint32_t h = blockIdx.y * V41_ATTN_HEADS_PER_BLOCK + warp * 2u + hh;
         for (uint32_t e = 0; e < per; e++) { qa[hh][e] = q[((uint64_t)i * n_head + h) * hd + lane * per + e]; acc[hh][e] = 0.f; }
@@ -337,15 +347,16 @@ __global__ static void v41_sparse_attn_kernel(float *o, const float *q, const fl
              * is only 0 when the residue is finite, and shared reinterpreted
              * as float can be NaN/Inf (see the file header). */
             for (uint32_t d = lane; d < hd; d += 32u)
-                ks[t][d] = krow ? krow[d] : (cpk ? v41_ckv_get_s(cpk, d, ksc[t]) : 0.f);
+                ks[t][v41_attn_slot(d)] = krow ? krow[d] : (cpk ? v41_ckv_get_s(cpk, d, ksc[t]) : 0.f);
         }
         __syncthreads();
+        #pragma unroll
         for (int hh = 0; hh < 2; hh++) {
             float s[V41_ATTN_KTILE];
             float tm = -1e30f;
             for (uint32_t t = 0; t < nt; t++) {
                 float d = 0.f;
-                for (uint32_t e = 0; e < per; e++) d += qa[hh][e] * ks[t][lane * per + e];
+                for (uint32_t e = 0; e < per; e++) d += qa[hh][e] * ks[t][v41_attn_slot(lane * per + e)];
                 for (int off = 16; off > 0; off >>= 1) d += __shfl_xor_sync(0xffffffffu, d, off);
                 s[t] = kok[t] ? d * scale : -1e30f;
                 tm = fmaxf(tm, s[t]);
@@ -359,13 +370,14 @@ __global__ static void v41_sparse_attn_kernel(float *o, const float *q, const fl
                 const float pv = expf(s[t] - nm);
                 ps += pv;
                 const float pb = v41_bf16r(pv);     /* official acc_s_cast */
-                for (uint32_t e = 0; e < per; e++) acc_add[e] += pb * ks[t][lane * per + e];
+                for (uint32_t e = 0; e < per; e++) acc_add[e] += pb * ks[t][v41_attn_slot(lane * per + e)];
             }
             sum[hh] = sum[hh] * rs + ps;
             for (uint32_t e = 0; e < per; e++) acc[hh][e] = acc[hh][e] * rs + acc_add[e];
             mx[hh] = nm;
         }
     }
+    #pragma unroll
     for (int hh = 0; hh < 2; hh++) {
         const uint32_t h = blockIdx.y * V41_ATTN_HEADS_PER_BLOCK + warp * 2u + hh;
         const float den = sum[hh] + expf(sink[h] - mx[hh]);   /* the sink enters the denominator only */

@@ -62,12 +62,7 @@ def sample(endpoint, text, limit, *, user=None, token_hash=False):
     timing, choice = reply["timings"], reply["choices"][0]
     extra = {}
     if token_hash:
-        ids = reply["token_ids"]
-        count = reply["usage"]["completion_tokens"]
-        if (not ids or len(ids) != count + int(choice["finish_reason"] == "stop" and ids[-1] == 1)
-                or any(type(token) is not int or not 0 <= token < 129280 for token in ids)):
-            raise ValueError("Incomplete output token IDs")
-        extra["token_sha256"] = hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+        extra["token_sha256"] = hvq_session.token_digest(reply)
     return dict(seconds=round(wall, 4), prompt=timing["prefill_tokens"],
                 cached=timing["prefill_cached_tokens"], output=reply["usage"]["completion_tokens"],
                 finish=choice["finish_reason"], ttft_ms=timing["ttft_ms"],

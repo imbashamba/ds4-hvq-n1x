@@ -72,6 +72,7 @@ function Get-HvqLaunchSettings {
         DS41_N1X_PREFETCH = '1'
         DS41_N1X_GRAPH_REUSE = '1'
         DS41_N1X_VERIFY_TRIAL = 'recover'  # Correct a stale capture sample after repeated single-token steps.
+        DS41_N1X_COPY_RETRY = '1'  # Verify matching parts of the previous reply on greedy retries.
         DS41_N1X_SUFFIX = '1'
         DS41_N1X_VQ_STAGE = '1'
         DS41_N1X_VQ_GROUPS = '1'

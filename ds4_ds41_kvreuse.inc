@@ -152,14 +152,17 @@ typedef struct { int32_t *ids; uint32_t n, cap; } v41_turn_ids;
 
 static void v41_turn_ids_add(v41_turn_ids *t, const int32_t *ids, uint32_t n) {
     if (!n) return;
-    if (t->n + n > t->cap) {   /* speculation commits up to a block a round, and n_predict is no bound */
-        const uint32_t cap = t->n + n + 64u;
-        int32_t *grown = xmalloc((size_t)cap * 4);
-        if (t->n) { memcpy(grown, t->ids, (size_t)t->n * 4); }
-        free(t->ids);
-        t->ids = grown; t->cap = cap;
+    /* Grow with committed rows. A final accepted block can exceed n_predict. */
+    const uint64_t need = (uint64_t)t->n + n;
+    if (need > t->cap) {
+        const uint64_t limit = SIZE_MAX / sizeof(*ids) < UINT32_MAX ? SIZE_MAX / sizeof(*ids) : UINT32_MAX;
+        if (need > limit) ds4_die("turn history too large");
+        const uint64_t doubled = t->cap ? 2ull * t->cap : 64u;
+        const uint64_t cap = doubled < need || doubled > limit ? need : doubled;
+        t->ids = xrealloc(t->ids, (size_t)cap * sizeof(*ids));
+        t->cap = (uint32_t)cap;
     }
-    memcpy(t->ids + t->n, ids, (size_t)n * 4);
+    memcpy(t->ids + t->n, ids, (size_t)n * sizeof(*ids));
     t->n += n;
 }
 

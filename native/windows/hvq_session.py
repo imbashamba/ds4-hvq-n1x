@@ -42,11 +42,22 @@ def print_row(**row):
     print(json.dumps(row), flush=True)
 
 
-def exchange(endpoint, model, messages, case, limit=192, tools=None, *, record=print_row):
+def token_digest(reply):
+    ids = reply["token_ids"]
+    count = reply["usage"]["completion_tokens"]
+    if (not ids or len(ids) != count + int(reply["choices"][0]["finish_reason"] == "stop" and ids[-1] == 1)
+            or any(type(token) is not int or not 0 <= token < 129280 for token in ids)):
+        raise ValueError("Incomplete output token IDs")
+    return hashlib.sha256(json.dumps(ids).encode()).hexdigest()
+
+
+def exchange(endpoint, model, messages, case, limit=192, tools=None, *, record=print_row, token_hash=False):
     body = dict(model=model, messages=messages, temperature=0,
                 reasoning_effort="none", max_tokens=limit)
     if tools:
         body["tools"] = tools
+    if token_hash:
+        body["return_token_ids"] = True
     request = Request(endpoint.rstrip("/") + "/v1/chat/completions",
                       json.dumps(body).encode(), {"Content-Type": "application/json"})
     start = time.perf_counter()
@@ -64,18 +75,24 @@ def exchange(endpoint, model, messages, case, limit=192, tools=None, *, record=p
                output=usage["completion_tokens"], finish=choice["finish_reason"],
                ttft_ms=timing["ttft_ms"], prefill_tok_s=timing.get("prefill_tok_s"),
                decode_tok_s=timing.get("decode_tok_s"), tok_per_step=timing.get("tok_per_step"))
+    if token_hash:
+        row["token_sha256"] = token_digest(reply)
     if not tools:
         answer = choice["message"]["content"]
         row["answer"] = answer if len(answer) < 64 else hashlib.sha256(answer.encode()).hexdigest()
     record(**row)
     if case == "boundary" and not row["prompt"] < MIN_PROMPT < row["prompt"] + row["output"]:
         raise ValueError("Expected decode to cross the 16K graph boundary")
-    if tools and case != "read" and row["prompt"] < MIN_PROMPT:
-        raise ValueError(f"Short coding context {row['prompt']}")
     return choice
 
 
-def run(endpoint, model, *, record=print_row):
+def run(endpoint, model, *, record=print_row, token_hash=False):
+    def coding_record(**row):
+        record(**row)
+        if row["case"] != "read" and row["prompt"] < MIN_PROMPT:
+            raise ValueError(f"Short coding context {row['prompt']}")
+
+    send = partial(exchange, endpoint, model, tools=TOOLS, record=coding_record, token_hash=token_hash)
     messages = [dict(role="user", content=(
         f"Fix free_shipping in {FILE}. Orders of exactly 50 must qualify. "
         "Read the file, then edit only the return statement, then use bash to run "
@@ -85,7 +102,7 @@ def run(endpoint, model, *, record=print_row):
     current = original
     ids = set()
     for case, name in [("read", "read"), ("edit", "edit"), ("retry", "edit"), ("test", "bash")]:
-        choice = exchange(endpoint, model, messages, case, tools=TOOLS, record=record)
+        choice = send(messages, case)
         msg = choice["message"]
         calls = msg.get("tool_calls") or []
         if choice["finish_reason"] != "tool_calls" or len(calls) != 1:
@@ -115,7 +132,7 @@ def run(endpoint, model, *, record=print_row):
                 raise ValueError(f"Unexpected test invocation {args}")
             result = "3 passed. Test run ID: 85371."
         messages.extend([msg, dict(role="tool", tool_call_id=call["id"], content=result)])
-    choice = exchange(endpoint, model, messages, "summary", tools=TOOLS, record=record)
+    choice = send(messages, "summary")
     if choice["finish_reason"] != "stop" or choice["message"]["content"].strip() != "85371":
         raise ValueError(f"Incorrect run ID {choice}")
 

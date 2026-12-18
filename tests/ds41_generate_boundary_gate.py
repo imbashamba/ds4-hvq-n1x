@@ -64,7 +64,8 @@ def main() -> int:
         groups = {
             "ds41_boundary_sched.inc": (draft_path, draft, ["v41_sched_sigmoid", "v41_sched_observe",
                                                            "v41_sched_cost", "v41_sched_draft_cost",
-                                                           "v41_sched_recover", "v41_sched_fit", "v41_draft_pick_k"]),
+                                                           "v41_sched_recover", "v41_sched_fit", "v41_draft_pick_k",
+                                                           "v41_retry_source", "v41_retry_next"]),
             "ds41_boundary_alloc.inc": (forward_path, forward, ["v41_cost_start", "v41_scratch_bytes",
                                                                "v41_alloc_scratch", "v41_clear_window", "v41_state_alloc"]),
             "ds41_boundary_feed.inc": (forward_path, forward, ["v41_gen_cap", "v41_feed_cap", "v41_request_ctx", "v41_feed_tramp", "v41_feed_wait_tramp", "v41_feed_next_tramp", "ds4_v41_feed_close", "ds4_v41_feed_open"]),

@@ -1,0 +1,109 @@
+# RTX Spark N1X on Windows 11 ARM64
+
+Use the `n1x` branch. The [Quick start](../../README.md#quick-start) runs
+DeepSeek V4.1 Flash 1214 hVQ locally. The [Windows build](build.ps1)
+targets native ARM64 and CUDA `sm_121a`. It runs directly in PowerShell.
+
+## Build prerequisites
+
+| Component | What to install |
+|---|---|
+| Windows and GPU | Windows 11 ARM64 on RTX Spark N1X with its NVIDIA driver. Check the GPU with `nvidia-smi`. |
+| Shell and Git | ARM64 PowerShell 7 (`pwsh`) and Git on PATH. Use a short checkout path to leave room for nested build directories. |
+| Visual Studio | Desktop development with C++, ARM64 MSVC tools, Windows SDK, C++ Clang tools for Windows (LLVM), C++ CMake tools for Windows (CMake and Ninja), and vcpkg. Install these in the same VS instance. |
+| CUDA | [CUDA Toolkit](https://developer.nvidia.com/cuda-downloads) **13.5 for Windows ARM64**, including NVCC, headers, cuBLAS and the runtime. Point `CUDA_PATH` at the toolkit root. Check the architecture-specific paths below. |
+| Rust | Native `aarch64-pc-windows-msvc` compiler and Cargo. With rustup, use the [repository toolchain](../../rust-toolchain.toml) from the checkout. |
+
+The test machine ran Windows 11 26H1 (build 28000), NVIDIA driver
+621.47, CUDA 13.5.79, Visual Studio 18, PowerShell 7.7.1 and standalone
+Rust 1.100.1. These are observed versions. The repository pins Rust
+1.100.0 for rustup.
+
+### Check the installation
+
+From the repository root in ARM64 PowerShell 7, check the host, driver
+and toolkit. The CUDA version in the driver banner alone does not verify
+which compiler the build will use.
+
+```powershell
+[System.Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture
+git --version
+rustc -Vv
+cargo --version
+nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+if (!$env:CUDA_PATH) { throw 'Set CUDA_PATH to the ARM64 CUDA 13.5 toolkit root' }
+& "$env:CUDA_PATH\bin\nvcc.exe" --version
+foreach ($file in 'include\cuda.h','bin\arm64','lib\arm64\cuda.lib','lib\arm64\cudart.lib','lib\arm64\cublas.lib') {
+    if (!(Test-Path (Join-Path $env:CUDA_PATH $file))) { throw "Missing CUDA component $file" }
+}
+```
+
+Expect `Arm64`, a Rust host of `aarch64-pc-windows-msvc`, an RTX Spark
+N1X GPU and NVCC release 13.5. The following check locates the same VS
+installation as the build. CMake and Ninja can live inside Visual Studio.
+
+```powershell
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+$vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.ARM64 -property installationPath
+if (!$vs) { throw 'Install the Visual Studio ARM64 C++ tools' }
+$tools = 'Common7\IDE\CommonExtensions\Microsoft\CMake'
+foreach ($file in 'VC\Auxiliary\Build\vcvarsarm64.bat','VC\Tools\Llvm\ARM64\bin\clang.exe',
+                  'VC\Tools\Llvm\ARM64\bin\clang-cl.exe','VC\vcpkg\vcpkg.exe',
+                  "$tools\CMake\bin\cmake.exe","$tools\Ninja\ninja.exe") {
+    if (!(Test-Path (Join-Path $vs $file))) { throw "Missing Visual Studio component $file" }
+}
+```
+
+## Build and smoke test
+
+```powershell
+.\native\windows\build.ps1 -Smoke
+```
+
+The script loads the ARM64 developer environment and installs
+[`mman` and `pthreads`](vcpkg.json) for `arm64-windows`. Allow network
+access on the first build for Cargo, vcpkg and the [pinned llama.cpp
+source](update-llama-source.ps1) used by the [separate GGUF helper](build-gguf.ps1).
+The smoke checks exercise the hosts, shard mapping and CUDA VQ kernels
+with repository fixtures. They require no checkpoint.
+
+The release binaries are `target\n1x\ds4.exe`, `ds4-server.exe` and
+`ds4-bench.exe`. The hVQ launcher runs **ds4-server.exe** directly.
+Keep the generated DLLs beside the executables. Use a full build after
+changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
+
+## Run prerequisites
+
+Use the ARM64 CUDA runtime and cuBLAS under `$env:CUDA_PATH\bin\arm64`,
+the ARM64 MSVC runtime and the generated DLLs in `target\n1x`.
+The [launcher](../../ds4-n1x.ps1) adds the CUDA directory to the child
+process's PATH. To check the executable directly in the current shell, run
+
+```powershell
+$env:Path = "$env:CUDA_PATH\bin\arm64;$env:Path"
+.\target\n1x\ds4-server.exe --version
+```
+
+The [four assembled 1214 files](../../README.md#deepseek-v41-flash-1214-hvq)
+occupy about **296 GiB** on disk. Allow additional space for the build
+and any unassembled parts. Keep the Engram shards on fast local storage.
+Compare the [published sizes and SHA-256 values](../../docs/evidence/experiments/deepseek41-1214-spark-2026-12-15.md#artifact)
+if you have other checkpoints with the same filenames.
+
+The measured system has 128 GB of unified memory and a 96 GiB GPU
+partition. The base file alone is 105.8 GiB. Close other large consumers
+before launch and leave room for Windows, KV state and CUDA workspaces.
+Engram reads come from disk and the Windows file cache. A prompt can run
+out of memory well below the checkpoint's maximum length.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| NVCC or the linker cannot find CUDA | Check `CUDA_PATH`, the ARM64 import libraries and the SDK above. Reopen PowerShell after installing tools. |
+| Server exits before discovery | Inspect `target\n1x\ds41f-1214-hVQ.stderr.log`, the four model files, free memory and port 8081. |
+| Wrong model in the client | Compare `(Invoke-RestMethod http://127.0.0.1:8081/v1/models).data.id` with `DeepSeek-V4.1-Flash-1214-hVQ`. Pass the full profile on start and select that model in OpenCode. |
+| Slow first response | Time startup and the first real prompt separately. Deferred loading and a full prefill can both add latency. Compare with an exact resend using `bench`. |
+
+See [hVQ settings](hvq-settings.md), [benchmark instructions](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/README.md#reproduction)
+and the [older Windows profiles](../../docs/evidence/experiments/n1x-legacy-profiles.md).

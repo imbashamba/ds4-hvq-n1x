@@ -789,6 +789,6 @@ extern "C" int ds4_gpu_v41_sparse_attn_tensor(ds4_gpu_tensor *o, const ds4_gpu_t
     v41_sparse_attn_kernel<<<dim3(n_tok, n_head / V41_ATTN_HEADS_PER_BLOCK), V41_ATTN_HEADS_PER_BLOCK * 16u, 0, ds4_current_stream()>>>(
         (float *)o->ptr, (const float *)q->ptr, (const float *)kv_win->ptr,
         kv_comp ? (const uint8_t *)kv_comp->ptr : NULL, idx ? (const int32_t *)idx->ptr : NULL, sink, pos0, window, ng,
-        (kv_comp && idx) ? topk : 0u, n_head, head_dim, scale, full_block ? n_tok : 0u, ring ? 1u : 0u, win_lo);
+        (kv_comp && idx) ? topk : 0u, n_head, scale, full_block ? n_tok : 0u, ring ? 1u : 0u, win_lo);
     return cuda_ok(cudaGetLastError(), "v41 sparse attn");
 }

@@ -1,5 +1,8 @@
 # DeepSeek V4.1 Flash 1214 hVQ on Windows ARM64
 
+For the December 17 build, see the [five-point N1X comparison](dec17.md).
+The chart below covers the earlier sweep and two historical GB10 runs.
+
 On December 16, 2026, one RTX Spark N1X running `da5ff387` completed a
 32-point full-prefill sweep and a separate two-hour endurance test.
 The sweep averaged **675.70 prefill and 19.51 decode tokens/s**. Long
@@ -36,45 +39,19 @@ Those workloads have different prompts and decoding settings.
 The [N1X reproduction](serving.md) matches the retrieval length and
 request mix with fixed local inputs. It also tests FP8 and Engram
 readers separately on the same novel excerpt.
-The [CUDA graph comparison](graphs.md) separates direct verification,
-first launches and replays on repeated short requests.
-The [follow-up trials](graph-reuse.md) measure verification width changes
-and retaining a workspace between requests. The [launcher comparison](graph-reuse.md#combined-launcher-defaults)
-tests guarded reuse and Engram prefetch together on 18 requests.
-The [VQ verification trial](verification.md) measures shared BF16
-inputs in isolated CUDA kernels and a 17-request server workload.
-The [grouping comparison](verification.md#grouped-verification-on-n1x)
-tests parallel expert grouping and staged down projections on 48 requests.
-The [short-context indexer trial](indexer.md) checks a direct visible
-index fill against the scored path through both compression cutoffs.
-The [shared selector](indexer.md#parallel-block-and-token-selection)
-uses a common tie rule for blocks and tokens and checks 8K, 32K and
-64K against the previous server.
-The [streaming trial](stream.md) measures client-visible gaps and checks
-the tool-call fix at seven token budgets, including a mid-call disconnect.
-The [BF16 prefill trials](prefill.md) compare weight layouts and
-overlapping the next prompt block's Engram reads with GPU work.
-The [cached-turn trials](prefill.md#adaptive-sizing) measure temporary
-buffer sizes from exact resend through 2,048 new tokens.
-The [startup trials](startup.md) compare a short warmup and queued
-weight reads from process launch to the first useful 8K token.
-The [attention reuse trial](attention.md) covers a 512 MiB pair,
-low-memory release, idle expiry and short-to-long transitions.
-The [text admission check](admission.md) covers cold and cached requests,
-cold fallback and a 262K context sizing estimate.
-The [DSpark verification study](pricing.md) compares predicted batch
-costs with measured decode times in both run orders.
-The [untraced comparison](pricing.md#follow-up-without-diagnostics)
-tests the same cost adjustment with HTTP token IDs and reversed prompts.
-The [guarded recovery trial](recovery.md) checks a one-time correction
-after repeated single-token rounds across 16 cold launches.
-The [Engram demand trace](demand.md) compares four and eight readers,
-cache hits, host waits and volume reads across 72 requests.
-The [message prefix comparison](message.md) measures first-token
-latency after changing the requested file, instructions and tool schema.
-The [clock comparison](prefill.md#gpu-clocks-on-full-appends) checks
-64 full appends after short and full turns. A [2,100 MHz repeat](prefill.md#temporary-2100-mhz-target)
-adds 32 full appends with closely matched sustained clocks.
+
+## Follow-up experiments on N1X
+
+| Question | Measurements |
+|---|---|
+| How soon can I start working? | [Startup](startup.md), [streaming gaps and tool calls](stream.md), [text admission and memory](admission.md) |
+| What helps repeated prompts? | [Prefix changes](message.md), [cached buffer sizing](prefill.md#adaptive-sizing), [9-63 new tokens](attention-band.md), [verified retries](retry.md) |
+| What limits prefill? | [BF16 and Engram prefetch](prefill.md), [GPU clocks](prefill.md#gpu-clocks-on-full-appends), [2,100 MHz repeat](prefill.md#temporary-2100-mhz-target), [Engram reads](demand.md) |
+| Can the server retain workspaces? | [Graph capture and replay](graphs.md), [workspace reuse](graph-reuse.md), [combined defaults](graph-reuse.md#combined-launcher-defaults), [attention buffers](attention.md) |
+| What affects expert and index selection? | [VQ verification](verification.md), [expert grouping](verification.md#grouped-verification-on-n1x), [indexer](indexer.md), [shared selection](indexer.md#parallel-block-and-token-selection) |
+| How does DSpark choose verification width? | [Batch costs](pricing.md), [untraced comparison](pricing.md#follow-up-without-diagnostics), [recovery](recovery.md) |
+
+## Selected points from December 16
 
 Each pair below gives N1X 1214 first and the GB10 1017 hVQ median second.
 The nominal sizes refer to target lengths before tokenization.
@@ -146,7 +123,7 @@ completed their workloads. Neither triggered the 2 GiB stop threshold.
 ## Reproduction
 
 Use the [1214 files](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#artifact)
-with the Windows ARM64 Rust/CUDA release. This run used CUDA 13.5 and
+with the [Windows ARM64 Rust/CUDA release](../../../native/windows/README.md). This run used CUDA 13.5 and
 driver 621.47. With Python, psutil and nvidia-smi available, run from
 the repository root with the GPU and port 8081 free. Use a new output
 directory for each run. The [driver](../../../native/windows/hvq_benchmark.py)

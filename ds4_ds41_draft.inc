@@ -570,6 +570,42 @@ static void v41_sched_cost(v41_sched *s, uint32_t n_rows, double ms) {
 static void v41_sched_draft_cost(v41_sched *s, double ms) { if (s && ms > 0.0) { s->draft_ms += ms; s->draft_n++; } }
 
 #ifdef _WIN32
+/* Greedy retry experiment. Borrow only a complete previous assistant
+ * reply from this prompt, with the same two-token generation header.
+ * Bound the search independently of the total context. */
+static const int *v41_retry_source(const int *prompt, uint32_t n, int assistant, int eos, uint32_t *length) {
+    *length = 0;
+    if (n < 5 || assistant < 0 || eos < 0 || prompt[n - 2] != assistant) return NULL;
+    const uint32_t floor = n > 2048 ? n - 2048 : 0;
+    for (uint32_t i = n - 2; i > floor;) {
+        if (prompt[--i] != assistant) continue;
+        if (prompt[i + 1] != prompt[n - 1]) return NULL;
+        for (uint32_t j = i + 2; j < n - 2; j++) {
+            if (prompt[j] == eos) {
+                *length = j - i - 1;  /* EOS is also a verifiable proposal. */
+                return prompt + i + 2;
+            }
+        }
+        break;
+    }
+    return NULL;
+}
+
+static const int *v41_retry_next(const int *source, uint32_t length, const v41_turn_ids *turn,
+                                 int next, uint32_t width, uint32_t budget, bool copying, bool *corrected) {
+    const uint32_t n = turn->n;
+    if (n < 15 || n >= length || width >= length - n || n >= budget || width >= budget - n) return NULL;
+    if (!copying && memcmp(source, turn->ids, n * sizeof(int32_t))) return NULL;
+    /* After a long match, allow one substitution. The target supplies
+     * the replacement, then checks the following block at the same offset.
+     * A second difference (including a shifted suffix) ends the attempt. */
+    if (source[n] != next) {
+        if (!copying || n < 32 || *corrected) return NULL;
+        *corrected = true;
+    }
+    return source + n + 1;
+}
+
 /* A costly first capture can keep the fitted slope high enough to
  * prevent another wide sample. Adjust that sample once, only after
  * sustained single-row decisions and only if capture cost a full step. */
@@ -831,6 +867,15 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
      * emit sites: a round commits every accepted row, an earned-token break
      * emits fewer. */
     v41_turn_ids turn = {NULL, 0, 0};
+#ifdef _WIN32
+    uint32_t retry_len = 0, copy_rounds = 0, copy_accepted = 0;
+    bool corrected = false;
+    const char *retry_mode = spec && greedy_text && !verify_k && !use_bins && !measure
+        ? getenv("DS41_N1X_COPY_RETRY") : NULL;
+    const int *retry = retry_mode && !strcmp(retry_mode, "1")
+        ? v41_retry_source(prompt, np, ds4_token_assistant(e), ds4_token_eos(e), &retry_len) : NULL;
+    const int *copy_next = NULL;
+#endif
     do {
         if (!am) break;
         /* --emit-trace prints the prompt too (`[ptok] <pos> <id>`): the prompt
@@ -987,6 +1032,12 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             draft_inflight = false;
             if (draft_r == 1 && !v41_draft_wait(&dr)) { rc = 1; break; }
             const bool drafted = draft_r != 0;
+#ifdef _WIN32
+            if (copy_next) {
+                k = dr.block;
+                memcpy(batch + 1, copy_next, k * sizeof(int32_t));
+            }
+#endif
             if (drafted) {
                 uint32_t use = (uint32_t)verify_k;
 #ifdef _WIN32
@@ -1108,6 +1159,12 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             }
             uint32_t a = 0;
             while (a < k && want[a] == batch[a + 1u]) a++;   /* accept the longest matching prefix */
+#ifdef _WIN32
+            if (copy_next) {
+                copy_rounds++;
+                copy_accepted += a;
+            }
+#endif
             /* Observe the first position every drafted round (k=0 included), or
              * the calibration deadlocks at rho=0 (core_draft_sched.c:33). */
             if (drafted && !verify_k) v41_sched_observe(&cal, dr.host_conf, k ? (a >= 1u) : (want[0] == dr.host_ids[1]));
@@ -1151,6 +1208,21 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
              * consume a token beyond it and the accepted prefix. */
             bool cont = spec && produced + a + 1u < (uint32_t)n_predict && tok_next != ds4_token_eos(e) && st.n_past + 1 <= st.ctx;
             for (uint32_t i = 0; cont && i < a; i++) if (batch[i + 1u] == ds4_token_eos(e)) cont = false;
+#ifdef _WIN32
+            /* Keep the same verification and rollback path. Mark the draft
+             * as handled with no graph in flight. On a miss the normal
+             * drafter tops up its window from the committed target rows. */
+            if (cont && retry && turn.n >= 15) {
+                copy_next = v41_retry_next(retry, retry_len, &turn, tok_next, dr.block,
+                                           (uint32_t)n_predict, copy_rounds != 0, &corrected);
+                if (!copy_next) retry = NULL;
+            } else copy_next = NULL;
+            if (copy_next) {
+                t_dl0 = now_sec();
+                draft_r = 0;
+                draft_inflight = true;
+            } else
+#endif
             if (cont) {
                 t_dl0 = now_sec(); dr.t_launched = 0.0;
                 draft_r = v41_draft_launch(e, &st, &dr, (int32_t)tok_next, st.n_past - 1u);
@@ -1180,6 +1252,11 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         }
         if (draft_inflight && draft_r == 1 && !v41_draft_wait(&dr)) rc = 1;   /* the loop stopped with a draft in flight (emit stop / cap): drain before free */
         /* The engine's summary (core_v41_api.c:393-411). */
+#ifdef _WIN32
+        if (retry_mode && !strcmp(retry_mode, "1"))
+            fprintf(stderr, "[retry] source=%u rounds=%u offered=%u accepted=%u\n",
+                    retry_len, copy_rounds, copy_rounds * dr.block, copy_accepted);
+#endif
         if (spec_rounds) {
             g_v41_last_spec_rounds = (int)spec_rounds;
             g_v41_last_spec_off = (int)spec_off;
