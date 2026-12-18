@@ -72,6 +72,30 @@ The release binaries are `target\n1x\ds4.exe`, `ds4-server.exe` and
 Keep the generated DLLs beside the executables. Use a full build after
 changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
 
+## 1214 hVQ performance settings
+
+`.\ds4-n1x.ps1 start -Profile ds41f` enables the specialized Q4_K
+pipeline and paired conversion of weights already stored in FP8.
+Together they raised [median HTTP decode](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md)
+from 29.15 to 30.10 tok/s with automatic DSpark. Set
+`DS41_N1X_Q4K_PIPE=0` and `DS41_N1X_FP8_PAIR=0` before a fresh start
+to reproduce the control. Each switch also works independently.
+
+Use `-DSparkVerify 3` to compare the mixed-workload result of
+37.40 tok/s. Automatic was fastest on tool calls at 52.25 tok/s.
+Run `pwsh -NoProfile -File native/windows/test-hvq-launch.ps1` in a
+source checkout to check defaults and overrides without loading weights.
+
+Expert prefill has a separate precision setting. Set both variables in
+PowerShell before starting the server. Compare the two aligned rows to
+isolate precision. FP8 prefill can change generated text.
+
+| Prefill | `$env:DS41_N1X_STREAM_VQ` | `$env:DS4_DS41_VQ_FP8` |
+|---|---:|---:|
+| Flat BF16 (default) | 0 | 0 |
+| Aligned BF16 | 1 | 0 |
+| FP8 on eligible aligned layers | 1 | 1 |
+
 For a [standalone 1214 hVQ sweep](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/README.md),
 stop the server and run `ds4-bench.exe` with `--prompt-file` and
 `--engram-dir`. It measures full prefill at each size. The launcher's

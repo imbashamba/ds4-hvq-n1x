@@ -67,10 +67,10 @@ overrides used in the measurement.
 
 ## Reproduce the workload
 
-Rebuild `ds4-bench` with this branch's fix. The Windows ARM64 binary
-from `0.1.6-hvq-n1x` loaded 1214 hVQ but exited with exception
+Use the fixed `ds4-bench` from this branch. The Windows ARM64 binary
+in the original `0.1.6-hvq-n1x` ZIP loaded 1214 hVQ but exited with exception
 `0xC0000005` before its first row. Its SHA-256 matched the executable
-in the published archive, `8d416cc998f710a4c30bcfd20b3a133730dab3483d0dada30fdb80199c212dec`.
+in that archive, `8d416cc998f710a4c30bcfd20b3a133730dab3483d0dada30fdb80199c212dec`.
 The separate launcher HTTP benchmark uses `ds4-server`.
 DeepSeek V4.1 requires the native one-shot generator and host
 Engram feed. The [benchmark](../../../crates/ds4-cli/src/bench.rs)

@@ -1,10 +1,10 @@
 # N1X and GB10 serving gap on 1214 hVQ
 
-**DSpark verification is the strongest measured decode lead on this
-N1X.** Restricting the verifier to three proposals improved the mixed
-workload in both orders. It helped short arithmetic answers most.
-Keep automatic verification as the general default pending a broader
-workload test. The change can alter sampled replies.
+The [current N1X serving comparison](decode.md#full-serving-results)
+measured **30.10 tok/s** with automatic DSpark and **37.40 tok/s** with
+three proposals. Automatic performed best on tools. The controls below
+isolate verification width on an earlier build. Upstream's 43.7 tok/s
+uses a different request mix.
 
 The [greedy width comparison](width.md) isolates a separate cost.
 At 8K, moving from three proposals to five saved one verification

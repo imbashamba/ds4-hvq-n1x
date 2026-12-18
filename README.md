@@ -50,7 +50,7 @@ memory-intensive applications before starting.
 ### 3. Start the server and ask a question
 
 Use `ds41f` or `ds41f-1214-hVQ` for 1214 hVQ. Omitting `-Profile` on start selects Qwen.
-Pass `-ReasoningEffort 90` on `run` only. The original `0.1.6-hvq-n1x` ZIP requires the full hVQ name.
+Pass `-ReasoningEffort 90` on `run` only. The full profile name also works with older ZIPs.
 
 ```powershell
 $hvq = 'ds41f-1214-hVQ'
@@ -107,6 +107,28 @@ When finished, stop the server in the same PowerShell session.
 
 ### RTX Spark N1X · Windows 11 ARM64 · 1214 hVQ
 
+The default launcher uses automatic DSpark and BF16 expert prefill.
+The [HTTP comparison](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md)
+measured **30.10 tok/s** median decode with the new Q4_K pipeline and
+paired FP8 weight conversion, up from **29.15 tok/s** with both disabled.
+Each configuration ran the same 44 requests twice on AC.
+
+| DSpark proposals | Mixed median | Arithmetic | Tool calls | General replies |
+|---|---:|---:|---:|---:|
+| Automatic (default) | 30.10 | 27.90 | **52.25** | 29.80 |
+| Two | 37.20 | **36.30** | 46.20 | 28.80 |
+| Three | **37.40** | 34.55 | 50.25 | **30.95** |
+
+Rates are median decode tokens per second. Arithmetic accounts for
+24 of 44 requests. Keep automatic for tool-heavy sessions. To try the
+fastest setting on this mix, start a fresh server with
+`.\ds4-n1x.ps1 start -Profile ds41f -DSparkVerify 3`. Sampled replies
+can change with the width. The [GB10 report comparison](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/gap.md)
+uses different prompts and cannot isolate a Windows performance penalty.
+
+### Uncached context sweep
+
+This earlier sweep predates the two decode optimizations above.
 Time to first token was **7.12 s at 8K** and **52.84 s at 64K**.
 The [4K–64K sweep](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md)
 used one request per size, with no cached input. Each request generated
