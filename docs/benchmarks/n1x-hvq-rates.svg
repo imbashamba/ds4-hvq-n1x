@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 322" width="960" height="322" role="img" aria-labelledby="title desc">
+  <title id="title">RTX Spark N1X · DeepSeek V4.1 Flash 1214 hVQ</title>
+  <desc id="desc">Single-stream prefill and decode in tokens per second on Windows 11 ARM64. 4268 input tokens, 980.2 prefill and 28.1 decode. 8449 input tokens, 1188.8 prefill and 27.2 decode. 16546 input tokens, 1239 prefill and 27.2 decode. 32749 input tokens, 1223.6 prefill and 26.4 decode. 66608 input tokens, 1262.5 prefill and 24.8 decode.</desc>
+  <rect width="960" height="322" fill="#f8fafc" rx="12"/>
+  <g font-family="Segoe UI, Arial, sans-serif" fill="#12263d">
+    <text x="26" y="36" font-size="23" font-weight="700">RTX Spark N1X · 1214 hVQ</text>
+    <text x="935" y="35" text-anchor="end" font-size="17" fill="#41536b">Windows 11 ARM64 · 128 output tokens · no prefix reuse</text>
+    <path d="M24 56H936" stroke="#c1ccda"/>
+    <g font-size="18" font-weight="600">
+      <text x="26" y="87">Target</text>
+      <text x="126" y="87">Prefill · tokens/s</text>
+      <text x="562" y="87">Decode · tokens/s</text>
+    </g>
+    <g transform="translate(0 108)" font-size="17" font-weight="600">
+      <text x="26" y="17">4K</text>
+      <rect x="126" width="241" height="21" rx="3" fill="#00776d"/>
+      <text x="375" y="17">980.2</text>
+      <rect x="562" width="281" height="21" rx="3" fill="#375989"/>
+      <text x="851" y="17">28.1</text>
+    </g>
+    <g transform="translate(0 150)" font-size="17" font-weight="600">
+      <text x="26" y="17">8K</text>
+      <rect x="126" width="293" height="21" rx="3" fill="#00776d"/>
+      <text x="427" y="17">1188.8</text>
+      <rect x="562" width="272" height="21" rx="3" fill="#375989"/>
+      <text x="842" y="17">27.2</text>
+    </g>
+    <g transform="translate(0 192)" font-size="17" font-weight="600">
+      <text x="26" y="17">16K</text>
+      <rect x="126" width="305" height="21" rx="3" fill="#00776d"/>
+      <text x="439" y="17">1239.0</text>
+      <rect x="562" width="272" height="21" rx="3" fill="#375989"/>
+      <text x="842" y="17">27.2</text>
+    </g>
+    <g transform="translate(0 234)" font-size="17" font-weight="600">
+      <text x="26" y="17">32K</text>
+      <rect x="126" width="301" height="21" rx="3" fill="#00776d"/>
+      <text x="435" y="17">1223.6</text>
+      <rect x="562" width="264" height="21" rx="3" fill="#375989"/>
+      <text x="834" y="17">26.4</text>
+    </g>
+    <g transform="translate(0 276)" font-size="17" font-weight="600">
+      <text x="26" y="17">64K</text>
+      <rect x="126" width="311" height="21" rx="3" fill="#00776d"/>
+      <text x="445" y="17">1262.5</text>
+      <rect x="562" width="248" height="21" rx="3" fill="#375989"/>
+      <text x="818" y="17">24.8</text>
+    </g>
+  </g>
+</svg>

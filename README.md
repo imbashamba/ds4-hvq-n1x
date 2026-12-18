@@ -97,16 +97,12 @@ When finished, stop the server in the same PowerShell session.
 
 ### RTX Spark N1X · Windows 11 ARM64 · 1214 hVQ
 
-At 8K, time to first token fell from **11.81 s to 7.12 s** between
-the December 16 and 17 builds. At 64K it fell from **100.74 s to
-52.84 s**. Each run processed the entire prompt with zero cached tokens.
+Time to first token was **7.12 s at 8K** and **52.84 s at 64K**.
+The [4K–64K sweep](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md)
+used one request per size, with no cached input. Each request generated
+128 tokens on a single stream using greedy decoding with reasoning off.
 
-![N1X 1214 hVQ prefill and decode rates for five prompt sizes on December 16 and 17, 2026](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/n1x-rates.svg)
-
-The [five-point comparison](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md)
-uses the same novel excerpts, one stream, greedy decoding and 128 output
-tokens. Each bar represents one request. Both the engine and settings
-changed between runs. The numbers below come from the December 17 run.
+![N1X 1214 hVQ prefill and decode rates from 4K to 64K](docs/benchmarks/n1x-hvq-rates.svg)
 
 | Target | Input tokens | Prefill tok/s | Decode tok/s | First token | Total time |
 |---|---:|---:|---:|---:|---:|
@@ -128,17 +124,15 @@ Both use the 1214 checkpoint and DSpark. MiaAI runs TensorFold with
 EXL3 at 1.55 bits per weight. The engines, quantization, prompts and sampling
 differ, so these results cannot isolate a GPU or operating system effect.
 
-### Startup, follow-ups and endurance
+### Startup and cached follow-ups
 
 | N1X measurement | Result |
 |---|---|
-| [December 17 server launch](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md) | 18.65 s from process launch to model discovery, before the first prompt |
-| [Cached coding session](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/attention-band.md) | Three follow-ups averaged 264 ms to first token, down from 417 ms in a separate CUDA comparison |
-| [December 16 endurance run](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/README.md#two-hour-run) | 798 requests in two hours with no recorded errors. Median 8K retrieval took 8.72 s and an exact resend took 0.55 s. |
+| [Server launch](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md) | 18.65 s from process launch to model discovery, before the first prompt |
+| [Cached coding session](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/attention-band.md) | Three follow-ups averaged 264 ms to first token |
 
 For the same hVQ artifact on Linux GB10, see the [24K retrieval and sampling comparison](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/serving.md).
-The [earlier 2K–64K sweep](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/README.md)
-also includes historical 1017 measurements. See the [release checklist](docs/releases/v0.1.6-ds41f-1214-hvq-todo.md)
+See the [release checklist](docs/releases/v0.1.6-ds41f-1214-hvq-todo.md)
 for remaining validation.
 
 ## Supported hardware and backends
