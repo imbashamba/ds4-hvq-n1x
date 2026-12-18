@@ -17,6 +17,15 @@ counting. The same automatic merge changed from 29.4 to 44.8 tokens/s
 as Engram read time fell. Record I/O alongside acceptance and compare
 answer hashes. [N1X option measurements](../../evidence/experiments/n1x-1214-hvq.md#option-measurements)
 
+A recursive predictor can keep its own cache current by appending
+(target hidden at t, embedding at t+1) pairs during prefill and verify.
+Only project the predictor's K/V and index keys for those pairs. Draft
+queries require the full block. On NemoChonk, two proposals raised
+profiled 4K decode from 17.61 to 31.49 tok/s. The 228-position comparison
+changed nine top choices versus ten for the arithmetic control.
+See `cuda/nemochonk_mtp.cuh`, `ds4 --serving-check` and the
+[GB10 results](../../evidence/campaigns/2026-12/nemochonk-optimization.md#decode-quality-and-acceptance).
+
 On the UNCENSORED release, two drafts and 512 greedy tokens, supplying the window raised the code case from 2.667 to 2.813 tokens per cycle and 34.26 to 35.96 tok/s. Changing the tap to the final-normalized hidden row lowered acceptance on all four tested workloads. The corpus and starting frontier affect whether faster verification pays. [Prompt, release and measurements](../../evidence/campaigns/2026-10/mimo2-vq-optimization-2026-10-31.md)
 
 Xing’s single future-token head combines the current embedding with the **preceding** normalized target hidden row. Its layer cache is one position behind the target cache. A rejection must restore that hidden row, the predictor frontier and the target frontier. Test an accepted two-token block, a cut after its first token and sampled replay at the same temperature. [Xing predictor gate](../../evidence/campaigns/2026-12/xing41-gb10.md#embedded-predictor)

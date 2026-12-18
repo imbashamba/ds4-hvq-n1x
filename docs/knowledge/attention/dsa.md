@@ -60,6 +60,15 @@ On the N1X DeepSeek 1017 sparse path, skip scoring when top-k selects every comp
 
 Above 16,384 keys, the [32-head F16 indexer](../../../native/windows/ds41-index-skip.patch) combines causal visibility and the 2,048 selected eight-key blocks once per source visit. A fully hidden 32-key tile writes negative infinity before loading queries or keys. Mixed tiles still mask individual scores. Compare sorted IDs and continuation logits. The [65,536-token fixture](../../evidence/experiments/n1x-1017-ssd.md#candidate-mask-checkpoint) cut mean decode time by 2.56% and added 0.85% to prefill. `DS4_N1X_INDEX_SKIP=0` disables this default. Test appends and repeated sources with `python native/windows/test_layer_loop.py --cuda`.
 
+For full 2,048-row lists, one resident FP8 K/V pair per index and 32
+query heads, expand the selected rows in shared memory and merge four
+partial softmax results per head. On GB10 this took 180 ms across 1,152
+tiles versus 1,793 ms through a global gather and two products. The
+4K–16K prefill gain was 13–28%. Frontier KL stayed below the measured
+chunk control. Keep a gather for partial lists and evicted rows.
+See `cuda/nemochonk_flash.cuh`, `make gate-nemochonk` and the
+[NemoChonk sweep](../../evidence/campaigns/2026-12/nemochonk-optimization.md#fused-sparse-attention).
+
 At 64 queries × 131,072 candidates, ERNIE's FP8 score tile (`b410bc9c`) used packed codes directly and applied the power-of-two scales after the dot. Replay fell from 3.52 to 0.82 ms. Allowing score tiles to fill all available scratch instead lowered a real 270K append from 745.70 to 728.03 tok/s. At 270,208 candidates, shortening the reproducer tile from 155 to 16 rows raised the selector L2 hit rate from 7.7% to 80.4%. At 1M candidates split selection reduced one row from 494.6 to 64.6 µs. [Long-context score and select campaign](../../evidence/campaigns/2026-11/ernie55-optimization-2026-11-30-r2.md)
 
 DeepSeek V4.1 replay can repeat a selector only if the loop interval contains one of the artifact's index sources. For the N1X 1017 UD-IQ2_XXS artifact, replay of layers 15–18 already consumes layer 14's compressed KV and top-k on both visits. The 19–22 interval repeats layer 20's index, candidate-block selection, and compression. A first-visit reuse experiment for that range needs separate checks for selected row positions and the retained visit's KV. [Artifact metadata and replay wiring](../../evidence/experiments/n1x-layer-loop-2026-11-30.md#where-attention-reuse-could-remove-work)

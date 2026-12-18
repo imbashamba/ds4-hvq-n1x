@@ -9,6 +9,7 @@ and [model contracts](../models/README.md) for the artifact and serving defaults
 
 ### 2026-12
 
+- 2026-12-18 · [NemoChonk-Flash Preview hVQ on GB10](campaigns/2026-12/nemochonk-optimization.md)
 - 2026-12-16 · [N1X 1214 cached experts during SSD reads](experiments/n1x-1214-ready.md)
 - 2026-12-16 · [N1X 1214 tool replay and sampled code](experiments/n1x-1214-tool-replay.md)
 - 2026-12-16 · [N1X 1214 Engram lookup during prefill](experiments/n1x-1214-engram.md)
