@@ -49,8 +49,8 @@ memory-intensive applications before starting.
 
 ### 3. Start the server and ask a question
 
-Use the full profile name. Omitting `-Profile` on start selects Qwen,
-and `ds41f` selects a legacy profile.
+Use `ds41f` or `ds41f-1214-hVQ` for 1214 hVQ. Omitting `-Profile` on start selects Qwen.
+Pass `-ReasoningEffort 90` on `run` only. The original `0.1.6-hvq-n1x` ZIP requires the full hVQ name.
 
 ```powershell
 $hvq = 'ds41f-1214-hVQ'

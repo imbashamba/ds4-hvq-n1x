@@ -2,7 +2,7 @@
 # profile so strict formatting, unfinished replies and wrong values are visible.
 [CmdletBinding()]
 param(
-    [ValidateSet('ds41f','ds41f-1214','ds41f-1214-2.19')]
+    [ValidateSet('ds41f-1214','ds41f-1214-2.19')]
     [Parameter(Mandatory)][string]$Profile,
     [ValidateRange(0,2)][double]$Temperature = 0,
     [int]$Seed = 42

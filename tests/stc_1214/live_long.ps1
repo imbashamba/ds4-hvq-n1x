@@ -1,6 +1,6 @@
 # Match the native 8,192-token fixture, including the splice at token 128.
 param(
-    [ValidateSet('ds41f','ds41f-1214','ds41f-1214-2.19')][string]$Profile = 'ds41f-1214',
+    [ValidateSet('ds41f-1214','ds41f-1214-2.19')][string]$Profile = 'ds41f-1214',
     [switch]$Extended
 )
 $ErrorActionPreference='Stop'

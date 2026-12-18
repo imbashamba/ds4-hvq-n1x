@@ -24,7 +24,7 @@ $model = (Get-ChildItem -LiteralPath $modelDir -Filter '*-00001-of-*.gguf').Full
 ## Older 1214 STC profiles
 
 The experimental [1214 STC profiles](../../../native/windows/stc/README.md) read
-OhRats STC2 2.19 (`ds41f` or `ds41f-1214-2.19`) and STC-1.5
+OhRats STC2 2.19 (`ds41f-1214-2.19`) and STC-1.5
 (`ds41f-1214`) directly. Both default to one text sequence with 262,144
 positions and three embedded DSpark proposals. Replies can use the
 remaining context unless the client or launcher sets a limit. Both support
@@ -35,11 +35,11 @@ See the
 [N1X measurements and per-profile defaults](../../../native/windows/stc/README.md#n1x-cuda-changes-for-both-1214-profiles).
 
 ```powershell
-.\ds4-n1x.ps1 build -Profile ds41f
-.\ds4-n1x.ps1 start -Profile ds41f
-.\ds4-n1x.ps1 status -Profile ds41f
-.\ds4-n1x.ps1 stop -Profile ds41f
-.\ds4-n1x.ps1 bench -Profile ds41f
+.\ds4-n1x.ps1 build -Profile ds41f-1214-2.19
+.\ds4-n1x.ps1 start -Profile ds41f-1214-2.19
+.\ds4-n1x.ps1 status -Profile ds41f-1214-2.19
+.\ds4-n1x.ps1 stop -Profile ds41f-1214-2.19
+.\ds4-n1x.ps1 bench -Profile ds41f-1214-2.19
 ```
 
 Plain `status` and `stop` detect the active N1X server from this checkout.
@@ -48,7 +48,7 @@ stop the server first, then verify the new effort in `status`.
 
 ```powershell
 .\ds4-n1x.ps1 stop
-.\ds4-n1x.ps1 start -Profile ds41f -ReasoningEffort 90
+.\ds4-n1x.ps1 start -Profile ds41f-1214-2.19 -ReasoningEffort 90
 .\ds4-n1x.ps1 status
 ```
 

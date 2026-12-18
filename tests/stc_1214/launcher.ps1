@@ -82,6 +82,24 @@ try {
     if ($_.Exception.Message -notlike 'Multiple N1X servers*') { throw }
 }
 & $launcher stop -Profile ds41f-1214 | Out-Null
-& $launcher stop -Profile ds41f | Out-Null
+& $launcher stop -Profile ds41f-1214-2.19 | Out-Null
 if (($stopped -join ',') -ne '31') { throw 'Explicit stop crossed profiles' }
+$stopped.Clear()
+$servedModel = 'DeepSeek-V4.1-Flash-1214-hVQ'
+$fixtures = @(
+    New-TestOwner 41 $stc '--stc2 serve weights'
+    New-TestOwner 42 $qfn "--model-id $servedModel"
+)
+$status = & $launcher status -Profile ds41f
+if (!$status.Ready -or $status.Profile -ne 'ds41f-1214-hVQ' -or $status.ServerPid -ne '42') {
+    throw 'ds41f must select the native 1214 hVQ server'
+}
+& $launcher stop -Profile ds41f | Out-Null
+if (($stopped -join ',') -ne '42') { throw 'ds41f stopped the wrong server' }
+try {
+    & $launcher start -Profile ds41f -ReasoningEffort 90
+    throw 'hVQ accepted startup effort'
+} catch {
+    if ($_.Exception.Message -notlike 'Start hVQ without*run -Profile ds41f -ReasoningEffort 90*') { throw }
+}
 'Launcher ownership checks passed.'

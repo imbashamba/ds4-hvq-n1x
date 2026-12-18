@@ -174,7 +174,8 @@ if ($Action -in @('status','stop') -and !$PSBoundParameters.ContainsKey('Profile
     if ($owners.Count -eq 1) { $Profile = $owners[0].Profile }
     elseif ($Action -eq 'stop') { 'No resident N1X server is running in this checkout.'; return }
 }
-$fixedStc = $Profile -in @('ds41f','ds41f-1214-2.19')
+if ($Profile -eq 'ds41f') { $Profile = 'ds41f-1214-hVQ' }
+$fixedStc = $Profile -eq 'ds41f-1214-2.19'
 $loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 $isStc = $fixedStc -or $Profile -eq 'ds41f-1214'
 $hvq = $Profile -eq 'ds41f-1214-hVQ'
@@ -184,6 +185,9 @@ if ($PSBoundParameters.ContainsKey('DSparkVerify')) {
 }
 $canSetEffort = ($isStc -and $Action -in @('start','run')) -or ($hvq -and $Action -eq 'run')
 if ($ReasoningEffort -and !$canSetEffort) {
+    if ($hvq -and $Action -eq 'start') {
+        throw "Start hVQ without -ReasoningEffort. Use run -Profile ds41f -ReasoningEffort $ReasoningEffort with your prompt."
+    }
     throw 'Use -ReasoningEffort with STC start/run or hVQ run.'
 }
 if (!$isStc -and !$hvq -and $Action -eq 'bench') { throw 'Select a 1214 profile for the 8K benchmark.' }
@@ -395,7 +399,7 @@ switch ($Action) {
 .\ds4-n1x.ps1 test -Profile ds41f-1214    Run four greedy answer checks
 .\ds4-n1x.ps1 start -Profile ds41f-1214-2.19  Experimental fixed STC2 text server with embedded DSpark
 .\ds4-n1x.ps1 bench -Profile ds41f-1214-2.19  8K retrieval, reuse and 128-token decode (also accepts ds41f-1214)
-.\ds4-n1x.ps1 start -Profile ds41f        Alias for ds41f-1214-2.19
+.\ds4-n1x.ps1 start -Profile ds41f        Alias for ds41f-1214-hVQ
 .\ds4-n1x.ps1 start -Profile ds41f-1214-hVQ   Native Baekpica 1214 GGUF with its own Engram and vision files
 .\ds4-n1x.ps1 test -Profile ds41f-1214-hVQ    Check the resident hVQ server
 .\ds4-n1x.ps1 bench -Profile ds41f-1214-hVQ   Measure retrieval, resend and 128-token decode over HTTP

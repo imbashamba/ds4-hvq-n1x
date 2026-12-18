@@ -18,10 +18,10 @@ Run only one model at a time. One build supports both profiles.
 | Profile | Shards | Wire model ID |
 | --- | --- | --- |
 | `ds41f-1214` | 1–46 in `stc-1.5`, 47–48 in `stc2-2.19` | `DeepSeek-V4.1-Flash-1214-STC-1.5` |
-| `ds41f` or `ds41f-1214-2.19` | 1–48 in `stc2-2.19` | `DeepSeek-V4.1-Flash-1214-STC2-2.19` |
+| `ds41f-1214-2.19` | 1–48 in `stc2-2.19` | `DeepSeek-V4.1-Flash-1214-STC2-2.19` |
 
 ```powershell
-$variant = 'ds41f'
+$variant = 'ds41f-1214-2.19'
 .\ds4-n1x.ps1 build -Profile $variant
 .\ds4-n1x.ps1 test -Profile $variant
 .\ds4-n1x.ps1 bench -Profile $variant
@@ -146,7 +146,7 @@ limit stopped naturally after 148 tokens. The 16,977-token ledger
 returned `72519` on first send, resend and continuation. Prefill took
 184.26 s, 0.28 s and 1.73 s respectively. The last two requests reused
 16,976 and 16,979 tokens. Repeat with the running server using
-`pwsh -NoProfile -File tests/stc_1214/live_long.ps1 -Profile ds41f -Extended`.
+`pwsh -NoProfile -File tests/stc_1214/live_long.ps1 -Profile ds41f-1214-2.19 -Extended`.
 
 The GPU test `long_rank` checks selection at 262,144 synthetic keys
 against the [reference algorithm](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214/blob/main/inference/model.py#L570).

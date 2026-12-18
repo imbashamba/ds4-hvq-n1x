@@ -1,5 +1,5 @@
 # Exercise a running local 1214 profile. No process management or model loads.
-param([ValidateSet('ds41f','ds41f-1214','ds41f-1214-2.19')][string]$Profile = 'ds41f-1214')
+param([ValidateSet('ds41f-1214','ds41f-1214-2.19')][string]$Profile = 'ds41f-1214')
 $ErrorActionPreference = 'Stop'
 $base = 'http://127.0.0.1:8081/v1'
 $name = if ($Profile -ne 'ds41f-1214') { 'DeepSeek-V4.1-Flash-1214-STC2-2.19' } else { 'DeepSeek-V4.1-Flash-1214-STC-1.5' }
