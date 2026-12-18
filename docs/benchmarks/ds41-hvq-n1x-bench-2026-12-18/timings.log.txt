@@ -1,0 +1,42 @@
+ds4: CUDA backend initialized on NVIDIA RTX Spark N1X (6144-core Blackwell RTX GPU) (sm_121)
+ds4: [v41] engram rows: parallel Windows prefill
+ds4: [v41] engram rows: asynchronous Windows fetch
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 2048 token 13.2s (155.3 t/s)
+ds4-bench V4.1: full prefill at each size, KV reuse off, embedded DSpark auto
+ds4: [v41] engram rows: open cached (assets already open)
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 2048 token 3.2s (648.8 t/s)
+[v41] DSpark: 52 rounds (scheduler skipped 17), average accept 1.13/5; histogram 0:5 1:38 2:7 3:1 4:1 5:0
+[v41] one round 65.8 ms = draft 8.6 + snapshot/rollback 0.2 + verify 56.9 + argmax 0.0; yield 2.13 token => 30.8 ms/token
+ds4-bench V4.1: ctx=2048 ttft_s=3.242929 steps=69 wall_s=7.534918
+ds4: [v41] engram rows: open cached (assets already open)
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 4096 token 4.8s (848.0 t/s)
+[v41] DSpark: 59 rounds (scheduler skipped 18), average accept 0.93/5; histogram 0:26 1:23 2:4 3:2 4:2 5:2
+[v41] one round 69.6 ms = draft 8.4 + snapshot/rollback 0.5 + verify 60.7 + argmax 0.0; yield 1.93 token => 36.0 ms/token
+ds4-bench V4.1: ctx=4096 ttft_s=4.918964 steps=77 wall_s=10.053812
+ds4: [v41] engram rows: open cached (assets already open)
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 8192 token 8.6s (957.4 t/s)
+[v41] DSpark: 54 rounds (scheduler skipped 32), average accept 0.78/5; histogram 0:20 1:29 2:3 3:1 4:1 5:0
+[v41] one round 62.1 ms = draft 8.0 + snapshot/rollback 0.5 + verify 53.5 + argmax 0.0; yield 1.78 token => 34.9 ms/token
+ds4-bench V4.1: ctx=8192 ttft_s=8.654368 steps=86 wall_s=13.637693
+ds4: [v41] engram rows: open cached (assets already open)
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 16384 token 14.8s (1109.1 t/s)
+[v41] DSpark: 40 rounds (scheduler skipped 29), average accept 1.45/5; histogram 0:13 1:13 2:7 3:1 4:2 5:4
+[v41] one round 72.4 ms = draft 8.2 + snapshot/rollback 0.5 + verify 63.7 + argmax 0.0; yield 2.45 token => 29.6 ms/token
+ds4-bench V4.1: ctx=16384 ttft_s=14.910364 steps=70 wall_s=19.297466
+ds4: [v41] engram rows: open cached (assets already open)
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 32768 token 27.2s (1202.9 t/s)
+[v41] DSpark: 69 rounds (scheduler skipped 18), average accept 0.58/5; histogram 0:31 1:36 2:2 3:0 4:0 5:0
+[v41] one round 61.2 ms = draft 7.7 + snapshot/rollback 0.6 + verify 52.9 + argmax 0.0; yield 1.58 token => 38.7 ms/token
+ds4-bench V4.1: ctx=32768 ttft_s=27.369307 steps=88 wall_s=32.630227
+ds4: [v41] engram rows: open cached (assets already open)
+ds4: [v41] DSpark drafter armed: 3 towers x 128 experts top-3 (VQ blob), block 5, target layers L37 L38 L39
+[v41] prefill 65536 token 52.8s (1240.1 t/s)
+[v41] DSpark: 62 rounds (scheduler skipped 28), average accept 0.60/5; histogram 0:27 1:33 2:2 3:0 4:0 5:0
+[v41] one round 62.1 ms = draft 7.7 + snapshot/rollback 0.5 + verify 53.9 + argmax 0.0; yield 1.60 token => 38.9 ms/token
+ds4-bench V4.1: ctx=65536 ttft_s=52.969932 steps=91 wall_s=58.316284

@@ -11,6 +11,8 @@ const PROMPT_SELECTION_ERR: &str = "specify exactly one of --prompt-file or --ch
 #[derive(Debug)]
 pub struct BenchArgs {
     model: String,
+    engram_dir: Option<String>,
+    no_dspark: bool,
     prompt_file: Option<String>,
     chat_prompt_file: Option<String>,
     system: Option<String>,
@@ -41,6 +43,8 @@ impl Default for BenchArgs {
     fn default() -> Self {
         Self {
             model: "ds4flash.gguf".into(),
+            engram_dir: None,
+            no_dspark: false,
             prompt_file: None,
             chat_prompt_file: None,
             system: Some("You are a helpful assistant.".into()),
@@ -108,6 +112,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<BenchArgs, S
                 return Ok(parsed);
             }
             "-m" | "--model" => parsed.model = require_value(&arg, iter.next())?,
+            "--engram-dir" => parsed.engram_dir = Some(require_value(&arg, iter.next())?),
+            "--no-dspark" => parsed.no_dspark = true,
             "--prompt-file" => parsed.prompt_file = Some(require_value(&arg, iter.next())?),
             "--chat-prompt-file" => {
                 parsed.chat_prompt_file = Some(require_value(&arg, iter.next())?);
@@ -519,6 +525,12 @@ pub fn run(args: BenchArgs) -> Result<i32, String> {
         )
     }
     .map_err(|e| e.to_string())?;
+    let v41 = model.shape().variant == ds4_core::Variant::DeepSeek41Flash;
+    if v41 {
+        validate_v41(&args)?;
+    } else if args.engram_dir.is_some() || args.no_dspark {
+        return Err("--engram-dir and --no-dspark require DeepSeek V4.1 Flash".into());
+    }
     let prompt = if chat_prompt {
         model
             .encode_chat_prompt_bytes(args.system.as_deref().map(str::as_bytes), &text, THINK_NONE)
@@ -539,6 +551,17 @@ pub fn run(args: BenchArgs) -> Result<i32, String> {
         ));
     }
 
+    if v41 {
+        // V4.1 has no generic session. Its native generator owns the KV state.
+        let mut out: Box<dyn Write> = match args.csv.as_deref() {
+            Some(path) => {
+                Box::new(std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?)
+            }
+            None => Box::new(std::io::stdout().lock()),
+        };
+        run_v41_sweep(&args, &model, prompt.as_slice(), &mut out)?;
+        return Ok(0);
+    }
     let mut session = model.session(args.ctx_alloc).map_err(|e| e.to_string())?;
     if uses_distributed_replay(&args) {
         wait_distributed_route(&session)?;
@@ -595,6 +618,119 @@ pub fn run(args: BenchArgs) -> Result<i32, String> {
         )?;
     }
     Ok(0)
+}
+
+fn validate_v41(args: &BenchArgs) -> Result<(), String> {
+    if args.engram_dir.is_none() {
+        return Err("DeepSeek V4.1 Flash requires --engram-dir with matching shards".into());
+    }
+    if args.chat_prompt_file.is_some()
+        || args.output_head_bench_iters > 0
+        || args.dump_frontier_logits_dir.is_some()
+        || uses_distributed_replay(args)
+    {
+        return Err("V4.1 bench supports local --prompt-file sweeps only".into());
+    }
+    if args.mtp.is_some() || args.mtp_draft != 1 || args.mtp_margin != 3.0 {
+        return Err("V4.1 uses embedded DSpark automatically or --no-dspark".into());
+    }
+    if args.warmup_prefill > args.ctx_max {
+        return Err("--warmup-prefill must be <= --ctx-max".into());
+    }
+    Ok(())
+}
+
+fn run_v41_sweep(
+    args: &BenchArgs,
+    model: &Model,
+    prompt: &[i32],
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    let mut opts = ds4_core::V41RunOptions {
+        engram_dir: args.engram_dir.as_deref(),
+        dspark: Some(i32::from(!args.no_dspark)),
+        kv_reuse: Some(false),
+        ..Default::default()
+    };
+    let path = std::path::Path::new(&args.model);
+    if args.warmup_prefill > 0 {
+        model
+            .v41_generate(
+                path,
+                &prompt[..args.warmup_prefill as usize],
+                1,
+                &mut opts,
+                &mut |_| true,
+                &mut |_, _, _| true,
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    eprintln!(
+        "ds4-bench V4.1: full prefill at each size, KV reuse off, embedded DSpark {}",
+        if args.no_dspark { "off" } else { "auto" }
+    );
+    writeln!(out, "{CSV_HEADER}").map_err(|e| e.to_string())?;
+    let mut frontier = args.ctx_start;
+    loop {
+        let mut prefilled = None;
+        let mut first = None;
+        let mut last = None;
+        let mut generated = 0;
+        let start = Instant::now();
+        model
+            .v41_generate(
+                path,
+                &prompt[..frontier as usize],
+                args.gen_tokens,
+                &mut opts,
+                &mut |token| {
+                    if model.token_is_stop(token) {
+                        return false;
+                    }
+                    let now = Instant::now();
+                    first.get_or_insert(now);
+                    last = Some(now);
+                    generated += 1;
+                    true
+                },
+                &mut |event, current, total| {
+                    if event == "prefill_chunk" && current == total && total == frontier {
+                        prefilled = Some(Instant::now());
+                    }
+                    true
+                },
+            )
+            .map_err(|e| format!("V4.1 at {frontier}: {e}"))?;
+        let end = prefilled.ok_or_else(|| format!("missing full prefill at {frontier}"))?;
+        if ds4_core::v41_kvreuse_last_reused() != 0 {
+            return Err(format!("unexpected V4.1 prefix reuse at {frontier}"));
+        }
+        // Timestamp emissions, excluding teardown. A stop token can shorten the run.
+        let first = first.unwrap_or(end);
+        let last = last.unwrap_or(end);
+        let row = BenchRow {
+            ctx_tokens: frontier,
+            prefill_tokens: frontier,
+            prefill_tps: rate(frontier, (end - start).as_secs_f64()),
+            gen_tokens: generated,
+            gen_tps: rate(generated, (last - end).as_secs_f64()),
+            gen_tps_ss: rate(generated - 1, (last - first).as_secs_f64()),
+            first_token_sec: (first - end).as_secs_f64(),
+            kvcache_bytes: 0, // No serialized session payload on the one-shot path.
+        };
+        eprintln!(
+            "ds4-bench V4.1: ctx={frontier} ttft_s={:.6} steps={} wall_s={:.6}",
+            (first - start).as_secs_f64(),
+            ds4_core::v41_last_decode_steps(),
+            start.elapsed().as_secs_f64()
+        );
+        writeln!(out, "{}", row.csv_line()).map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
+        if frontier >= args.ctx_max {
+            return Ok(());
+        }
+        frontier = next_frontier(args, frontier);
+    }
 }
 
 fn run_sweep<W: Write>(
@@ -858,6 +994,8 @@ fn help_text() -> &'static str {
      Throughput sweep over one fixed prompt.\n\
      \n\
      -m, --model FILE       GGUF model path (default: ds4flash.gguf)\n\
+     --engram-dir DIR       V4.1 raw prompt sweep, full prefill per size, no KV reuse\n\
+     --no-dspark            Disable automatic embedded DSpark on V4.1\n\
      --mtp FILE             Optional MTP draft GGUF for speculative decode\n\
      --mtp-draft N          Draft tokens per speculative cycle (default: 1)\n\
      --mtp-margin F         Non-exact MTP margin (default: 3.0)\n\
@@ -1025,6 +1163,58 @@ mod tests {
             .chain(args.iter().copied())
             .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn v41_sweep_requires_engram_and_uses_embedded_drafts() {
+        let missing = parse_args(argv(&["--prompt-file", "novel.txt"])).unwrap();
+        assert!(validate_v41(&missing).unwrap_err().contains("--engram-dir"));
+        let mut args = parse_args(argv(&[
+            "--prompt-file",
+            "novel.txt",
+            "--engram-dir",
+            "deepseek-engram",
+            "--warmup-prefill",
+            "2048",
+            "--no-dspark",
+        ]))
+        .unwrap();
+        assert!(args.no_dspark);
+        assert_eq!(args.engram_dir.as_deref(), Some("deepseek-engram"));
+        validate_v41(&args).unwrap();
+        args.no_dspark = false;
+        validate_v41(&args).unwrap();
+        args.mtp_draft = 3;
+        assert!(validate_v41(&args).is_err());
+    }
+
+    #[test]
+    fn v41_rejects_unsupported_sweep_modes() {
+        for (flag, value) in [
+            ("--warmup-prefill", "65536"),
+            ("--output-head-bench", "1"),
+            ("--dump-frontier-logits-dir", "dump"),
+            ("--mtp", "drafter.gguf"),
+        ] {
+            let args = parse_args(argv(&[
+                "--prompt-file",
+                "novel.txt",
+                "--engram-dir",
+                "shards",
+                flag,
+                value,
+            ]))
+            .unwrap();
+            assert!(validate_v41(&args).is_err(), "{flag}");
+        }
+        let chat = parse_args(argv(&[
+            "--chat-prompt-file",
+            "novel.txt",
+            "--engram-dir",
+            "shards",
+        ]))
+        .unwrap();
+        assert!(validate_v41(&chat).is_err());
     }
 
     #[test]

@@ -1,6 +1,8 @@
 # Performance references
 
-For RTX Spark N1X on Windows 11 ARM64, see the [1214 hVQ results](ds41-hvq-n1x-1214-2026-12-16/dec17.md)
+For RTX Spark N1X on Windows 11 ARM64, see the [standalone 1214 hVQ benchmark](ds41-hvq-n1x-bench-2026-12-18/README.md),
+[N1X and GB10 serving gap](ds41-hvq-n1x-bench-2026-12-18/gap.md),
+[HTTP server results](ds41-hvq-n1x-1214-2026-12-16/dec17.md)
 and [earlier sweep and endurance checks](ds41-hvq-n1x-1214-2026-12-16/README.md).
 The [whole-model examples](#whole-model-examples) retain their original
 hardware, artifacts and protocols.

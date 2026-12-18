@@ -72,6 +72,11 @@ The release binaries are `target\n1x\ds4.exe`, `ds4-server.exe` and
 Keep the generated DLLs beside the executables. Use a full build after
 changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
 
+For a [standalone 1214 hVQ sweep](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/README.md),
+stop the server and run `ds4-bench.exe` with `--prompt-file` and
+`--engram-dir`. It measures full prefill at each size. The launcher's
+`bench` command instead sends HTTP requests to the running server.
+
 ## Run prerequisites
 
 Use the ARM64 CUDA runtime and cuBLAS under `$env:CUDA_PATH\bin\arm64`,
