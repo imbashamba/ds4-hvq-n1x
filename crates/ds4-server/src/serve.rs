@@ -2282,8 +2282,10 @@ fn settle_generation_result<W: TerminalSink>(
             );
             Settlement::shed(SHED_CONT_HOLD)
         }
-        Err(GenerateError::Engine(msg)) => {
-            write_generation_error(cfg, job, out, 500, &msg, None);
+        Err(error @ GenerateError::Engine(_)) => {
+            // Avoid automatic 5xx retries of the same oversized request.
+            let status = if error.is_prefill_refusal() { 400 } else { 500 };
+            write_generation_error(cfg, job, out, status, &error.to_string(), None);
             Settlement::FAILED
         }
     }

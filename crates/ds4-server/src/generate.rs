@@ -64,6 +64,12 @@ pub enum GenerateError {
     Io,
 }
 
+impl GenerateError {
+    pub(crate) fn is_prefill_refusal(&self) -> bool {
+        matches!(self, Self::Engine(msg) if msg.contains(" MB peak (admission 2x)"))
+    }
+}
+
 impl std::fmt::Display for GenerateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -3699,9 +3705,12 @@ fn generate_terminal_v41(
     };
     if req.stream {
         if req.api == Api::Openai && req.kind == ReqKind::Chat {
+            // Keep HTTP 200 buffered until the first prefill callback. A
+            // memory refusal before that point can still return HTTP 400.
             sse_chunk(&mut w, &req, job_id, None, None);
+        } else {
+            flush(&mut w, out)?;
         }
-        flush(&mut w, out)?;
     }
 
     let t0 = Instant::now();
@@ -3799,8 +3808,11 @@ fn generate_terminal_v41(
         return Err(GenerateError::Streamed(message));
     }
     if let Err(error) = result {
-        // The native's own refusal (context over-run, a failed feed block).
-        if !st.req.stream || matches!(error, GenerateError::Io) {
+        // Only unsent headers may be replaced with an HTTP error.
+        if !st.req.stream
+            || matches!(error, GenerateError::Io)
+            || (st.w.out.starts_with(b"HTTP/") && error.is_prefill_refusal())
+        {
             return Err(error);
         }
         let message = error.to_string();

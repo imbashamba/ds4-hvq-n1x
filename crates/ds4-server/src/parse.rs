@@ -1193,10 +1193,6 @@ fn parse_openai_message_content(
         let Some(s) = json_string(p) else {
             return false;
         };
-        if let Err(e) = reject_stray_image_in_content(&s) {
-            *err = e;
-            return false;
-        }
         msg.content = s;
         return true;
     }
@@ -1213,9 +1209,8 @@ fn parse_openai_message_content(
             let Some(text) = json_string(p) else {
                 return false;
             };
-            if !append_text_part(msg, text, err) {
-                return false;
-            }
+            msg.content.push_str(&text);
+            msg.parts.push(ChatPart::Text(text));
         } else if p.bump() == Some(b'{') {
             let mut typ = None;
             let mut text = None;
@@ -1270,9 +1265,8 @@ fn parse_openai_message_content(
             }
             match (typ.as_deref(), text, image_url) {
                 (Some("text"), Some(text), _) => {
-                    if !append_text_part(msg, text, err) {
-                        return false;
-                    }
+                    msg.content.push_str(&text);
+                    msg.parts.push(ChatPart::Text(text));
                 }
                 (Some("image_url"), _, Some(url)) => {
                     match add_image_data_uri(images, audios, videos, &url) {
@@ -1409,6 +1403,22 @@ fn parse_messages(
         }
         if msg.role.is_empty() {
             msg.role = "user".into();
+        }
+        // Role can follow content. Quote documentation returned by tools before
+        // inserting real image placeholders. Check joined text for split markers.
+        if matches!(msg.role.as_str(), "tool" | "function") {
+            if msg.content.contains(DSML_IMAGE) {
+                let quoted = "<|deepseek_image|>";
+                msg.content = msg.content.replace(DSML_IMAGE, quoted);
+                for part in &mut msg.parts {
+                    if let ChatPart::Text(text) = part {
+                        *text = text.replace(DSML_IMAGE, quoted);
+                    }
+                }
+            }
+        } else if let Err(e) = reject_stray_image_in_content(&msg.content) {
+            *err = e;
+            return None;
         }
         write_tool_image_placeholders(&mut msg);
         msgs.push(msg);

@@ -53,12 +53,19 @@ fn openai_reasoning_content_is_refused() {
 }
 
 #[test]
-fn openai_tool_result_text_is_refused() {
+fn openai_tool_result_quotes_documentation() {
     let body = format!(
         r#"{{"messages":[{{"role":"assistant","content":"","tool_calls":[{{"id":"c1","type":"function","function":{{"name":"shot","arguments":"{{}}"}}}}]}},{{"role":"tool","tool_call_id":"c1","content":"shot {DSML_IMAGE} taken"}}]}}"#
     );
-    let err = parse_chat_request(&env(), &body).unwrap_err();
-    assert!(refused(err.clone(), "content"), "unexpected error: {err}");
+    let req = parse_chat_request(&env(), &body).unwrap();
+    assert_eq!(req.messages[1].content, "shot <|deepseek_image|> taken");
+    assert!(req.images.is_empty());
+    let blocks = body.replace(
+        &format!(r#""role":"tool","tool_call_id":"c1","content":"shot {DSML_IMAGE} taken""#),
+        &format!(r#""content":[{{"type":"text","text":"shot {DSML_IMAGE} taken"}}],"role":"tool","tool_call_id":"c1""#),
+    );
+    let req = parse_chat_request(&env(), &blocks).unwrap();
+    assert_eq!(req.messages[1].content, "shot <|deepseek_image|> taken");
 }
 
 #[test]
@@ -115,6 +122,14 @@ fn the_servers_own_placeholders_still_parse() {
     );
     let parsed = parse_chat_request(&env(), &body).unwrap();
     assert_eq!(parsed.messages[1].content, format!("shot:{DSML_IMAGE}done"));
+
+    let mixed = body.replace("shot:", &format!("docs: {DSML_IMAGE} shot:"));
+    let parsed = parse_chat_request(&env(), &mixed).unwrap();
+    assert_eq!(parsed.images.len(), 1);
+    assert_eq!(
+        parsed.messages[1].content,
+        format!("docs: <|deepseek_image|> shot:{DSML_IMAGE}done")
+    );
 
     // A plain text turn is untouched, and a user image block still admits.
     let plain = r#"{"messages":[{"role":"user","content":"say hello"}]}"#;

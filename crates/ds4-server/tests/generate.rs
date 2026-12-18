@@ -2785,6 +2785,7 @@ fn inkling_bad_tool_terminal() {
 /// the way the native checks it, and every run records what the route handed
 /// the engine (prompt tokens, budget).
 struct ScriptedV41 {
+    refuse_prefill: bool,
     script: Vec<(i32, Vec<u8>)>,
     stop_id: i32,
     ctx: i32,
@@ -2796,6 +2797,7 @@ struct ScriptedV41 {
 impl ScriptedV41 {
     fn new(script: &[(i32, &str)], ctx: i32) -> Self {
         Self {
+            refuse_prefill: false,
             script: script
                 .iter()
                 .map(|(id, s)| (*id, s.as_bytes().to_vec()))
@@ -2864,6 +2866,11 @@ impl DecodeIo for ScriptedV41 {
         progress: &mut dyn FnMut(&str, i32, i32) -> bool,
     ) -> Result<(), GenerateError> {
         self.runs.borrow_mut().push((prompt.to_vec(), n_predict));
+        if self.refuse_prefill {
+            return Err(GenerateError::Engine(
+                "prefill needs 2022 MB peak (admission 2x), only 3598 MB available".into(),
+            ));
+        }
         // One prefill chunk: the route's keepalive path runs (a no-op
         // off-stream, the disconnect probe on it).
         if !progress("prefill_chunk", prompt.len() as i32, prompt.len() as i32) {
@@ -3105,6 +3112,26 @@ fn v41_completion_pushes_the_script() {
     assert_eq!(result.timings.decode_tokens, 2);
     assert_eq!(result.frontier, 4);
     assert!(!result.speculation_active);
+}
+
+#[test]
+fn v41_chat_refusal_leaves_http_status_unsent() {
+    let body = r#"{"stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+    let parsed = parse_request(WireSurface::OpenaiChat, &env(), body).unwrap();
+    let mut engine = ScriptedV41::new(&[], 1 << 20);
+    engine.refuse_prefill = true;
+    let mut out = Vec::new();
+    let result = generate_and_write(
+        &mut engine,
+        &parsed,
+        "v41-refused",
+        CREATED_TEST,
+        false,
+        8,
+        &mut out,
+    );
+    assert!(matches!(result, Err(GenerateError::Engine(_))));
+    assert!(out.is_empty());
 }
 
 #[test]

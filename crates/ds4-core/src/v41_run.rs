@@ -2172,7 +2172,8 @@ impl Model {
                 }
                 if avail_mb >= 0 && (avail_mb as u64) < 2u64 * peak_mb {
                     return Err(asset_error(&format!(
-                        "prefill needs {peak_mb} MB peak (admission 2x), only {avail_mb} MB available"
+                        "prefill needs {peak_mb} MB peak (admission 2x), only {avail_mb} MB available. Free at least {} MiB or shorten the conversation before retrying.",
+                        2 * peak_mb - avail_mb as u64
                     )));
                 }
             }

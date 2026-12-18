@@ -2,7 +2,7 @@
 [CmdletBinding(PositionalBinding = $false)]
 param(
     [Parameter(Position = 0)]
-    [ValidateSet('status', 'build', 'prepare', 'test', 'bench', 'run', 'start', 'stop', 'help')]
+    [ValidateSet('doctor', 'status', 'build', 'prepare', 'test', 'bench', 'run', 'start', 'stop', 'help')]
     [string]$Action = 'status',
     [Parameter(Position = 1)]
     [string]$Prompt,
@@ -71,6 +71,7 @@ function Get-HvqLaunchSettings {
         DS41_N1X_READERS = '4'  # Per Engram shard
         DS41_N1X_PREFETCH = '1'
         DS41_N1X_GRAPH_REUSE = '1'
+        DS41_N1X_GRAPH_IDLE_SEC = '60'
         DS41_N1X_VERIFY_TRIAL = 'recover'  # Correct a stale capture sample after repeated single-token steps.
         DS41_N1X_COPY_RETRY = '1'  # Verify matching parts of the previous reply on greedy retries.
         DS41_N1X_SUFFIX = '1'
@@ -115,6 +116,55 @@ function Get-N1xOwners {
         } else { continue }
         [pscustomobject]@{ Profile=$name; ProcessId=$item.ProcessId; ExecutablePath=$item.ExecutablePath }
     }
+}
+
+if ($Action -eq 'doctor') {
+    # Reuse status for profile detection and model paths without starting a server.
+    $options = @{}
+    foreach ($key in 'Profile','Model') {
+        if ($PSBoundParameters.ContainsKey($key)) { $options[$key] = $PSBoundParameters[$key] }
+    }
+    if (!$options.Profile -and !(Get-N1xOwners)) { $options.Profile = 'ds41f-1214-hVQ' }
+    $state = & $PSCommandPath status @options
+    "N1X diagnostics for $($state.Profile) ($($state.ModelId))"
+    if ($state.Built -and $state.ServerBuilt -ne $false) { '[OK] Server installed' }
+    else { "[FIX] Missing binaries. Run .\ds4-n1x.ps1 build -Profile $($state.Profile)" }
+    if (Test-Path -LiteralPath $state.Target -PathType Leaf) { '[OK] Model file found' }
+    else { "[FIX] Check the model path or pass -Model. Expected $($state.Target)" }
+    if ($state.ModelId -eq $hvqId) {
+        $folder = Split-Path -LiteralPath $state.Target
+        foreach ($name in 'DeepSeek-V4.1-Flash.vision.gguf','deepseek-engram/model-00047-of-00048.safetensors','deepseek-engram/model-00048-of-00048.safetensors') {
+            if (!(Test-Path -LiteralPath (Join-Path $folder $name) -PathType Leaf)) {
+                "[FIX] Missing hVQ file. Restore $name under $folder"
+            }
+        }
+    }
+    if ($state.Ready) { "[OK] Server PID $($state.ServerPid) ready at $($state.Endpoint)" }
+    else {
+        $ids = try { (Invoke-RestMethod "$($state.Endpoint)/models" -TimeoutSec 2).data.id } catch { $null }
+        if ($ids) { "[FIX] Port 8081 already serves $($ids -join ', '). Check the running profile before starting another." }
+        elseif ($state.ServerPid) { '[WAIT] Server is starting or unresponsive. Check the log below.' }
+        else { "[INFO] Server stopped. Run .\ds4-n1x.ps1 start -Profile $($state.Profile)" }
+    }
+    try {
+        $mb = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+        "[INFO] $mb MiB available RAM"
+        if ($mb -lt 4096) { '[WARN] Low memory. Close unused apps before sending long prompts.' }
+    } catch { '[WARN] Cannot query available RAM. Check Task Manager > Performance > Memory.' }
+    try {
+        $config = Get-Content "$PSScriptRoot/opencode.jsonc" -Raw | ConvertFrom-Json -AsHashtable
+        $entry = $config.providers['ds4-hvq-n1x'].models[$state.ModelId]
+        if (!$entry.limit.context) { throw 'Missing model' }
+        "[OK] Project OpenCode model ds4-hvq-n1x/$($state.ModelId), context $($entry.limit.context)"
+        if ($entry.limit.context -gt 262144) { '[WARN] Large context. Reduce limit.context in opencode.jsonc if memory runs low.' }
+    } catch { '[WARN] Check opencode.jsonc for this model under ds4-hvq-n1x.' }
+    if ($state.ModelId -eq $hvqId) {
+        '[TIP] Prefill needs twice the reported peak in free RAM. Close apps, then /compact or start a fresh chat.'
+        '[TIP] For less prefill scratch, set $env:DS41_N1X_CHUNK="512" before starting hVQ. This can slow prompt processing.'
+        '[TIP] Image special token error? Update the server and retry. On older builds rewind before the file read.'
+    }
+    "Server log: $($state.ServerLog)"
+    return
 }
 
 $owners = @()
@@ -350,6 +400,7 @@ switch ($Action) {
 .\ds4-n1x.ps1 test -Profile ds41f-1214-hVQ    Check the resident hVQ server
 .\ds4-n1x.ps1 bench -Profile ds41f-1214-hVQ   Measure retrieval, resend and 128-token decode over HTTP
 .\ds4-n1x.ps1 start -Profile ds41f-1017   Original GGUF server for tools and multiple slots
+.\ds4-n1x.ps1 doctor                       Check setup, memory and OpenCode without loading a model
 .\ds4-n1x.ps1 status                       Detect the running server or check a specific -Profile
 .\ds4-n1x.ps1 start                        Serve Qwen3.8 Flash Next on localhost:8081
 .\ds4-n1x.ps1 start -LoopPasses auto       Stock direct answers, two passes for thinking (one slot)
@@ -375,7 +426,7 @@ Set DS41_N1X_PACK_MMA=0 to keep separate BF16 input, gate and output buffers.
 Set DS41_N1X_PACK_Q=0 to keep post-attention buffers separate from the query.
 Set DS41_N1X_PACK_O=1 to save 77.25 MiB at 2,048 rows. Retrieval can be slower.
 Set DS41_N1X_ATTN_REUSE=1 for rapid large appends. Retains 512 MiB for five idle seconds and can slow short prompts.
-Set DS41_N1X_GRAPH_IDLE_SEC=60 to release an idle verification workspace after one minute. This keeps the KV cache.
+Idle verification workspace is released after 60 seconds. DS41_N1X_GRAPH_IDLE_SEC=0 disables the timer.
 Use -DSparkVerify 1 through 5 to pin hVQ verification width for comparisons. Zero selects automatic.
 The 1214 STC profiles use CUDA, a single text sequence and embedded DSpark.
 Start and run default to high reasoning (75). Use -ReasoningEffort none, low, high, max or 1-100.
