@@ -1,10 +1,15 @@
 # N1X and GB10 serving gap on 1214 hVQ
 
-The [current N1X serving comparison](decode.md#full-serving-results)
-measured **30.10 tok/s** with automatic DSpark and **37.40 tok/s** with
-three proposals. Automatic performed best on tools. The controls below
-isolate verification width on an earlier build. Upstream's 43.7 tok/s
-uses a different request mix.
+The [GB10 serving report](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#serving)
+measured **43.70 tok/s**. The report lists no `--dspark-verify`
+override. The default [scheduler](https://github.com/Baekpica/ds4-dfm-rs/blob/9af532d50097f8ca4f8ef81cbb9fc1de81ef83c1/ds4_ds41_draft.inc#L909-L915)
+chooses how many of the five draft tokens to verify
+each round. Upstream did not publish the width distribution.
+
+The closest [N1X setting](decode.md#full-serving-results) is automatic
+at **30.10 tok/s**. Fixing verification at two or three proposals gave
+**37.20** and **37.40 tok/s** respectively. Automatic was fastest on
+tool calls. The hosts ran different prompts.
 
 The [greedy width comparison](width.md) isolates a separate cost.
 At 8K, moving from three proposals to five saved one verification
@@ -12,7 +17,7 @@ round. Target graph kernels took an extra 1.46 s in the 1.51 s
 longer decode. These raw novel continuations do not reproduce the
 HTTP task mix.
 
-## Same model, different workloads
+## Verification controls on the earlier N1X build
 
 | Host and verification | 24,027-token prefill tok/s | Median decode tok/s | Mean math output tokens | Wall s for 44 requests | Mean SM MHz |
 |---|---:|---:|---:|---:|---:|
@@ -213,8 +218,8 @@ The GB10 build used [verified rounds as its step count](https://github.com/Baekp
 when speculation ran. That can omit single-token steps. The
 [corrected N1X counter](../ds41-hvq-n1x-1214-2026-12-16/steps.md)
 counts all output steps. Both versions calculate decode tok/s from
-tokens and time independently. The 3.1 GB10 tokens/step figure cannot
-establish that GB10 accepted more drafts.
+tokens and time independently. The GB10 median of 3.1 tokens per step
+measures output per counted round. It cannot identify the verification width.
 
 ## Reproduce on Windows
 
@@ -242,15 +247,12 @@ for tag, width in (("serving", None), ("fixed3", 3), ("fixed3-b", 3), ("serving-
 
 ## Conclusion
 
-**Verification width explains a measurable part of N1X decode time.**
-On the local fixture, fixing the width at three raised median decode
-from 29.85 to 36.20 tok/s and cut total request time by 5.5%.
-Short arithmetic answers benefited most. Tool calls ran fastest at
-width five, even though the two fixed widths averaged nearly identical
-GPU clocks. That makes adaptive verification worth improving before
-changing the default for every request.
+**The best verification width depends on the task.** On the current
+N1X build, three proposals gave the highest mixed median. Two led on
+arithmetic and automatic led on tools. The earlier controls show why
+short answers can benefit from verifying fewer tokens per round.
 
-**The difference between 36.20 and 43.7 tok/s remains unexplained.**
+**The platform contribution remains unknown.**
 The [upstream report](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#serving)
 identifies the model hashes, source revision, build, CUDA and driver
 versions, and task mix. It omits the exact prompts and seeds, active
