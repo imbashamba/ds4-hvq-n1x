@@ -13,6 +13,8 @@ pub struct BenchArgs {
     model: String,
     engram_dir: Option<String>,
     no_dspark: bool,
+    verify_k: i32,
+    token_log: Option<String>,
     prompt_file: Option<String>,
     chat_prompt_file: Option<String>,
     system: Option<String>,
@@ -45,6 +47,8 @@ impl Default for BenchArgs {
             model: "ds4flash.gguf".into(),
             engram_dir: None,
             no_dspark: false,
+            verify_k: 0,
+            token_log: None,
             prompt_file: None,
             chat_prompt_file: None,
             system: Some("You are a helpful assistant.".into()),
@@ -114,6 +118,10 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<BenchArgs, S
             "-m" | "--model" => parsed.model = require_value(&arg, iter.next())?,
             "--engram-dir" => parsed.engram_dir = Some(require_value(&arg, iter.next())?),
             "--no-dspark" => parsed.no_dspark = true,
+            "--dspark-verify" => {
+                parsed.verify_k = parse_nonnegative_i32(&arg, &require_value(&arg, iter.next())?)?;
+            }
+            "--token-log" => parsed.token_log = Some(require_value(&arg, iter.next())?),
             "--prompt-file" => parsed.prompt_file = Some(require_value(&arg, iter.next())?),
             "--chat-prompt-file" => {
                 parsed.chat_prompt_file = Some(require_value(&arg, iter.next())?);
@@ -198,6 +206,12 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<BenchArgs, S
 
     if parsed.prompt_file.is_some() == parsed.chat_prompt_file.is_some() {
         return Err(PROMPT_SELECTION_ERR.into());
+    }
+    if parsed.no_dspark && parsed.verify_k != 0 {
+        return Err("--dspark-verify requires enabled DSpark".into());
+    }
+    if parsed.token_log.is_some() && parsed.token_log == parsed.csv {
+        return Err("--token-log and --csv must use different paths".into());
     }
     if parsed.ctx_start > parsed.ctx_max {
         return Err("--ctx-start must be <= --ctx-max".into());
@@ -529,8 +543,20 @@ pub fn run(args: BenchArgs) -> Result<i32, String> {
     let v41 = model.shape().variant == ds4_core::Variant::DeepSeek41Flash;
     if v41 {
         validate_v41(&args)?;
-    } else if args.engram_dir.is_some() || args.no_dspark {
-        return Err("--engram-dir and --no-dspark require DeepSeek V4.1 Flash".into());
+        if args.verify_k > 0 {
+            let gguf = ds4_core::GgufFile::open(std::path::Path::new(&args.model))
+                .map_err(|e| e.to_string())?;
+            let wire = ds4_core::V41Wire::load(&gguf, &model.shape()).map_err(|e| e.to_string())?;
+            if !wire.mtp_armed() || args.verify_k as u32 > wire.mtp_block.unwrap_or(0) {
+                return Err("--dspark-verify exceeds the artifact's armed draft block".into());
+            }
+        }
+    } else if args.engram_dir.is_some()
+        || args.no_dspark
+        || args.verify_k > 0
+        || args.token_log.is_some()
+    {
+        return Err("--engram-dir, --no-dspark, --dspark-verify and --token-log require DeepSeek V4.1 Flash".into());
     }
     let prompt = if chat_prompt {
         model
@@ -649,11 +675,25 @@ fn run_v41_sweep(
 ) -> Result<(), String> {
     let mut opts = ds4_core::V41RunOptions {
         engram_dir: args.engram_dir.as_deref(),
-        dspark: Some(i32::from(!args.no_dspark)),
+        dspark: Some(match (args.no_dspark, args.verify_k) {
+            (true, _) => 0,
+            (false, 0) => 1,
+            (false, _) => 2,
+        }),
+        verify_k: args.verify_k,
         kv_reuse: Some(false),
         ..Default::default()
     };
     let path = std::path::Path::new(&args.model);
+    let mut token_log = args
+        .token_log
+        .as_ref()
+        .map(|path| {
+            std::fs::File::create_new(path)
+                .map(BufWriter::new)
+                .map_err(|e| format!("{path}: {e}"))
+        })
+        .transpose()?;
     if args.warmup_prefill > 0 {
         model
             .v41_generate(
@@ -668,7 +708,13 @@ fn run_v41_sweep(
     }
     eprintln!(
         "ds4-bench V4.1: full prefill at each size, KV reuse off, embedded DSpark {}",
-        if args.no_dspark { "off" } else { "auto" }
+        if args.no_dspark {
+            "off".into()
+        } else if args.verify_k > 0 {
+            format!("fixed {}", args.verify_k)
+        } else {
+            "auto".to_owned()
+        }
     );
     writeln!(out, "{CSV_HEADER}").map_err(|e| e.to_string())?;
     let mut frontier = args.ctx_start;
@@ -677,6 +723,9 @@ fn run_v41_sweep(
         let mut first = None;
         let mut last = None;
         let mut generated = 0;
+        // Buffer IDs in memory so disk writes cannot perturb the adaptive scheduler.
+        let mut ids = token_log.as_ref().map(|_| Vec::new());
+        let epoch = std::time::SystemTime::now();
         let start = Instant::now();
         model
             .v41_generate(
@@ -691,6 +740,9 @@ fn run_v41_sweep(
                     let now = Instant::now();
                     first.get_or_insert(now);
                     last = Some(now);
+                    if let Some(ids) = &mut ids {
+                        ids.push(token);
+                    }
                     generated += 1;
                     true
                 },
@@ -725,6 +777,21 @@ fn run_v41_sweep(
             ds4_core::v41_last_decode_steps(),
             start.elapsed().as_secs_f64()
         );
+        if let (Some(log), Some(ids)) = (&mut token_log, ids) {
+            let started = epoch
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| e.to_string())?;
+            let record = serde_json::json!({
+                "prompt": &prompt[..frontier as usize],
+                "output": ids,
+                "steps": ds4_core::v41_last_decode_steps(),
+                "first_unix_us": (started + (first - start)).as_micros(),
+                "last_unix_us": (started + (last - start)).as_micros(),
+            });
+            writeln!(log, "{record}")
+                .and_then(|_| log.flush())
+                .map_err(|e| e.to_string())?;
+        }
         writeln!(out, "{}", row.csv_line()).map_err(|e| e.to_string())?;
         out.flush().map_err(|e| e.to_string())?;
         if frontier >= args.ctx_max {
@@ -997,6 +1064,8 @@ fn help_text() -> &'static str {
      -m, --model FILE       GGUF model path (default: ds4flash.gguf)\n\
      --engram-dir DIR       V4.1 raw prompt sweep, full prefill per size, no KV reuse\n\
      --no-dspark            Disable automatic embedded DSpark on V4.1\n\
+     --dspark-verify K      Pin V4.1 proposal count (0 = automatic)\n\
+     --token-log FILE       New V4.1 JSONL file with prompt/output IDs, steps and timing\n\
      --mtp FILE             Optional MTP draft GGUF for speculative decode\n\
      --mtp-draft N          Draft tokens per speculative cycle (default: 1)\n\
      --mtp-margin F         Non-exact MTP margin (default: 3.0)\n\
@@ -1164,6 +1233,22 @@ mod tests {
             .chain(args.iter().copied())
             .map(str::to_string)
             .collect()
+    }
+
+    #[test]
+    fn v41_fixed_width_and_token_log() {
+        let parse = |extra: &[&str]| {
+            let mut args = argv(&["--prompt-file", "novel.txt", "--engram-dir", "shards"]);
+            args.extend(extra.iter().map(|s| s.to_string()));
+            parse_args(args)
+        };
+        let args = parse(&["--dspark-verify", "3", "--token-log", "ids.jsonl"]).unwrap();
+        assert_eq!(args.verify_k, 3);
+        assert_eq!(args.token_log.as_deref(), Some("ids.jsonl"));
+        assert_eq!(parse(&[]).unwrap().verify_k, 0);
+        assert!(parse(&["--no-dspark", "--dspark-verify", "5"]).is_err());
+        assert!(parse(&["--dspark-verify", "-1"]).is_err());
+        assert!(parse(&["--token-log", "out", "--csv", "out"]).is_err());
     }
 
     #[test]

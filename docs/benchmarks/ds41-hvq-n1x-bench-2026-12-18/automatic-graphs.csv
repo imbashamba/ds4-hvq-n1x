@@ -1,0 +1,11 @@
+ctx,rows,graphs,kernel_ms,median_span_ms,vq_only_ms,q4k_only_ms,either_only_ms,kernel1,exclusive1_ms,kernel2,exclusive2_ms,kernel3,exclusive3_ms,kernel4,exclusive4_ms,max_graph_ms
+2048,1,10,306.68,30.412,74.293,100.7,179.043,v41_q4k_gemv1_stage_kernel,80.793,v41_vq_gu_persist_kernel,46.006,v41_vq_dn_persist_kernel,24.958,v41_q4k_gemv1_pipe_kernel,19.865,33.094
+2048,2,21,855.942,40.827,288.721,285.538,583.176,v41_q4k_gemv1_stage_kernel,188.554,v41_q4k_gemv1_pipe_kernel,96.885,v41_vq_gu_persist_n_kernel,78.35,v41_vq_dn_persist_n_kernel,75.737,42.633
+2048,3,17,899.468,51.84,347.37,268.13,626.985,v41_q4k_gemv1_stage_kernel,176.425,v41_vq_gu_persist_n_kernel,97.69,v41_vq_dn_persist_n_kernel,94.906,v41_q4k_gemv1_pipe_kernel,91.62,68.162
+2048,4,6,401.725,64.875,158.77,118.335,281.324,v41_q4k_gemv1_stage_kernel,73.185,v41_vq_gu_persist_n_kernel,70.796,v41_q4k_gemv1_pipe_kernel,45.124,v41_vq_dn_persist_n_kernel,43.74,79.179
+2048,6,1,86.086,86.238,38.124,24.445,63.195,v41_vq_gu_persist_n_kernel,20.161,v41_q4k_gemv1_stage_kernel,15.161,v41_vq_dn_persist_n_kernel,10.485,v41_q4k_gemv1_pipe_kernel,9.278,86.238
+8192,1,42,1919.487,34.38,341.771,457.362,816.073,v41_q4k_gemv1_stage_kernel,358.997,v41_vq_gu_persist_kernel,209.122,v41_vq_dn_persist_kernel,120.576,v41_q4k_gemv1_pipe_kernel,98.239,548.886
+8192,2,28,1314.637,43.279,431.535,422.099,866.185,v41_q4k_gemv1_stage_kernel,279.263,v41_q4k_gemv1_pipe_kernel,142.708,v41_vq_gu_persist_n_kernel,135.239,v41_vq_dn_persist_n_kernel,103.402,66.107
+8192,3,6,383.029,66.475,142.546,108.954,256.388,v41_q4k_gemv1_stage_kernel,71.493,v41_vq_gu_persist_n_kernel,43.902,v41_q4k_gemv1_pipe_kernel,37.434,v41_vq_dn_persist_n_kernel,37.336,72.501
+8192,4,3,246.056,90.655,106.494,69.778,178.221,v41_vq_gu_persist_n_kernel,60.098,v41_q4k_gemv1_stage_kernel,44.165,v41_q4k_gemv1_pipe_kernel,25.61,v41_vq_dn_persist_n_kernel,23.547,94.868
+8192,6,1,87.968,88.369,38.098,24.919,64.178,v41_vq_gu_persist_n_kernel,19.252,v41_q4k_gemv1_stage_kernel,16.56,v41_vq_dn_persist_n_kernel,10.124,v41_q4k_gemv1_pipe_kernel,8.353,88.369

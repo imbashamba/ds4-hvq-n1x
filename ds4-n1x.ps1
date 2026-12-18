@@ -77,6 +77,8 @@ function Get-HvqLaunchSettings {
         DS41_N1X_SUFFIX = '1'
         DS41_N1X_VQ_STAGE = '1'
         DS41_N1X_VQ_GROUPS = '1'
+        DS41_N1X_Q4K_PIPE = '1'
+        DS41_N1X_FP8_PAIR = '1'  # Decode existing E4M3 weights in pairs, independent of expert prefill.
         DS41_N1X_FLAT_MMA = '1'
         DS41_N1X_PACK_MMA = '1'
         DS41_N1X_PACK_Q = '1'
@@ -420,10 +422,15 @@ Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the 
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
 1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
+Expert prefill defaults to flat BF16. Restart after changing either variable below.
+Set DS41_N1X_STREAM_VQ=1 and DS4_DS41_VQ_FP8=1 for FP8 on eligible aligned layers.
+With DS41_N1X_STREAM_VQ=1, set DS4_DS41_VQ_FP8=0 for aligned BF16. Set both to 0 for flat BF16.
 1214 hVQ enables Engram prefetch, guarded CUDA graph reuse, adaptive scratch and VQ input staging.
 Set DS4_N1X_DIRECT_WEIGHTS=1 for single reads or 0 for buffered reads. The default queues two disk reads.
 Set DS41_N1X_PREFETCH=0, DS41_N1X_GRAPH_REUSE=0, DS41_N1X_SUFFIX=0 or DS41_N1X_VQ_STAGE=0 to disable each.
 Set DS41_N1X_VQ_GROUPS=0 to disable parallel expert grouping and down projection staging.
+Set DS41_N1X_Q4K_PIPE=0 or DS41_N1X_FP8_PAIR=0 to disable fixed pipeline tiles or paired E4M3 decoding.
+These decode settings require a rebuilt server and leave BF16 expert prefill unchanged.
 Set DS41_N1X_VERIFY_TRIAL=0 to disable recovery after repeated single-token steps in greedy text generation.
 Set DS41_N1X_FLAT_MMA=0 to disable register-direct BF16 prefill on flat 1214 hVQ weights.
 Set DS41_N1X_PACK_MMA=0 to keep separate BF16 input, gate and output buffers.

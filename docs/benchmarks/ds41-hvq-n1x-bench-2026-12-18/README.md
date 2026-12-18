@@ -7,6 +7,14 @@ loading and warmup. Every measured request emitted 128 tokens. At
 
 For the comparison with the published GB10 serving results, see the
 [HTTP gap analysis](gap.md) and [investigation plan](plan.md).
+The [controlled 2K and 8K runs](width.md) compare four DSpark modes
+on identical greedy output and measure GPU time with Nsight Systems.
+The [scheduler follow-up](scheduler.md) tests draft pauses, traces
+common verification widths and reproduces a timing outlier.
+The [Q4_K kernel trial](q4k.md) compares four isolated repeats with
+full-model decode and records which GPU clock limits were active.
+The [launcher audit and decode trials](decode.md) cover the new Q4_K
+pipeline and packed FP8 defaults, VQ block sizes and DSpark widths.
 
 | Input | Prefill tok/s | Steady decode tok/s | First token s | Wall s | Decode steps | Tokens/step |
 |---:|---:|---:|---:|---:|---:|---:|

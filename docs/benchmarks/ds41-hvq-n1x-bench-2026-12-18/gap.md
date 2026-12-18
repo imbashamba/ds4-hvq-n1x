@@ -6,6 +6,12 @@ workload in both orders. It helped short arithmetic answers most.
 Keep automatic verification as the general default pending a broader
 workload test. The change can alter sampled replies.
 
+The [greedy width comparison](width.md) isolates a separate cost.
+At 8K, moving from three proposals to five saved one verification
+round. Target graph kernels took an extra 1.46 s in the 1.51 s
+longer decode. These raw novel continuations do not reproduce the
+HTTP task mix.
+
 ## Same model, different workloads
 
 | Host and verification | 24,027-token prefill tok/s | Median decode tok/s | Mean math output tokens | Wall s for 44 requests | Mean SM MHz |

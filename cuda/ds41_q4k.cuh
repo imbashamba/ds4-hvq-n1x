@@ -59,15 +59,25 @@ __device__ __forceinline__ static void v41_q4k_sm_reg(const uint4 &h, uint32_t j
  * lane l: gidx = l>>3 selects a 64-element group, q0 = (l&7)*4 four
  * consecutive elements inside it; low half -> gidx*64 + q0 + i (sub-block
  * 2*gidx), high half -> +32 (sub-block 2*gidx+1). */
-template <uint32_t NT>
+template <uint32_t NT, bool PAIR = false>
 __device__ __forceinline__ static void v41_q4k_blk_acc_reg(const uint4 &h, uint32_t qw, const float *x, uint32_t x_stride,
                                                            uint32_t base, float *acc) {
     const uint32_t lane = threadIdx.x & 31u, gidx = lane >> 3, q0 = (lane & 7u) * 4u;
     const float d = __half2float(__ushort_as_half((unsigned short)(h.x & 0xFFFFu)));
     const float dmin = __half2float(__ushort_as_half((unsigned short)(h.x >> 16)));
     float s_lo, m_lo, s_hi, m_hi;
-    v41_q4k_sm_reg(h, gidx * 2u, &s_lo, &m_lo);
-    v41_q4k_sm_reg(h, gidx * 2u + 1u, &s_hi, &m_hi);
+    if constexpr (PAIR) {
+        // Adjacent sub-blocks share a 16-bit slice of each scale word.
+        const uint32_t shift = (gidx & 1u) * 16u;
+        const uint32_t sc = h.y >> shift, mn = h.z >> shift, hi = h.w >> shift;
+        const uint32_t scales = gidx < 2 ? sc & 0x3f3fu : (hi & 0x0f0fu) | ((sc >> 2) & 0x3030u);
+        const uint32_t mins = gidx < 2 ? mn & 0x3f3fu : ((hi >> 4) & 0x0f0fu) | ((mn >> 2) & 0x3030u);
+        s_lo = (float)(scales & 63u); s_hi = (float)(scales >> 8);
+        m_lo = (float)(mins & 63u); m_hi = (float)(mins >> 8);
+    } else {
+        v41_q4k_sm_reg(h, gidx * 2u, &s_lo, &m_lo);
+        v41_q4k_sm_reg(h, gidx * 2u + 1u, &s_hi, &m_hi);
+    }
     const float dl = d * s_lo, ml = dmin * m_lo, dh = d * s_hi, mh = dmin * m_hi;
     float wl[4], wh[4];
     #pragma unroll
@@ -180,6 +190,104 @@ __global__ static void __launch_bounds__(256, 4) v41_q4k_gemv1_pipe_kernel(float
     #undef V41_Q4K_ISSUE
 }
 
+#ifdef _WIN32
+// 1214 hVQ decode projections. Keep the original warp partitions and dot order.
+// Each specialization covers full blocks with contiguous, group-major weights.
+template <uint32_t NT, uint32_t K, uint32_t M, uint32_t G, uint32_t KS>
+__global__ static void __launch_bounds__(256) v41_q4k_fixed_stage_kernel(
+        float *out, const uint8_t *w, const float *x, int round_out) {
+    constexpr uint32_t rows = V41_GEMV_WARPS / KS, blocks = K / V41_Q4K_BLK;
+    constexpr uint32_t words = rows * blocks * (V41_Q4K_BYTES / sizeof(uint4));
+    static_assert(K % V41_Q4K_BLK == 0 && M % rows == 0 && V41_GEMV_WARPS % KS == 0);
+    extern __shared__ uint4 v41_q4k_st[];
+    __shared__ float red[V41_GEMV_WARPS * NT];
+    const uint32_t tile = blockIdx.y * (M / rows) + blockIdx.x;
+    const uint4 *src = (const uint4 *)w + tile * words;
+    #pragma unroll
+    for (uint32_t i = threadIdx.x; i < words; i += 256u) v41_q4k_st[i] = __ldcs(src + i);
+    v41_pdl_wait();
+    __syncthreads();
+
+    const uint32_t warp = threadIdx.x >> 5, row = warp / KS, part = warp % KS;
+    float acc[NT] = {};
+    x += blockIdx.y * K;
+    #pragma unroll 1
+    for (uint32_t b = part; b < blocks; b += KS) {
+        const uint4 *blk = v41_q4k_st + (row * blocks + b) * (V41_Q4K_BYTES / sizeof(uint4));
+        const uint32_t qs = ((const uint32_t *)(blk + 1))[threadIdx.x & 31u];
+        v41_q4k_blk_acc_reg<NT, true>(*blk, qs, x, K * G, b * V41_Q4K_BLK, acc);
+    }
+    v41_q4k_finishn<NT>(acc, out, M * G, tile * rows + row, M * G, KS, row, part, round_out, red);
+}
+
+// Full Q4_K tiles in query B and the shared FFN. Stage the next tile
+// in the other half of shared memory while computing the current tile.
+template<unsigned NT, unsigned K, unsigned M, unsigned KS>
+__global__ static void __launch_bounds__(256, 4) v41_q4k_fixed_pipe_kernel(
+        float *out, const uint8_t *w, const float *x, int round_out) {
+    constexpr unsigned rows = V41_GEMV_WARPS / KS, blocks = K / V41_Q4K_BLK;
+    constexpr unsigned tiles = M / rows, words = rows * blocks * 9;
+    static_assert(M % rows == 0 && K % V41_Q4K_BLK == 0 && words <= 512);
+    extern __shared__ uint4 v41_q4k_st[];
+    __shared__ float red[V41_GEMV_WARPS * NT];
+    const unsigned warp = threadIdx.x >> 5, row = warp / KS, part = warp % KS;
+    auto issue = [&](unsigned tile, unsigned buf) {
+        const uint4 *src = (const uint4 *)w + tile * words;
+        #pragma unroll
+        for (unsigned i = threadIdx.x; i < words; i += 256u)
+            __pipeline_memcpy_async(v41_q4k_st + buf * words + i, src + i, 16);
+    };
+    if (blockIdx.x < tiles) issue(blockIdx.x, 0);
+    __pipeline_commit();
+    v41_pdl_wait();
+    for (unsigned t = blockIdx.x, buf = 0; t < tiles; t += gridDim.x, buf ^= 1) {
+        if (t + gridDim.x < tiles) issue(t + gridDim.x, buf ^ 1);
+        __pipeline_commit();
+        __pipeline_wait_prior(1);
+        __syncthreads();
+        float acc[NT] = {};
+        #pragma unroll 1
+        for (unsigned b = part; b < blocks; b += KS) {
+            const uint4 *blk = v41_q4k_st + buf * words + (row * blocks + b) * 9;
+            const uint32_t qs = ((const uint32_t *)(blk + 1))[threadIdx.x & 31u];
+            v41_q4k_blk_acc_reg<NT, true>(*blk, qs, x, K, b * V41_Q4K_BLK, acc);
+        }
+        v41_q4k_finishn<NT>(acc, out, M, t * rows + row, M, KS, row, part, round_out, red);
+        __syncthreads();
+    }
+}
+
+template <uint32_t NT>
+static const void *v41_q4k_fixed_pipe(uint64_t in_dim, uint64_t out_dim, uint32_t split) {
+    if (in_dim == 1280 && out_dim == 32768 && split == 1)
+        return (const void *)v41_q4k_fixed_pipe_kernel<NT, 1280, 32768, 1>;
+    if constexpr (NT <= 4 || NT == 8) {
+        if (in_dim == 5120 && out_dim == 2304 && split == 4)
+            return (const void *)v41_q4k_fixed_pipe_kernel<NT, 5120, 2304, 4>;
+    }
+    if (in_dim == 2304 && out_dim == 5120 && split == 2)
+        return (const void *)v41_q4k_fixed_pipe_kernel<NT, 2304, 5120, 2>;
+    return nullptr;
+}
+
+// Specialize only the shapes and batch sizes that won both N1X timing passes.
+template <uint32_t NT>
+static const void *v41_q4k_fixed_stage(uint64_t in_dim, uint64_t out_dim, uint32_t groups, uint32_t split) {
+    if (in_dim == 5120 && out_dim == 1280 && groups == 1 && split == 8)
+        return (const void *)v41_q4k_fixed_stage_kernel<NT, 5120, 1280, 1, 8>;
+    if constexpr (NT <= 2 || NT >= 6) {
+        if (in_dim == 4096 && out_dim == 1024 && groups == 8 && split == 1)
+            return (const void *)v41_q4k_fixed_stage_kernel<NT, 4096, 1024, 8, 1>;
+    }
+    if constexpr (NT != 4) {
+        if (in_dim == 8192 && out_dim == 5120 && groups == 1 && split == 2)
+            return (const void *)v41_q4k_fixed_stage_kernel<NT, 8192, 5120, 1, 2>;
+    }
+    return nullptr;
+}
+#endif
+
+#ifndef DS4_Q4K_STAGE_TEST
 /* The q4_K GEMV launcher (cuda_v41_q4k.inc.cu:232-277): alignment hard-fails
  * (a uint32 qs read needs 4-byte alignment; block length 144 is a multiple of
  * 16 and GGUF data starts 32 B aligned, so it holds — refuse rather than run
@@ -207,8 +315,34 @@ static int v41_q4k_gemv(const void *model_map, uint64_t model_size, uint64_t off
         if (gx == 0u) gx = 1u;
         if (gx > ngrp) gx = ngrp;
     }
+#ifdef _WIN32
+    static const bool fixed_stage = [] {
+        const char *value = getenv("DS41_N1X_Q4K_STAGE");
+        return value && !strcmp(value, "1");
+    }();
+    static const bool fixed_pipe = [] {
+        const char *value = getenv("DS41_N1X_Q4K_PIPE");
+        return value && !strcmp(value, "1");
+    }();
+    const bool use_fixed = (gx ? fixed_pipe && n_groups == 1 : fixed_stage) &&
+                           x_stride == in_dim * n_groups && out_stride == out_dim * n_groups &&
+                           (n_groups == 1 || (x_gstride == in_dim && out_gstride == out_dim));
+    #define V41_Q4K_FIXED(NT) do {                                                                                \
+        if (!use_fixed) break;                                                                                    \
+        const void *fn = gx ? v41_q4k_fixed_pipe<NT>(in_dim, out_dim, ksplit) :                                   \
+                              v41_q4k_fixed_stage<NT>(in_dim, out_dim, n_groups, ksplit);                         \
+        if (!fn) break;                                                                                           \
+        v41_pdl_register(fn);                                                                                     \
+        void *args[] = {&out, &w, &x, &round_out};                                                                \
+        return cuda_ok(cudaLaunchKernel(fn, dim3(gx ? gx : ngrp, n_groups), dim3(256), args,                      \
+                                        gx ? 2u * grp : grp, ds4_current_stream()), what);                        \
+    } while (0)
+#else
+    #define V41_Q4K_FIXED(NT) ((void)0)
+#endif
     /* Largest groups are the head / wo_b kind: 8 rows x 20 blocks or 4 x 32 = 23 KB, inside the 48 KB dynamic shared default. */
     #define V41_Q4K_LAUNCH(NT) do {                                                                                   \
+        V41_Q4K_FIXED(NT);                                                                                           \
         v41_pdl_register((const void *)v41_q4k_gemv1_stage_kernel<NT>);   /* both kernels v41_pdl_wait before x/out */ \
         v41_pdl_register((const void *)v41_q4k_gemv1_pipe_kernel<NT>);                                              \
         if (gx) v41_q4k_gemv1_pipe_kernel<NT><<<dim3(gx, n_groups), 256, 2u * grp, ds4_current_stream()>>>(          \
@@ -223,6 +357,7 @@ static int v41_q4k_gemv(const void *model_map, uint64_t model_size, uint64_t off
         case 7: V41_Q4K_LAUNCH(7u); break;  default: V41_Q4K_LAUNCH(8u); break;
     }
     #undef V41_Q4K_LAUNCH
+    #undef V41_Q4K_FIXED
     return cuda_ok(cudaGetLastError(), what);
 }
 
@@ -575,3 +710,4 @@ extern "C" int ds4_gpu_v41_embed_q4k_tensor(ds4_gpu_tensor *out, const ds4_gpu_t
                                                                   (uint32_t)n_vocab, (uint32_t)dim);
     return cuda_ok(cudaGetLastError(), "v41 q4k embed");
 }
+#endif  // DS4_Q4K_STAGE_TEST

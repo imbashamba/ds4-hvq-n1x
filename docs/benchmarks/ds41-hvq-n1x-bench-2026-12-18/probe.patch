@@ -1,0 +1,46 @@
+--- a/ds4_ds41_draft.inc
++++ b/ds4_ds41_draft.inc
+@@ -846,6 +846,11 @@
+      * untouched (temperature 0 stays argmax, the byte-for-byte gate). */
+     if (spec && dev_sample) { dr.dev_sample = 1; dr.samp = st.samp; dr.samp.stream = 1u; st.spec_q = dr.st.logits; }
+     v41_sched cal; memset(&cal, 0, sizeof cal);
++    /* Benchmark-only timing sensitivity probe. No sleep or change to the real timers. */
++    const char *probe_env = getenv("N1X_PROBE_EXTRA_MS");
++    const double probe_delay = np == 8192 && probe_env ? atof(probe_env) : 0;
++    int probe_triggered = 0;
++    unsigned probe_round = 0;
+     uint32_t spec_rounds = 0, spec_acc = 0, spec_off = 0, spec_skipped = 0, spec_hist[DS4_MTP_MAX_BLOCK + 1];
+     for (uint32_t i = 0; i <= DS4_MTP_MAX_BLOCK; i++) spec_hist[i] = 0;
+     double ms_draft = 0, ms_snap = 0, ms_verify = 0, ms_argmax = 0;
+@@ -1051,6 +1056,16 @@
+                 }
+ #endif
+                 if (!use) use = v41_draft_pick_k(dr.host_conf, dr.block, &sched_val, &cal);
++                if (np == 8192 && probe_env) {
++                    ++probe_round;
++                    double intercept=0, slope=0;
++                    v41_sched_fit(&cal, &intercept, &slope);
++                    fprintf(stderr, "[probe-pick] %u %u %u %.12g %.12g %.12g %.12g %.12g",
++                            probe_round, pos_round, use, intercept, slope, cal.pred1, cal.real1,
++                            cal.draft_n ? cal.draft_ms/cal.draft_n : 0);
++                    for (unsigned j=0; j<dr.block; ++j) fprintf(stderr, " %.9g", (double)v41_sched_sigmoid(dr.host_conf[j]));
++                    fprintf(stderr, "\n");
++                }
+ #ifdef _WIN32
+                 if (sweep && dr.block == 5u) {
+                     static const uint8_t order[] = {5, 1, 4, 2, 3, 0};
+@@ -1144,7 +1159,13 @@
+                         else cold_ms = (after_capture - before_capture) * 1e3;
+                     }
+ #endif
+-                    v41_sched_cost(&cal, nb, cost * 1e3);
++                    const bool probe_hit = !probe_triggered && nb == 2 && cal.cnt[2] == 2;
++                    if (np == 8192 && probe_env) {
++                        if (probe_hit) probe_triggered = 1;
++                        fprintf(stderr, "[probe-cost] %u %u %.12g %.12g %d\n", probe_round, nb,
++                                cost * 1e3, probe_hit ? probe_delay : 0, (int)probe_hit);
++                    }
++                    v41_sched_cost(&cal, nb, cost * 1e3 + (probe_hit ? probe_delay : 0));
+                 }
+ #ifdef _WIN32
+                 if (cold_ms > 0) {

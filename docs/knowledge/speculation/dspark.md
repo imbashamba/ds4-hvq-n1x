@@ -20,6 +20,21 @@ Fill context from target hidden states. Run the anchor and mask positions throug
 
 ## Validated and rejected techniques
 
+For DeepSeek 1214 hVQ on Windows N1X, compare equal token sequences
+before attributing a gain to CUDA graph reuse. At 8K, fixed widths
+three and five each needed one direct verification and one capture.
+Five saved a round but raised the median target graph span from 62 to
+84 ms. Both widths matched plain greedy output. Keep automatic as
+the general default and retest tools separately when changing width.
+See the [width study and reproduction commands](../../benchmarks/ds41-hvq-n1x-bench-2026-12-18/width.md).
+
+The [follow-up trials](../../benchmarks/ds41-hvq-n1x-bench-2026-12-18/scheduler.md)
+found that pausing five steps after low acceptance lost 0.51% in
+reverse order. Keep automatic. For unusually long runs of five proposals,
+inspect the fitted slope. One expensive two-row cost can make it negative
+and prevent further narrow samples. The offline replay checks all 314
+recorded decisions.
+
 On N1X 1214 STC2, an eight-token suffix match can supply proposals
 without running the draft tower. Keep injecting committed target taps.
 The [Rust edit](../../evidence/experiments/n1x-1214-battery.md#copy-proposals)

@@ -77,7 +77,12 @@ __device__ __forceinline__ static void v41_pdl_wait(void) {
 #endif
 }
 
+#ifdef _WIN32
+// Reserve three stage and three pipeline Q4_K functions per decode width.
+#define V41_PDL_MAX (64 + 6 * V41_GEMV_MAX_TOK)
+#else
 #define V41_PDL_MAX 64
+#endif
 static const void *g_v41_pdl_ready[V41_PDL_MAX];
 static int g_v41_pdl_n = 0;
 /* Launch side: declares that this kernel calls v41_pdl_wait before reading

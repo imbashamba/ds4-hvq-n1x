@@ -62,6 +62,10 @@ if len(seen) != 45 or not all(r["passed"] for r in seen):
 
 ## 2. Find which work costs more
 
+The [N1X measurements](width.md) cover the standalone width sweep and
+two fixed-width CUDA traces. Use the matching token hashes and graph
+counts as controls when repeating this on GB10.
+
 Use a fresh process per mode. Run **off, fixed three, fixed five,
 automatic**, then reverse the order. Repeat the block three times
 on AC with stable temperatures. Include two unchanged controls to

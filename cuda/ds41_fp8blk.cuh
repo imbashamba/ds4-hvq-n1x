@@ -47,6 +47,7 @@ __device__ __forceinline__ static float ds4_e8m0_to_f32(uint8_t e) {
     return result;
 }
 
+#ifndef DS41_TEST_FP8
 /* ---- the encode-side primitives (ds4_fp8.h:52-164) ----
  * P4-4's act_quant / KV pack need the round and encode halves, not just the
  * decoders: the FP4/E4M3 magnitude tables, nearest-rounding (ties to even
@@ -162,6 +163,8 @@ extern "C" int ds4_gpu_v41_round_bf16_tensor(ds4_gpu_tensor *x, uint64_t n) {
     return cuda_ok(cudaGetLastError(), "v41 round bf16");
 }
 
+#endif
+
 /* ---- FP8(e4m3 + 32x32 block ue8m0) weight GEMV: engram wkv + the towers ----
  * Layout: w[0..rows*cols) is e4m3; then ceil(rows/32)*ceil(cols/32) ue8m0
  * bytes, tile (r/32, c/32).  One lane eats 16 consecutive elements per step
@@ -176,7 +179,7 @@ extern "C" int ds4_gpu_v41_round_bf16_tensor(ds4_gpu_tensor *x, uint64_t n) {
  * planes (out_dim is a multiple of 32), so the group is just a row offset.
  * n_groups=1 for every non-grouped call (offset is always 0, byte-for-byte
  * the pre-grouping instruction stream). */
-template <uint32_t NT, uint32_t XB>
+template <uint32_t NT, uint32_t XB, bool PAIR = false>
 __global__ static void v41_fp8blk_gemv_kernel(float *out, const uint8_t *w, const uint8_t *sc, const float *x,
                                               const __nv_bfloat16 *x16,
                                               uint32_t in_dim, uint32_t out_dim, uint32_t sbc, uint32_t ksplit,
@@ -204,8 +207,23 @@ __global__ static void v41_fp8blk_gemv_kernel(float *out, const uint8_t *w, cons
             memcpy(b, &raw, 16);
             const float s = ds4_e8m0_to_f32(scr[c >> 5]);
             float wv[16];
-            #pragma unroll
-            for (uint32_t j = 0; j < 16u; j++) wv[j] = ds4_e4m3fn_to_f32(b[j]) * s;
+            // The on-disk E4M3 values fit in FP16 exactly. Retain FP32 scaling and dot order.
+#if defined(_WIN32) && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 890
+            if constexpr (PAIR) {
+                #pragma unroll
+                for (uint32_t j = 0; j < 8u; j++) {
+                    const unsigned short pair = b[2 * j] | (unsigned(b[2 * j + 1]) << 8);
+                    unsigned int h;
+                    asm("cvt.rn.f16x2.e4m3x2 %0, %1;" : "=r"(h) : "h"(pair));
+                    wv[2 * j] = __half2float(__ushort_as_half((unsigned short)h)) * s;
+                    wv[2 * j + 1] = __half2float(__ushort_as_half((unsigned short)(h >> 16))) * s;
+                }
+            } else
+#endif
+            {
+                #pragma unroll
+                for (uint32_t j = 0; j < 16u; j++) wv[j] = ds4_e4m3fn_to_f32(b[j]) * s;
+            }
             #pragma unroll
             for (uint32_t t = 0; t < NT; t++) {
                 /* The two arms write their own loop bodies on purpose: a shared
@@ -255,6 +273,7 @@ __global__ static void v41_fp8blk_gemv_kernel(float *out, const uint8_t *w, cons
     }
 }
 
+#ifndef DS41_TEST_FP8
 /* Prefill (n > 8): expand this table to bf16 once, then one cuBLAS call.
  * Only allowed to spill here: e4m3 with 2-D block scales has no cuBLASLt FP8
  * algorithm (it eats one scale per tensor), and the table is 0.157 GB/layer
@@ -305,9 +324,25 @@ static int v41_fp8blk_gemv_g(const uint8_t *w, const uint8_t *sc, uint64_t in_di
         if (!cuda_ok(cudaGetLastError(), "v41 fp8blk x bf16")) return 0;
         x16 = xbuf;
     }
-    #define V41_FP8GEMV_LAUNCH(NT, XB) v41_fp8blk_gemv_kernel<NT, XB><<<grid, 256, 0, ds4_current_stream()>>>( \
+    #define V41_FP8GEMV_CALL(NT, XB, PAIR) v41_fp8blk_gemv_kernel<NT, XB, PAIR><<<grid, 256, 0, ds4_current_stream()>>>( \
         out, w, sc, x, x16, (uint32_t)in_dim, (uint32_t)out_dim, sbc, ksplit, \
         x_stride, out_stride, x_gstride, out_gstride)
+#ifdef _WIN32
+    static const bool use_pair = [] {
+        const char *env = getenv("DS41_N1X_FP8_PAIR");
+        return env && !strcmp(env, "1");
+    }();
+    const bool paired = use_pair && ((n_groups == 1 &&
+        ((in_dim == 6144 && out_dim == 25600) || (in_dim == 1280 && out_dim == 32768) ||
+         (in_dim == 8192 && out_dim == 5120) || (in_dim == 5120 && out_dim == 2304))) ||
+        (n_groups == 8 && in_dim == 4096 && out_dim == 1024));
+    #define V41_FP8GEMV_LAUNCH(NT, XB) do {                       \
+        if (paired) V41_FP8GEMV_CALL(NT, XB, true);               \
+        else V41_FP8GEMV_CALL(NT, XB, false);                     \
+    } while (0)
+#else
+    #define V41_FP8GEMV_LAUNCH(NT, XB) V41_FP8GEMV_CALL(NT, XB, false)
+#endif
     switch (n_tok) {
         case 1: V41_FP8GEMV_LAUNCH(1u, 0u); break;  case 2: V41_FP8GEMV_LAUNCH(2u, 1u); break;
         case 3: V41_FP8GEMV_LAUNCH(3u, 1u); break;  case 4: V41_FP8GEMV_LAUNCH(4u, 1u); break;
@@ -315,6 +350,7 @@ static int v41_fp8blk_gemv_g(const uint8_t *w, const uint8_t *sc, uint64_t in_di
         case 7: V41_FP8GEMV_LAUNCH(7u, 1u); break;  default: V41_FP8GEMV_LAUNCH(8u, 1u); break;
     }
     #undef V41_FP8GEMV_LAUNCH
+    #undef V41_FP8GEMV_CALL
     return cuda_ok(cudaGetLastError(), what);
 }
 
@@ -427,3 +463,4 @@ extern "C" int ds4_gpu_v41_engram_rows_tensor(ds4_gpu_tensor *out, const ds4_gpu
     v41_engram_rows_kernel<<<(unsigned)((n + 255) / 256), 256, 0, ds4_current_stream()>>>((float *)out->ptr, (const uint8_t *)raw->ptr, n_rows, head_dim);
     return cuda_ok(cudaGetLastError(), "v41 engram rows");
 }
+#endif  // DS41_TEST_FP8

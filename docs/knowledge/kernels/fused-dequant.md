@@ -10,6 +10,22 @@ For wide GEMMs, overlap unpacking with compute across stages. GLM uses this path
 
 ## Validated and rejected techniques
 
+On [1214 hVQ decode on N1X](../../benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md),
+paired E4M3 conversion retained FP32 scaling and accumulation across
+40 cases. Fixed pipeline tiles reduced Q4_K latency in 21/24 cases in
+both passes. Use the general gate/up pipeline for five to seven rows.
+Together the two changes raised the automatic HTTP median by 3.3%.
+Keep 32 warps in the persistent VQ verifier. Neither smaller block
+size won any of the 51 cases in both passes.
+
+On [Windows N1X 1214 hVQ](../../benchmarks/ds41-hvq-n1x-bench-2026-12-18/q4k.md),
+specializing the Q4_K stage layout and unpacking scale pairs together
+cut two-row Query A time by 20.77% across four runs. One-row Output A
+was close to the weight-read budget and changed sign across repeats.
+At four rows both output projections regressed at the median. Keep
+those on the general kernel. The opt-in path saved 1.11–1.48% of
+automatic 8K decode time, with mixed 2K results.
+
 For 128-weight STC2 blocks, `trellis_bit` derives sign and state masks
 for eight steps at compile time. `fixed_parity` checked 6,150 blocks
 against scalar decoding. Four-row routing took 2.13 ms versus 2.18 ms

@@ -1,0 +1,46 @@
+--- a/ds4_ds41_draft.inc
++++ b/ds4_ds41_draft.inc
+@@ -846,6 +846,9 @@
+      * untouched (temperature 0 stays argmax, the byte-for-byte gate). */
+     if (spec && dev_sample) { dr.dev_sample = 1; dr.samp = st.samp; dr.samp.stream = 1u; st.spec_q = dr.st.logits; }
+     v41_sched cal; memset(&cal, 0, sizeof cal);
++    const bool pause_trial = getenv("N1X_TEST_PAUSE") && !strcmp(getenv("N1X_TEST_PAUSE"), "1")
++                             && spec && !sampling && !verify_k;
++    unsigned recent[6] = {0}, seen=0, gained=0, pause_left=0, skipped_before=0, pauses=0;
+     uint32_t spec_rounds = 0, spec_acc = 0, spec_off = 0, spec_skipped = 0, spec_hist[DS4_MTP_MAX_BLOCK + 1];
+     for (uint32_t i = 0; i <= DS4_MTP_MAX_BLOCK; i++) spec_hist[i] = 0;
+     double ms_draft = 0, ms_snap = 0, ms_verify = 0, ms_argmax = 0;
+@@ -1217,7 +1220,23 @@
+                                            (uint32_t)n_predict, copy_rounds != 0, &corrected);
+                 if (!copy_next) retry = NULL;
+             } else copy_next = NULL;
+-            if (copy_next) {
++            if (pause_trial && drafted) {
++                const unsigned slot = seen++ % 6;
++                gained = gained - recent[slot] + a;
++                recent[slot] = a;
++                if (cont && seen >= 6 && gained <= 3 && a == 0) {
++                    pause_left=5;
++                    ++pauses;
++                }
++            }
++            if (cont && !copy_next && pause_left) {
++                --pause_left;
++                ++skipped_before;
++                ++spec_skipped;
++                t_dl0 = now_sec();
++                draft_r = 0;
++                draft_inflight = true;
++            } else if (copy_next) {
+                 t_dl0 = now_sec();
+                 draft_r = 0;
+                 draft_inflight = true;
+@@ -1257,6 +1276,8 @@
+             fprintf(stderr, "[retry] source=%u rounds=%u offered=%u accepted=%u\n",
+                     retry_len, copy_rounds, copy_rounds * dr.block, copy_accepted);
+ #endif
++        if (np>=2048) fprintf(stderr, "[pause] enabled=%d episodes=%u bypassed=%u drafted=%u\n",
++            (int)pause_trial,pauses,skipped_before,seen);
+         if (spec_rounds) {
+             g_v41_last_spec_rounds = (int)spec_rounds;
+             g_v41_last_spec_off = (int)spec_off;
