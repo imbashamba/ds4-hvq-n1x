@@ -62,7 +62,7 @@ enables paging by default for flat hVQ and sets the reserves and parking limit.
 | `DS41_N1X_GPU_RESERVE_MIB` | Overrides GPU headroom, 0–16,384 MiB. Zero disables this check. |
 | `DS41_N1X_RAM_RESERVE_MIB` | Overrides host headroom, 0–32,768 MiB. Zero disables this check. |
 | `DS4_N1X_BUDGET_NOTIFY` | Set to `0` to use polling alone. By default, try CUDA over-budget notifications to request an earlier sample. |
-| `DS41_N1X_PARKING_MIB` | Parking ceiling for four chats with adaptive paging. Defaults to 768 MiB in the direct binary. The launcher sets 1,280 MiB and allows a further 512 MiB of weight release by default. |
+| `DS41_N1X_PARKING_MIB` | Parking ceiling for four chats with adaptive paging. Defaults to 768 MiB in the direct binary. The launcher sets 1,280 MiB independently of the weight offload limit. |
 | `DS41_N1X_PAGER_OVERLAP` | Set to `1` to submit a GGUF read while remapping its destination. Default `0` serializes those operations. |
 | `DS41_N1X_PAGER_LAYERS` | Eligible layers starting at layer 24. Default 4, range 2–15. |
 | `DS41_N1X_VMM_LAYERS` | Number of layers with per-expert VMM allocations. Defaults to the paged layer count, zero when resident. Extra layers stay fully backed. |
@@ -196,7 +196,8 @@ For a short tool loop and two long chats, start a fresh server with
 `.\ds4-n1x.ps1 start -Profile ds41f` and run
 `python native/windows/hvq_context_cache.py --edits`. Restart before
 the separate four-slot test with `--four-chats`. To compare the prior
-cap, start with `-ParkingLimitMiB 768`. These synthetic requests exercise
+limits, use `-ParkingLimitMiB 768 -ReclaimLimitMiB 3072` for the original run
+and `-ParkingLimitMiB 1280 -ReclaimLimitMiB 3584` for the adaptive run. These synthetic requests exercise
 the chat API and cache accounting. They do not qualify an extended
 OpenCode workload or measure long-context reasoning quality.
 

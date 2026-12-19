@@ -21,6 +21,35 @@ $fn = $ast.Find({
 }, $false)
 if (!$fn) { throw "Cannot find the hVQ settings function in $source" }
 $settings = $fn.Body.GetScriptBlock()
+$budget = $ast.Find({
+    param($node)
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -eq 'Resolve-HvqPagerBudget'
+}, $false)
+. ([scriptblock]::Create($budget.Extent.Text))
+# Reserve controls the usage target. Chat parking must not cap weight release.
+foreach ($case in @(
+    @(3584, 6, @{}, '6,3072,5120'),
+    @(3584, 6, @{ParkingLimitMiB=768}, '6,3072,5120'),
+    @(2048, 6, @{}, '6,2048,5120'),
+    @(0, 6, @{}, '6,3072,5120'),
+    @(6144, 6, @{}, '7,3072,6144'),
+    @(16384, 6, @{}, '15,3072,14336'),
+    @(6144, 4, @{PagerLayers=4}, '4,3072,3072'),
+    @(3584, 6, @{ReclaimLimitMiB=2048}, '6,2048,2048'),
+    @(3584, 6, @{ReclaimMiB=1024; ReclaimLimitMiB=4096}, '6,1024,4096')
+)) {
+    $actual = Resolve-HvqPagerBudget $case[0] $case[1] $case[2]
+    if (($actual -join ',') -ne $case[3]) { throw "Expected $($case[3]), got $actual" }
+}
+foreach ($invalid in @(@{ReclaimMiB=4096; ReclaimLimitMiB=3072}, @{ReclaimLimitMiB=5121})) {
+    try {
+        Resolve-HvqPagerBudget 3584 6 $invalid
+        throw 'Accepted an invalid expert offload limit'
+    } catch {
+        if ($_.Exception.Message -notlike 'Require ReclaimMiB*') { throw }
+    }
+}
 # Simulate an idle checkout even if the developer has a server running.
 function Test-HvqModes {
     function Get-CimInstance { param($ClassName, $Filter) }

@@ -27,14 +27,15 @@ param(
     [ValidateRange(0, 5)]
     [int]$DSparkVerify = 0,
     [switch]$ExpertPager,
+    [Alias('ReservedGPUMiB')]
     [ValidateRange(0, 16384)]
     [int]$GpuReserveMiB = 3584,
     [ValidateRange(0, 32768)]
     [int]$RamReserveMiB = 3584,
     [ValidateRange(1, 14336)]
-    [int]$ReclaimMiB = 3072,
+    [int]$ReclaimMiB,
     [ValidateRange(1, 14336)]
-    [int]$ReclaimLimitMiB = $ReclaimMiB,
+    [int]$ReclaimLimitMiB,
     [ValidateRange(2, 15)]
     [int]$PagerLayers = 6,
     [ValidateRange(768, 4096)]
@@ -58,6 +59,25 @@ $nativeServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
 $pagerServer = Join-Path $PSScriptRoot 'target/n1x-pager/ds4-server.exe'
 $hvqId = 'DeepSeek-V4.1-Flash-1214-hVQ'
 
+function Resolve-HvqPagerBudget([int]$Reserve, [int]$Layers, $Options) {
+    # The live controller uses DXGI capacity minus the GPU reserve. Give
+    # it enough pageable layers for larger reserves, keeping one layer backed.
+    if (!$Options.ContainsKey('PagerLayers') -and $Reserve -gt ($Layers - 1) * 1024) {
+        $Layers = [Math]::Min(15, 1 + [int][Math]::Ceiling($Reserve / 1024))
+    }
+    $capacity = ($Layers - 1) * 1024
+    $limit = if ($Options.ContainsKey('ReclaimLimitMiB')) { $Options.ReclaimLimitMiB } else { $capacity }
+    # Seed the pool before the first Windows counter sample. This is
+    # included in the limit. Subsequent offload follows measured usage.
+    $initial = [Math]::Min(3072, $limit)
+    if ($Reserve -gt 0) { $initial = [Math]::Min($initial, $Reserve) }
+    if ($Options.ContainsKey('ReclaimMiB')) { $initial = $Options.ReclaimMiB }
+    if ($initial -gt $limit -or $limit -gt $capacity) {
+        throw "Require ReclaimMiB <= ReclaimLimitMiB <= $capacity MiB for $Layers pager layers."
+    }
+    return $Layers, $initial, $limit
+}
+
 # An explicit aligned-prefill request uses the resident engine. Both
 # executables still build together for a fresh hVQ checkout.
 $pagerExplicit = $PSBoundParameters.ContainsKey('ExpertPager')
@@ -75,14 +95,7 @@ if ($ExpertPager) {
     if (!$hvqProfile -or $Action -notin @('start','build','status')) {
         throw 'Use -ExpertPager with start, build or status -Profile ds41f.'
     }
-    # Permit one additional MiB of weight release per extra MiB of parking.
-    # This raises the emergency ceiling only. Initial offload stays unchanged.
-    if (!$PSBoundParameters.ContainsKey('ReclaimLimitMiB')) {
-        $ReclaimLimitMiB = [Math]::Min(($PagerLayers - 1) * 1024, $ReclaimMiB + $ParkingLimitMiB - 768)
-    }
-    if ($ReclaimLimitMiB -lt $ReclaimMiB -or $ReclaimLimitMiB -gt ($PagerLayers - 1) * 1024) {
-        throw 'Require ReclaimMiB <= ReclaimLimitMiB <= 1024 x (PagerLayers - 1).'
-    }
+    $PagerLayers, $ReclaimMiB, $ReclaimLimitMiB = Resolve-HvqPagerBudget $GpuReserveMiB $PagerLayers $PSBoundParameters
     if ($Action -eq 'start' -and $env:DS41_N1X_STREAM_VQ -eq '1') {
         throw 'ExpertPager requires flat hVQ weights. Unset DS41_N1X_STREAM_VQ first.'
     }
@@ -513,8 +526,10 @@ Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the 
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
 ExpertPager is the default for flat hVQ. -GpuReserveMiB and -RamReserveMiB default to 3584 each. Zero disables that check.
--ReclaimMiB defaults to 3072. -PagerLayers defaults to 6. -ParkingLimitMiB defaults to 1280 for four chats.
--ReclaimLimitMiB defaults to initial offload plus parking above 768 MiB, capped by layer count.
+Use -GpuReserveMiB 4096 to target 4 GiB free across dedicated and shared GPU memory.
+The pager starts with up to 3072 MiB offloaded, then adapts to measured usage.
+-ParkingLimitMiB defaults to 1280 for four chats and does not set the offload limit.
+Advanced overrides: -PagerLayers, -ReclaimMiB (initial), -ReclaimLimitMiB (total including initial).
 The reserve is a soft target. Use -ExpertPager:$false to keep weights resident. Aligned prefill uses the resident server.
 1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
 Expert prefill defaults to flat BF16. Restart after changing either variable below.
@@ -569,6 +584,15 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
         if ($resident) {
             $ready = Test-ProfileReady
         }
+        $gpuBudget = @{}
+        if ($resident -and $hvq -and $usingPager -and (Test-Path -LiteralPath $log)) {
+            # Read the running server's startup values, even from a different shell.
+            $line = Get-Content -LiteralPath $log -TotalCount 256 -ErrorAction SilentlyContinue |
+                Where-Object { $_ -like '*capacity_mib=*' } | Select-Object -First 1
+            if ($line -match 'capacity_mib=(\d+) reserve_mib=(\d+) ceiling_mib=(\d+)') {
+                $gpuBudget = @{ Capacity = [int]$Matches[1]; Reserve = [int]$Matches[2]; Ceiling = [int]$Matches[3] }
+            }
+        }
         [pscustomobject]@{
             Profile = $Profile
             ModelId = $modelId
@@ -579,6 +603,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             Executable = $executable
             Built = Test-Path -LiteralPath $executable -PathType Leaf
             ExpertPager = $hvq -and $usingPager
+            GpuCapacityMiB = $gpuBudget.Capacity
+            GpuReserveMiB = $gpuBudget.Reserve
+            GpuCeilingMiB = $gpuBudget.Ceiling
             ServerBuilt = Test-Path -LiteralPath $server -PathType Leaf
             Target = $Model
             FirstShard = $Model
@@ -658,7 +685,8 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
                 $settings = Get-HvqLaunchSettings
                 if ($ExpertPager) {
-                    Write-Host "hVQ ExpertPager ($PagerLayers layers). Initial offload $ReclaimMiB MiB, limit $ReclaimLimitMiB MiB. GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB. Parking ceiling $ParkingLimitMiB MiB."
+                    Write-Host "hVQ ExpertPager ($PagerLayers layers). GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB."
+                    Write-Host "Initial offload $ReclaimMiB MiB of $ReclaimLimitMiB MiB total. Chat parking up to $ParkingLimitMiB MiB."
                 }
             } elseif ($qwen) {
                 $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)

@@ -67,8 +67,10 @@ If startup fails, open the `ServerLog` path reported by `status`.
 
 The source launcher enables [ExpertPager](native/windows/README.md#hvq-weight-paging)
 by default for flat hVQ. It frees expert weights to leave room for other
-apps and cached chats. To keep weights resident, stop the server and add
-`-ExpertPager:$false` to the start command.
+apps and cached chats. To target 4 GiB of free GPU memory, add
+`-GpuReserveMiB 4096` to the start command. The default is 3,584 MiB.
+`status` reports combined GPU capacity, the reserve and the resulting
+usage ceiling. To keep weights resident, use `-ExpertPager:$false`.
 
 Use one local client and omit `-Context`. This profile serves one
 sequence. The checkpoint allows up to 1,048,576 tokens, with practical

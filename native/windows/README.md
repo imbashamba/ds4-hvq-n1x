@@ -124,21 +124,41 @@ Aligned prefill (`DS41_N1X_STREAM_VQ=1`) automatically selects the
 resident build. For a pager-only rebuild after a full native build,
 stop the server and run `.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager`.
 
-| Start option | Default MiB | Meaning |
-|---|---:|---|
-| `-GpuReserveMiB` | 3,584 | Headroom across dedicated and shared adapter memory |
-| `-RamReserveMiB` | 3,584 | Headroom in both available physical RAM and Windows commit |
-| `-ReclaimMiB` | 3,072 | Initial expert weight offload |
-| `-ReclaimLimitMiB` | 3,584 | Maximum target offload under pressure |
-| `-ParkingLimitMiB` | 1,280 | Ceiling for three parked histories when running four chat slots |
+### Choose how much GPU memory to leave free
 
-Set either reserve to zero to disable that check. Set both to zero to
-hold the initial offload fixed. The pager overlaps reads and remapping
-on six layers by default. `-PagerLayers` accepts 2–15. The limit must
-cover the initial offload and cannot exceed 1,024 MiB × (layers − 1).
-Unless specified, it allows an extra MiB of weight release per MiB of
-parking above 768, up to that layer limit. `-ParkingLimitMiB` accepts
-768 through 4,096. Use 768 to restore the original parking policy.
+Set **`-GpuReserveMiB`** (alias `-ReservedGPUMiB`). For a 4 GiB reserve, run
+
+```powershell
+.\ds4-n1x.ps1 start -Profile ds41f -GpuReserveMiB 4096
+.\ds4-n1x.ps1 status -Profile ds41f
+```
+
+The target is **dedicated plus shared GPU capacity minus the reserve**.
+On a 113,904 MiB adapter, the default 3,584 MiB reserve gives a
+110,320 MiB usage ceiling. Check `GpuCapacityMiB`, `GpuReserveMiB` and
+`GpuCeilingMiB` while running. The engine measures usage across apps
+and adjusts the amount of offloaded weight as demand changes.
+
+Windows RAM has a separate safeguard. `-RamReserveMiB` defaults to
+3,584 MiB for both physical RAM and commit headroom. The tighter
+constraint wins. Set either reserve to zero to disable that check.
+Set both to zero for a fixed initial offload.
+
+### Advanced paging controls
+
+The pager initially releases up to 3,072 MiB, reduced for smaller
+positive GPU reserves or smaller explicit limits. With six layers it
+can release up to 5,120 MiB **in total**, including the initial amount.
+Whole expert spans can cause rounding. GPU reserves above 5 GiB
+automatically select additional layers, up to 15. More layers can
+increase overhead. The engine protects current selections and keeps
+capacity for one full layer, so a reserve can exceed what it can free.
+
+For controlled tests, `-PagerLayers` pins the layer count (2–15),
+`-ReclaimMiB` sets the initial offload and `-ReclaimLimitMiB` sets
+the total limit. The limit must cover the initial offload and cannot
+exceed 1,024 MiB × (layers − 1). `-ParkingLimitMiB` independently limits
+parked histories to 768–4,096 MiB, default 1,280 MiB.
 
 On a four-slot launch with a reserve enabled, the engine checks available
 space at each request boundary. It may keep more than 768 MiB of parked
