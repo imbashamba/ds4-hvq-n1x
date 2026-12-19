@@ -126,7 +126,7 @@ stop the server and run `.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager`.
 
 ### Choose how much GPU memory to leave free
 
-Set **`-GpuReserveMiB`** (alias `-ReservedGPUMiB`). For a 4 GiB reserve, run
+Set **`-GpuReserveMiB`**. For a 4 GiB reserve, run
 
 ```powershell
 .\ds4-n1x.ps1 start -Profile ds41f -GpuReserveMiB 4096

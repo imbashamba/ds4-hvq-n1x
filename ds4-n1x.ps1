@@ -27,7 +27,6 @@ param(
     [ValidateRange(0, 5)]
     [int]$DSparkVerify = 0,
     [switch]$ExpertPager,
-    [Alias('ReservedGPUMiB')]
     [ValidateRange(0, 16384)]
     [int]$GpuReserveMiB = 3584,
     [ValidateRange(0, 32768)]
