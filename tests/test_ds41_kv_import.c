@@ -92,6 +92,9 @@ static int ds4_gpu_tensor_write(ds4_gpu_tensor *dst, uint64_t off, const void *s
     return 1;
 }
 
+#define DS4_TEST_CHAT_CACHE 1
+static bool chat_room = true;
+static bool v41_chat_room(void) { return chat_room; }
 #include "../ds4_ds41_kvreuse.inc"
 
 static int write_blob(const char *path, const uint8_t *blob, size_t bytes) {
@@ -356,7 +359,7 @@ static int turn_cases(ds4_v41_state *st) {
     int32_t edited[KEY + DS4_N_SWA] = {0};
     memcpy(edited, prompt, sizeof prompt);
     edited[KEY] = 98;
-    v41_save_frontier(&v41_prefix, st, prompt, KEY, NULL, 0, NULL);
+    v41_save_frontier(&v41_active->partial, st, prompt, KEY, NULL, 0, NULL);
     for (size_t i = 0; i < nspans; i++) { memset(spans[i].t->data, 0x3c, (size_t)spans[i].bytes); }
     int prefix_ok = v41_kvreuse_peek(edited, KEY + DS4_N_SWA - 1, NULL) == 0 &&
         v41_kvreuse_restore(st, edited, KEY + DS4_N_SWA, NULL) == KEY;
@@ -515,7 +518,7 @@ static int disk_turn_cases(ds4_v41_state *st, const char *path) {
 
     /* Damage both copies, so a passing restore proves the bytes came back
      * from the file. */
-    fill_slot_spans(&T, 0x3c);
+    fill_slot_spans(&v41_active->turn, 0x3c);
     for (size_t i = 0; i < nspans; i++) { memset(spans[i].t->data, 0x3c, (size_t)spans[i].t->bytes); }
     memset(st->logits->data, 0x3c, (size_t)st->logits->bytes);
     st->n_past = 0;
@@ -532,7 +535,7 @@ static int disk_turn_cases(ds4_v41_state *st, const char *path) {
      * not have landed in the prompt slot, whose restore may serve a logits
      * row it never wrote. */
     failures += check_result("the payload landed in the turn slot",
-        T.valid && T.n == KEY && !K.valid);
+        v41_active->turn.valid && v41_active->turn.n == KEY && !v41_active->prompt.valid);
 
     /* The payload's own signature tail is what the restore compares. */
     failures += check_result("a changed image misses the turn payload",
@@ -564,13 +567,96 @@ static int disk_turn_cases(ds4_v41_state *st, const char *path) {
             !v41_kvreuse_import(path, 0, bytes, prompt, KEY);
         failures += check_result(v ? "a class byte the shape does not match is refused"
                                    : "an unknown class byte is refused",
-            refused && v41_kvreuse_peek(prompt, NEXT, image) == 0u && !K.valid && !T.valid);
+            refused && v41_kvreuse_peek(prompt, NEXT, image) == 0u && !v41_active->prompt.valid && !v41_active->turn.valid);
     }
     free(raw);
     failures += check_result("no turn checkpoint answers no key",
         v41_kvreuse_turn_key(NULL, 0) == 0u);
     ds4_gpu_tensor_free(st->mainh);
     st->mainh = NULL;
+    return failures;
+}
+
+/* The payload stays small. Only the host keys need to reach the threshold
+ * for parking a long chat. */
+static int chat_cases(ds4_v41_state *st) {
+    enum { N = 2048 };
+    int32_t a[N + 2] = {11}, b[N + 2] = {12}, c[] = {13};
+    uint64_t sig[N + 2] = {1};
+    int failures = 0;
+    a[N] = 17;
+    b[N] = 18;
+    uint32_t ctx = st->ctx;
+    uint8_t *images = st->himg;
+    st->ctx = N + 2;
+    st->himg = calloc(st->ctx, 1);
+    if (!st->himg || setenv("DS41_N1X_CHAT_CACHE", "1", 1)) abort();
+    v41_kvreuse_drop();
+    v41_kvreuse_save(st, a, N, NULL);
+    v41_kvreuse_save_turn(st, a, N, a + N, 1, NULL);
+    failures += check_result("unrelated prompt parks a long chat",
+        !v41_kvreuse_restore(st, c, 1, NULL) && v41_parked->prompt.valid && v41_parked->turn.valid);
+    v41_kvreuse_save(st, c, 1, NULL);
+    failures += check_result("a title request cannot evict the parked chat",
+        !v41_kvreuse_restore(st, b, N, NULL) && v41_kvreuse_peek(a, N + 2, NULL) == N + 1);
+    v41_kvreuse_save(st, b, N, NULL);
+    v41_kvreuse_save_turn(st, b, N, b + N, 1, NULL);
+    failures += check_result("peek never promotes a chat or skips image checks",
+        !v41_kvreuse_peek(a, N + 2, sig) && v41_kvreuse_peek(a, N, NULL) == N && v41_active->prompt.tok[0] == 12);
+    failures += check_result("longest matching turn promotes both slots",
+        v41_kvreuse_restore(st, a, N + 2, NULL) == N + 1 && v41_active->prompt.tok[0] == 11 &&
+        v41_active->turn.tok[0] == 11 && v41_parked->prompt.tok[0] == 12 && v41_parked->turn.tok[0] == 12);
+    b[N]++;
+    failures += check_result("edited turn falls back to the other prompt",
+        v41_kvreuse_restore(st, b, N + 2, NULL) == N && v41_active->prompt.tok[0] == 12);
+    const uint32_t cap = v41_active->prompt.tok_cap;
+    v41_active->prompt.tok_cap = 40u << 20;
+    failures += check_result("spare key capacity counts against parking budget", !v41_prepare_park(v41_active));
+    v41_active->prompt.tok_cap = cap;
+    chat_room = false;
+    failures += check_result("low memory restores once then releases spare slots",
+        v41_kvreuse_restore(st, a, N, NULL) == N && !v41_parked->prompt.tok && !v41_parked->turn.tok);
+    chat_room = true;
+    v41_kvreuse_restore(st, b, N, NULL);
+    v41_kvreuse_note_mount(1, 45);
+    failures += check_result("mount switch invalidates parked keys", !v41_kvreuse_peek(a, N, NULL));
+    v41_kvreuse_save(st, a, N, NULL);
+    st->dev_sample = 1;
+    failures += check_result("sampled repeat cannot restore just the final logits",
+        !v41_kvreuse_restore(st, a, N, NULL));
+    v41_save_frontier(&v41_active->partial, st, a, N - DS4_N_SWA, NULL, 0, NULL);
+    failures += check_result("sampled repeat can initialize from a verified suffix",
+        v41_kvreuse_restore(st, a, N, NULL) == N - DS4_N_SWA);
+    st->dev_sample = 0;
+    failures += check_result("a new conversation parks the first edit boundary",
+        !v41_kvreuse_restore(st, b, N, NULL) && v41_parked->partial.valid);
+    v41_kvreuse_save(st, b, N, NULL);
+    v41_save_frontier(&v41_active->partial, st, b, N - DS4_N_SWA - 2, NULL, 0, NULL);
+    a[N - 1]++;
+    b[N - 1]++;
+    failures += check_result("peek checks the parked image signature without swapping",
+        v41_kvreuse_peek(a, N, NULL) == N - DS4_N_SWA &&
+        !v41_kvreuse_peek(a, N, sig) && v41_active->prompt.tok[0] == 12);
+    failures += check_result("edits alternate between independent chat boundaries",
+        v41_kvreuse_restore(st, a, N, NULL) == N - DS4_N_SWA &&
+        v41_active->partial.tok[0] == 11 && v41_parked->partial.tok[0] == 12 &&
+        v41_kvreuse_restore(st, b, N, NULL) == N - DS4_N_SWA - 2 &&
+        v41_active->partial.tok[0] == 12 && v41_parked->partial.tok[0] == 11);
+    v41_active->partial.tok_cap = 40u << 20;
+    failures += check_result("an oversized edit boundary yields to the full prompt",
+        v41_prepare_park(v41_active) && !v41_active->partial.tok &&
+        v41_active->prompt.valid && v41_parked->partial.valid);
+    v41_kvreuse_note_mount(1, 55);
+    failures += check_result("mount switch invalidates both chats including edits",
+        !v41_kvreuse_peek(a, N, NULL) && !v41_active->prompt.valid);
+    int32_t roles[] = {4, 7, 3, 4, 7, 6, 1};
+    failures += check_result("last user marker within the final block",
+        v41_tail_role(roles, 7, 4, 7) == 4 && v41_tail_role(roles, 7, 2, 7) == 0 &&
+        !v41_tail_role(roles, 7, 4, -1));
+    unsetenv("DS41_N1X_CHAT_CACHE");
+    free(st->himg);
+    st->himg = images;
+    st->ctx = ctx;
     return failures;
 }
 
@@ -701,7 +787,7 @@ int main(void) {
                used ? " (used stale bytes)" : "");
         failures += loaded;
     }
-    ds4_gpu_tensor_free(K.mainh); K.mainh = NULL;
+    ds4_gpu_tensor_free(v41_active->prompt.mainh); v41_active->prompt.mainh = NULL;
     failures += rejected(path, mut, short_bytes, tokens, n, "short mainh with fresh allocation");
 
     /* Artifacts without towers never allocate a ring and export an empty
@@ -717,7 +803,7 @@ int main(void) {
     const size_t no_mtp_bytes = bytes - (size_t)mainh_bytes;
     int no_mtp = write_blob(path, mut, no_mtp_bytes) &&
         v41_kvreuse_import(path, 0, no_mtp_bytes, tokens, n) &&
-        v41_kvreuse_restore(&st, tokens, n, NULL) == n && K.mainh_bytes == 0u;
+        v41_kvreuse_restore(&st, tokens, n, NULL) == n && v41_active->prompt.mainh_bytes == 0u;
     printf("no-MTP checkpoint: %s\n", no_mtp ? "PASS" : "FAIL");
     failures += !no_mtp;
 
@@ -744,6 +830,7 @@ int main(void) {
     failures += vision_cases(&st, path);
     failures += turn_cases(&st);
     failures += disk_turn_cases(&st, path);
+    failures += chat_cases(&st);
     unlink(path);
     v41_kvreuse_cleanup();
     for (uint32_t il = 0; il < DS4_N_LAYER; il++) ds4_gpu_tensor_free(st.win[il]);

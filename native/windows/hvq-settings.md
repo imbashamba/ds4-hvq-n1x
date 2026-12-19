@@ -10,6 +10,63 @@ starts sampled text at three proposals. Set `$env:DS41_N1X_ADAPTIVE='0'`
 before launch for the previous policy. Use `-DSparkVerify 3` to pin
 the width. Layer looping is unavailable on the native hVQ path.
 
+## OpenCode prompt caching
+
+The Windows hVQ launcher keeps one active chat and can park one more
+between requests. Each chat has its own prompt, committed turn and
+optional checkpoint for edits. Requests still run one at a time.
+
+Parking requires a prompt of at least 2,048 tokens and at least 3.5 GiB
+of available Windows memory. The 384 MiB parking limit includes all
+three checkpoints. If they exceed the limit, the server drops the edit
+checkpoint first. Under memory pressure it can restore a parked chat
+and release the spare buffers. Parking uses memory only.
+
+For a short final user turn, the server saves an edit checkpoint at
+an existing prefill boundary before the user role marker. This
+uses the loaded model's user token and leaves batch boundaries intact.
+It applies to text prompts up to 131,072 tokens with the last user marker
+in the final chunk's worth of input. Exact sampled repeats need a fresh
+suffix to initialize the sampler. Exact greedy repeats can reuse all
+prompt tokens.
+
+To inspect a local request, look for `[v41] KV reuse` in
+`target/n1x/ds41f-1214-hVQ.stderr.log`. The numerator counts reused
+tokens and the denominator counts the full prompt. OpenAI-compatible
+clients get `usage.prompt_tokens_details.cached_tokens`. For streaming,
+request `stream_options.include_usage` and read the last usage event.
+An early system prompt or tool schema edit can legitimately give zero.
+Reuse checks token IDs, image identities and model state. Keep this
+single-user endpoint local. Chat names do not isolate cache entries.
+
+Set `$env:DS41_N1X_CHAT_CACHE='0'` to disable parking or
+`$env:DS41_N1X_PREFIX='0'` to disable partial checkpoints before a
+fresh start. Rebuild older servers to use these launcher defaults.
+Run the [synthetic check](hvq_chat_cache.py) with the server stopped.
+
+```powershell
+python native/windows/hvq_chat_cache.py target/chat-cache-check --long-chat --agent
+```
+
+Add `--shared-server <path-to-previous-exe>` to include the older build
+with one shared edit checkpoint. The [N1X results](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/chat-cache.csv)
+show cached tokens over total prompt tokens for two alternating chats.
+
+| Request | Parking and edits off | Shared edit checkpoint | Per-chat checkpoints |
+| --- | ---: | ---: | ---: |
+| A follow-up | 0 | 4,720 / 4,737 | 4,720 / 4,737 |
+| B follow-up | 0 | 2,830 / 2,847 | 2,830 / 2,847 |
+| A edited question | 0 | 0 | 4,096 / 4,718 |
+| B edited question | 0 | 0 | 2,048 / 2,828 |
+
+The new build reused 104,040 of 104,057 tokens after two intervening
+requests. In a separate API check, a parent called a lookup tool and a
+worker chat supplied its result. The parent processed just 12 fresh tokens
+on return and the worker processed 17 on its follow-up. Changing the start
+of a system instruction forced a full prefill in all three configurations.
+
+## Engram and GPU settings
+
 The N1X hVQ launcher uses [asynchronous Engram reads with four decode
 readers per shard](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/serving.md).
 BF16 remains the default. To restore the previous single-reader mode,

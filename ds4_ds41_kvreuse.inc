@@ -84,12 +84,26 @@ typedef struct {
     uint64_t bytes;             /* checkpoint VRAM, the log line's number */
 } v41_kv_slot;
 
-/* K: the reference's checkpoint, written with the state exactly at the prompt
- * end and before decode (core_v41_kvreuse.c:16-19).  T: the port addition,
- * written when the run ends (v41_kvreuse_save_turn). */
-static v41_kv_slot K, T;
-/* A volatile prefill boundary for edits inside a prior prompt. */
-static v41_kv_slot v41_prefix;
+/* Each conversation owns the prompt (K), committed turn (T), and
+ * partial prefill frontier together. Only the serial owner changes roles. */
+typedef struct {
+    v41_kv_slot prompt, turn, partial;
+} v41_chat_slot;
+
+static v41_chat_slot v41_primary;
+static v41_chat_slot *v41_active = &v41_primary;
+
+static void v41_kv_release(v41_kv_slot *s);
+
+static void v41_chat_release(v41_chat_slot *chat) {
+    v41_kv_release(&chat->prompt);
+    v41_kv_release(&chat->turn);
+    v41_kv_release(&chat->partial);
+}
+
+static void v41_chat_invalidate(v41_chat_slot *chat) {
+    chat->prompt.valid = chat->turn.valid = chat->partial.valid = 0;
+}
 
 /* The marker is only a placement hint. Restore still checks every ID,
  * the image signatures and model identity. Leave a full decoder window. */
@@ -102,11 +116,11 @@ static uint32_t v41_message_cut(const int32_t *prompt, uint32_t np, int user, in
     return 0;
 }
 
-#ifdef _WIN32
-/* Include spare buffer capacity and both host keys in the trace. */
-static uint64_t v41_prefix_reserved(void) {
-    const v41_kv_slot *s = &v41_prefix;
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+
+static uint64_t v41_slot_reserved(const v41_kv_slot *s) {
     uint64_t bytes = (uint64_t)s->tok_cap * (sizeof *s->tok + sizeof *s->sig);
+    if (s->logits) bytes += ds4_gpu_tensor_bytes(s->logits);
     if (s->mainh) bytes += ds4_gpu_tensor_bytes(s->mainh);
     for (uint32_t il = 0; il < DS4_MAX_LAYER; il++) {
         ds4_gpu_tensor *slots[] = {s->ckv[il], s->idk[il], s->win[il], s->cpk[il], s->cps[il]};
@@ -115,6 +129,52 @@ static uint64_t v41_prefix_reserved(void) {
         }
     }
     return bytes;
+}
+
+/* Only the active slot participates in disk import/export. */
+static v41_chat_slot v41_secondary;
+static v41_chat_slot *v41_parked = &v41_secondary;
+
+static int v41_chat_cache(void) {
+    const char *mode = getenv("DS41_N1X_CHAT_CACHE");
+    return mode && !strcmp(mode, "1");
+}
+
+/* Swap ownership without copying GPU spans or moving the selected key. */
+static void v41_unpark(void) {
+    v41_chat_slot *old = v41_active;
+    v41_active = v41_parked;
+    v41_parked = old;
+}
+
+#ifdef _WIN32
+static bool v41_chat_room(void) {
+    MEMORYSTATUSEX m = { .dwLength = sizeof m };
+    return GlobalMemoryStatusEx(&m) && m.ullAvailPhys >= (3584ull << 20);
+}
+#endif
+
+/* The full prompt and turn have priority over the optional edit boundary.
+ * Count spare tensor capacity, logits and host keys against the same cap. */
+static bool v41_prepare_park(v41_chat_slot *chat) {
+    const uint64_t budget = 384ull << 20;
+    if (!chat->prompt.valid || chat->prompt.n < 2048) return false;
+    const uint64_t base = v41_slot_reserved(&chat->prompt) + v41_slot_reserved(&chat->turn);
+    if (base > budget) return false;
+    if (v41_slot_reserved(&chat->partial) > budget - base)
+        v41_kv_release(&chat->partial);
+    return true;
+}
+
+/* Select a natural chunk boundary at or before a short final user turn.
+ * Never split a chunk or skip a fresh decoder window on its account. */
+static uint32_t v41_tail_role(const int32_t *prompt, uint32_t np, uint32_t cap, int user) {
+    /* Bound the extra partial checkpoint on very large contexts. */
+    if (user < 0 || np <= cap || np > 131072u) return 0;
+    for (uint32_t i = np; i > np - cap; ) {
+        if (prompt[--i] == user) return i;
+    }
+    return 0;
 }
 #endif
 
@@ -131,8 +191,8 @@ typedef enum { V41_KV_CLASS_PROMPT = 0, V41_KV_CLASS_TURN = 1 } v41_kv_class;
  * ABI is an int, so the caller's value is never trusted. */
 static v41_kv_slot *v41_kv_class_slot(v41_kv_class cls) {
     switch (cls) {
-        case V41_KV_CLASS_PROMPT: return &K;
-        case V41_KV_CLASS_TURN: return &T;
+        case V41_KV_CLASS_PROMPT: return &v41_active->prompt;
+        case V41_KV_CLASS_TURN: return &v41_active->turn;
     }
     return NULL;
 }
@@ -168,7 +228,12 @@ static void v41_turn_ids_add(v41_turn_ids *t, const int32_t *ids, uint32_t n) {
 
 static void v41_turn_ids_free(v41_turn_ids *t) { free(t->ids); memset(t, 0, sizeof *t); }
 
-static void v41_kvreuse_drop(void) { K.valid = 0; T.valid = 0; v41_prefix.valid = 0; }
+static void v41_kvreuse_drop(void) {
+    v41_chat_invalidate(v41_active);
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+    v41_chat_release(v41_parked);
+#endif
+}
 
 /* T's key: the prompt the turn checkpoint was saved with, then the ids the
  * state committed after it (v41_kvreuse_save_turn).  Answers that count and
@@ -178,9 +243,9 @@ static void v41_kvreuse_drop(void) { K.valid = 0; T.valid = 0; v41_prefix.valid 
  * needs the key because the store is its own: it writes the disk entry the
  * next process finds, and that key is the store's text. */
 uint32_t v41_kvreuse_turn_key(int32_t *out, uint32_t cap) {
-    if (!g_v41_kv_reuse || !T.valid || !T.n) return 0;
-    if (out && cap >= T.n) { memcpy(out, T.tok, (size_t)T.n * 4); }
-    return T.n;
+    if (!g_v41_kv_reuse || !v41_active->turn.valid || !v41_active->turn.n) return 0;
+    if (out && cap >= v41_active->turn.n) { memcpy(out, v41_active->turn.tok, (size_t)v41_active->turn.n * 4); }
+    return v41_active->turn.n;
 }
 
 /* Grow a checkpoint buffer when it is too small (1.5x; content not kept --
@@ -277,25 +342,26 @@ static void v41_kvreuse_adopt(ds4_v41_state *st, const v41_kv_slot *s, uint32_t 
 static void v41_kvreuse_save(const ds4_v41_state *st, const int32_t *prompt, uint32_t np,
                             const uint64_t *sig) {
     if (!g_v41_kv_reuse) return;
-    K.valid = 0;
+    v41_kv_slot *k = &v41_active->prompt;
+    k->valid = 0;
     bool ok = true;
-    uint64_t total = v41_kv_save_spans(&K, st, &ok);
+    uint64_t total = v41_kv_save_spans(k, st, &ok);
     const uint64_t vb = (uint64_t)DS4_N_VOCAB * 4;
-    if (ok) ok = v41_kvreuse_ensure(&K.logits, vb) && st->logits &&
-                 ds4_gpu_tensor_copy(K.logits, 0, st->logits, (uint64_t)st->last_logit_row * vb, vb);
+    if (ok) ok = v41_kvreuse_ensure(&k->logits, vb) && st->logits &&
+                 ds4_gpu_tensor_copy(k->logits, 0, st->logits, (uint64_t)st->last_logit_row * vb, vb);
     total += vb;
     if (ok && !ds4_gpu_synchronize()) ok = false;
     if (!ok) { fprintf(stderr, "ds4: [v41] KV checkpoint does not fit (VRAM); the next request prefills whole\n"); return; }
-    if (K.tok_cap < np) {
-        free(K.tok); free(K.sig);
-        K.tok_cap = np + np / 2;
-        K.tok = xmalloc((size_t)K.tok_cap * 4);
-        K.sig = xmalloc((size_t)K.tok_cap * 8);
+    if (k->tok_cap < np) {
+        free(k->tok); free(k->sig);
+        k->tok_cap = np + np / 2;
+        k->tok = xmalloc((size_t)k->tok_cap * 4);
+        k->sig = xmalloc((size_t)k->tok_cap * 8);
     }
-    memcpy(K.tok, prompt, (size_t)np * 4);
-    if (sig) { memcpy(K.sig, sig, (size_t)np * 8); }
-    else { memset(K.sig, 0, (size_t)np * 8); }
-    K.n = np; K.bytes = total; K.valid = 1;
+    memcpy(k->tok, prompt, (size_t)np * 4);
+    if (sig) { memcpy(k->sig, sig, (size_t)np * 8); }
+    else { memset(k->sig, 0, (size_t)np * 8); }
+    k->n = np; k->bytes = total; k->valid = 1;
 }
 
 /* Both partial and turn checkpoints omit logits. Only a strict extension
@@ -320,13 +386,13 @@ static void v41_save_frontier(v41_kv_slot *s, const ds4_v41_state *st, const int
     else { memset(s->sig, 0, (size_t)np * 8); }
     memset(s->sig + np, 0, (size_t)ng * 8);   /* a sampled position is text: no image identity */
     s->n = n; s->bytes = total; s->valid = 1;
-    fprintf(stderr, "[v41] KV %s checkpoint %u token (%.1f MB)\n", s == &T ? "turn" : "prefix", n, (double)total / 1048576.0);
+    fprintf(stderr, "[v41] KV %s checkpoint %u token (%.1f MB)\n", s == &v41_active->turn ? "turn" : "prefix", n, (double)total / 1048576.0);
 }
 
 static void v41_kvreuse_save_turn(const ds4_v41_state *st, const int32_t *prompt, uint32_t np,
                                   const int32_t *gen, uint32_t ng, const uint64_t *sig) {
     if (!g_v41_kv_reuse || !ng) return;
-    v41_save_frontier(&T, st, prompt, np, gen, ng, sig);
+    v41_save_frontier(&v41_active->turn, st, prompt, np, gen, ng, sig);
 }
 
 /* YoungAi 846c929c core_v41_kvreuse.c:97-100. Compare only the saved
@@ -339,20 +405,52 @@ static bool v41_kv_sig_match(const v41_kv_slot *s, const uint64_t *sig) {
     return true;
 }
 
-/* Which checkpoint describes this prompt: T first (its position is the previous
- * prompt plus that turn's committed tokens, so its reuse is longer), then K.
- * Both apply the reference's guard minus the copies (core_v41_kvreuse.c:96):
- * the saved prefix must match token for token and carry the same image
- * identity.  T is excluded at equal length -- it has no logits row, and an
- * identical prompt is K's case. */
-static const v41_kv_slot *v41_kvreuse_pick(const int32_t *prompt, uint32_t np, const uint64_t *sig) {
-    if (T.valid && T.n < np && memcmp(T.tok, prompt, (size_t)T.n * 4) == 0 && v41_kv_sig_match(&T, sig)) return &T;
-    if (K.valid && K.n <= np && memcmp(K.tok, prompt, (size_t)K.n * 4) == 0 && v41_kv_sig_match(&K, sig)) return &K;
+/* Only prompt checkpoints have logits for an exact hit. */
+static int v41_slot_matches(const v41_kv_slot *s, const int32_t *prompt, uint32_t np,
+                            const uint64_t *sig, bool exact) {
+    return s->valid && (s->n < np || (exact && s->n == np)) &&
+           !memcmp(s->tok, prompt, (size_t)s->n * 4) && v41_kv_sig_match(s, sig);
+}
+
+static const v41_kv_slot *v41_partial_match(const v41_chat_slot *chat, const int32_t *prompt,
+                                            uint32_t np, const uint64_t *sig) {
     /* A skipped decoder segment needs at least a full fresh window. */
-    const v41_kv_slot *p = &v41_prefix;
-    if (p->valid && p->n < np && np - p->n >= DS4_N_SWA &&
-        memcmp(p->tok, prompt, (size_t)p->n * 4) == 0 && v41_kv_sig_match(p, sig)) { return p; }
-    return NULL;
+    const v41_kv_slot *p = &chat->partial;
+    return p->n < np && np - p->n >= DS4_N_SWA && v41_slot_matches(p, prompt, np, sig, false)
+        ? p : NULL;
+}
+
+typedef struct {
+    const v41_chat_slot *owner;
+    const v41_kv_slot *checkpoint;
+} v41_kv_hit;
+
+static v41_kv_hit v41_chat_match(const v41_chat_slot *chat, const int32_t *prompt,
+                                 uint32_t np, const uint64_t *sig) {
+    const v41_kv_slot *t = &chat->turn, *k = &chat->prompt;
+    const v41_kv_slot *best = v41_slot_matches(t, prompt, np, sig, false) ? t : NULL;
+    if ((!best || k->n > best->n) && v41_slot_matches(k, prompt, np, sig, true)) best = k;
+    if (!best) best = v41_partial_match(chat, prompt, np, sig);
+    return (v41_kv_hit){chat, best};
+}
+
+/* Peek and restore make the same read-only choice. Prefer the active
+ * conversation on ties and complete checkpoints over edit boundaries. */
+static v41_kv_hit v41_kvreuse_pick(const int32_t *prompt, uint32_t np, const uint64_t *sig) {
+    v41_kv_hit best = v41_chat_match(v41_active, prompt, np, sig);
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+    if (v41_chat_cache()) {
+        v41_kv_hit other = v41_chat_match(v41_parked, prompt, np, sig);
+        if (other.checkpoint) {
+            if (!best.checkpoint) return other;
+            const bool partial = best.checkpoint == &best.owner->partial;
+            const bool other_partial = other.checkpoint == &other.owner->partial;
+            if (partial != other_partial) return partial ? other : best;
+            if (other.checkpoint->n > best.checkpoint->n) return other;
+        }
+    }
+#endif
+    return best;
 }
 
 /* Called on a freshly allocated state, before the chunk loop: when a
@@ -364,7 +462,21 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
                                    const uint64_t *sig) {
     g_v41_kvreuse_last_reused = 0;
     if (!g_v41_kv_reuse) return 0;
-    const v41_kv_slot *s = v41_kvreuse_pick(prompt, np, sig);
+    const v41_kv_hit hit = v41_kvreuse_pick(prompt, np, sig);
+    const v41_kv_slot *s = hit.checkpoint;
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+    if (v41_chat_cache()) {
+        bool keep_parked = v41_chat_room();
+        if (hit.owner == v41_parked) {
+            keep_parked = keep_parked && v41_prepare_park(v41_active);
+            v41_unpark();
+        } else if (!s) {
+            if (keep_parked && v41_prepare_park(v41_active)) v41_unpark();
+            v41_chat_invalidate(v41_active);
+        }
+        if (!keep_parked) v41_chat_release(v41_parked);
+    }
+#endif
     if (!s || s->n > st->ctx) return 0;
     /* Named deviation from core_v41_kvreuse.c:109 at 7fb26cc: its full hit
      * restores logits but leaves the sampler's position slot uninitialized
@@ -372,8 +484,13 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
      * checkpoint carries that state; a suffix writes it through forward.
      * Only K can hit at full length (the pick excludes T there). */
     if (st->dev_sample && s->n == np) {
-        fprintf(stderr, "[v41] sampled full-prefix hit: cold prefill for sampler state\n");
-        return 0;
+        /* A validated earlier boundary also provides fresh forward rows.
+         * Never use a prompt-end logits row alone for device sampling. */
+        s = v41_partial_match(hit.owner, prompt, np, sig);
+        if (!s) {
+            fprintf(stderr, "[v41] sampled full-prefix hit: cold prefill for sampler state\n");
+            return 0;
+        }
     }
     bool ok = v41_kv_load_spans(s, st);
     if (ok && s->n == np) {   /* identical prompt: the logits row lands at row 0, nothing is prefilled */
@@ -385,7 +502,7 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
         fprintf(stderr, "ds4: [v41] KV checkpoint does not copy into the fresh state; this request prefills whole\n");
         return 0;
     }
-    v41_kvreuse_adopt(st, s, np, s == &T ? "turn " : s == &v41_prefix ? "prefix " : "");
+    v41_kvreuse_adopt(st, s, np, s == &v41_active->turn ? "turn " : s == &v41_active->partial ? "prefix " : "");
     return s->n;
 }
 
@@ -398,7 +515,7 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
  * optimistic, and an optimistic seed is an exact prefix of the prompt). */
 uint32_t v41_kvreuse_peek(const int32_t *prompt, uint32_t np, const uint64_t *sig) {
     if (!g_v41_kv_reuse) return 0;
-    const v41_kv_slot *s = v41_kvreuse_pick(prompt, np, sig);
+    const v41_kv_slot *s = v41_kvreuse_pick(prompt, np, sig).checkpoint;
     return s ? s->n : 0;
 }
 
@@ -439,7 +556,7 @@ static bool v41_suffix_fit(ds4_v41_state *st, uint32_t cap, uint32_t np, uint32_
 void v41_kvreuse_note_mount(int has_mount, uint64_t hash) {
     if (g_v41_kv_mount_has == has_mount && g_v41_kv_mount_hash == hash) return;
     g_v41_kv_mount_has = has_mount; g_v41_kv_mount_hash = hash;
-    if (K.valid || T.valid) fprintf(stderr, "ds4: [v41] amplifier changed; the KV checkpoint is dropped\n");
+    if (v41_active->prompt.valid || v41_active->turn.valid) fprintf(stderr, "ds4: [v41] amplifier changed; the KV checkpoint is dropped\n");
     v41_kvreuse_drop();
 }
 
@@ -718,9 +835,10 @@ static void v41_kv_release(v41_kv_slot *s) {
 }
 
 static void v41_kvreuse_cleanup(void) {
-    v41_kv_release(&K);
-    v41_kv_release(&T);
-    v41_kv_release(&v41_prefix);
+    v41_chat_release(v41_active);
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+    v41_chat_release(v41_parked);
+#endif
     g_v41_kv_mount_has = 0; g_v41_kv_mount_hash = 0;   /* forget the previous model identity */
     free(g_v41_kv_span_buf);
     g_v41_kv_span_buf = NULL;

@@ -89,6 +89,10 @@ hVQ explicitly. For reasoning, replace `#none` with `#low`, `#medium`,
 opencode run -m "ds4-hvq-n1x/DeepSeek-V4.1-Flash-1214-hVQ#none" "Say hello."
 ```
 
+If OpenCode shows zero cached tokens, check the server log for
+`[v41] KV reuse`. The [hVQ cache settings](native/windows/hvq-settings.md#opencode-prompt-caching)
+explain which conversational prefixes survive a chat switch.
+
 The built-in `test` checks the running server. The optional `bench` runs
 8K retrieval, an exact resend and a 128-token prose request.
 

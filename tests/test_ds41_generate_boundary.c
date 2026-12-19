@@ -295,7 +295,7 @@ static void v41_kvreuse_save(ds4_v41_state *st, const int *ids, uint32_t n, cons
 static int g_v41_kv_reuse = 1;
 static int ds4_token_user(ds4_engine *e) { return 2; }
 static int ds4_token_assistant(ds4_engine *e) { return 3; }
-static int v41_prefix;
+static struct { int partial; } fixture_chat, *v41_active = &fixture_chat;
 static void v41_save_frontier(int *slot, const ds4_v41_state *st, const int32_t *ids,
                               uint32_t np, const int32_t *gen, uint32_t ng, const uint64_t *sig) {
     if (np != 13u || st->n_past != np || ng || sig) abort();
@@ -484,11 +484,11 @@ static int message_boundary(void) {
         g_ds4_v41_emit_trace = pass != 3;
         g_v41_progress = pass == 0 ? cancel_cut : NULL;
         g_v41_kv_reuse = pass != 1;
-        g_emitted = g_body_calls = v41_prefix = 0;
+        g_emitted = g_body_calls = v41_active->partial = 0;
         int rc = ds4_v41_generate_argmax(&engine, ids, 36, 1, 1, 0, NULL, NULL, emit, NULL);
         ok = ok && ds4_engine_v41_last_decode_steps() == (pass != 0) &&
              (pass == 0 ? rc != 0 : rc == 0) && g_emitted == (pass != 0) &&
-             v41_prefix == (pass == 2 ? 13 : 0) && g_body_calls == (pass == 2 ? 2 : 1);
+             v41_active->partial == (pass == 2 ? 13 : 0) && g_body_calls == (pass == 2 ? 2 : 1);
     }
     printf("message checkpoint, cancellation and disabled reuse: %s\n", ok ? "PASS" : "FAIL");
     return !ok;

@@ -906,6 +906,10 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         st.vimg = imgs;
         const char *prefix = g_v41_kv_reuse && !imgs ? getenv("DS41_N1X_PREFIX") : NULL;
         const bool chunk = prefix && !strcmp(prefix, "1");
+#ifdef _WIN32
+        const uint32_t tail = prefix && !strcmp(prefix, "tail") && v41_chat_room()
+            ? v41_tail_role(prompt, np, cap, ds4_token_user(e)) : 0;
+#endif
         /* Splitting a block can change logits. Keep the comparison trace-only. */
         const uint32_t cut = g_ds4_v41_emit_trace && prefix && !strcmp(prefix, "message")
             ? v41_message_cut(prompt, np, ds4_token_user(e), ds4_token_assistant(e)) : 0u;
@@ -921,12 +925,17 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                 break;
             }
             /* One volatile slot. Check cancellation before replacing it. */
-            if (ok && st.n_past == c0 && (c0 == cut || (chunk && np - c0 >= cap && np - c0 < 2u * cap))) {
-                v41_save_frontier(&v41_prefix, &st, prompt, c0, NULL, 0, NULL);
+            bool checkpoint = c0 == cut || (chunk && np - c0 >= cap && np - c0 < 2u * cap);
 #ifdef _WIN32
-                if (g_ds4_v41_emit_trace && v41_prefix.valid) {
+            if (tail && c0 <= tail && np - c0 >= DS4_N_SWA &&
+                c0 + v41_chunk_nc(np, c0, cap, 0) > tail) checkpoint = true;
+#endif
+            if (ok && st.n_past == c0 && checkpoint) {
+                v41_save_frontier(&v41_active->partial, &st, prompt, c0, NULL, 0, NULL);
+#ifdef _WIN32
+                if (g_ds4_v41_emit_trace && v41_active->partial.valid) {
                     fprintf(stderr, "[kv-prefix] n=%u bytes=%llu reserved=%llu\n", c0,
-                            (unsigned long long)v41_prefix.bytes, (unsigned long long)v41_prefix_reserved());
+                            (unsigned long long)v41_active->partial.bytes, (unsigned long long)v41_slot_reserved(&v41_active->partial));
                 }
 #endif
             }
