@@ -27,12 +27,37 @@ try {
         $prior[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
+    $ExpertPager = $false
     $values = & $settings
+    if ($values.Keys -match '^DS41_N1X_(RECLAIM|PAGER|SPLIT|VMM|GPU_RESERVE|RAM_RESERVE)') {
+        throw 'Resident launch inherited experimental settings'
+    }
     foreach ($key in $expected.Keys) {
         if ($values[$key] -cne $expected[$key]) {
             throw "$key expected $($expected[$key]), got $($values[$key])"
         }
     }
+    $ExpertPager = $true
+    $PagerLayers = 6
+    $GpuReserveMiB = 3584
+    $RamReserveMiB = 0
+    $ReclaimMiB = 2048
+    $ReclaimLimitMiB = 4096
+    $values = & $settings
+    $pager = @{
+        DS41_N1X_RECLAIM_MIB = '2048'
+        DS41_N1X_RECLAIM_LIMIT_MIB = '4096'
+        DS41_N1X_GPU_RESERVE_MIB = '3584'
+        DS41_N1X_RAM_RESERVE_MIB = '0'
+        DS41_N1X_PAGER_LAYERS = '6'
+        DS41_N1X_VMM_LAYERS = '6'
+        DS41_N1X_SPLIT_LAYERS = '6'
+        DS41_N1X_PAGER_OVERLAP = '1'
+    }
+    foreach ($key in $pager.Keys) {
+        if ($values[$key] -cne $pager[$key]) { throw "Unexpected pager setting $key" }
+    }
+    $ExpertPager = $false
     $env:DS41_N1X_READERS = '1'
     $env:DS41_N1X_GRAPH_REUSE = '0'
     $env:DS41_N1X_PREFETCH = '0'

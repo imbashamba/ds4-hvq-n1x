@@ -26,6 +26,17 @@ param(
     [int]$MtpDraft = 3,
     [ValidateRange(0, 5)]
     [int]$DSparkVerify = 0,
+    [switch]$ExpertPager,
+    [ValidateRange(0, 16384)]
+    [int]$GpuReserveMiB = 3584,
+    [ValidateRange(0, 32768)]
+    [int]$RamReserveMiB = 3584,
+    [ValidateRange(1, 14336)]
+    [int]$ReclaimMiB = 3072,
+    [ValidateRange(1, 14336)]
+    [int]$ReclaimLimitMiB = $ReclaimMiB,
+    [ValidateRange(2, 15)]
+    [int]$PagerLayers = 6,
     [ValidateSet('1','2','3','4','auto','auto3','auto4')]
     [string]$LoopPasses = '1',
     [ValidateRange(0.0, 1.0)]
@@ -42,7 +53,26 @@ $port = 8081
 $url = "http://127.0.0.1:$port"
 $stcResident = @(Get-Process -Name ds4-stc -ErrorAction SilentlyContinue)
 $nativeServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
+$pagerServer = Join-Path $PSScriptRoot 'target/n1x-pager/ds4-server.exe'
 $hvqId = 'DeepSeek-V4.1-Flash-1214-hVQ'
+
+$pagerOptions = @('GpuReserveMiB','RamReserveMiB','ReclaimMiB','ReclaimLimitMiB','PagerLayers')
+if ($pagerOptions | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+    if (!$ExpertPager -or $Action -ne 'start') {
+        throw 'Memory controls require start -Profile ds41f -ExpertPager.'
+    }
+}
+if ($ExpertPager) {
+    if ($Profile -notin @('ds41f','ds41f-1214-hVQ') -or $Action -notin @('start','build')) {
+        throw 'Use -ExpertPager with start or build -Profile ds41f.'
+    }
+    if ($ReclaimLimitMiB -lt $ReclaimMiB -or $ReclaimLimitMiB -gt ($PagerLayers - 1) * 1024) {
+        throw 'Require ReclaimMiB <= ReclaimLimitMiB <= 1024 x (PagerLayers - 1).'
+    }
+    if ($Action -eq 'start' -and $env:DS41_N1X_STREAM_VQ -eq '1') {
+        throw 'The experimental pager requires flat hVQ weights. Unset DS41_N1X_STREAM_VQ first.'
+    }
+}
 $ggufServer = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
 
 function Get-ProfileModel {
@@ -91,6 +121,19 @@ function Get-HvqLaunchSettings {
     foreach ($key in $defaults.Keys) {
         if (![Environment]::GetEnvironmentVariable($key)) { $settings[$key] = $defaults[$key] }
     }
+    if ($ExpertPager) {
+        # Pin the live configuration so inherited diagnostic overrides cannot
+        # change the layout or turn a disabled budget back on.
+        $settings.DS41_N1X_RECLAIM_MIB = "$ReclaimMiB"
+        $settings.DS41_N1X_RECLAIM_LIMIT_MIB = "$ReclaimLimitMiB"
+        $settings.DS41_N1X_GPU_RESERVE_MIB = "$GpuReserveMiB"
+        $settings.DS41_N1X_RAM_RESERVE_MIB = "$RamReserveMiB"
+        $settings.DS41_N1X_RESERVE_MIB = '0'
+        $settings.DS41_N1X_PAGER_LAYERS = "$PagerLayers"
+        $settings.DS41_N1X_VMM_LAYERS = "$PagerLayers"
+        $settings.DS41_N1X_SPLIT_LAYERS = "$PagerLayers"
+        $settings.DS41_N1X_PAGER_OVERLAP = '1'
+    }
     return $settings
 }
 
@@ -124,8 +167,8 @@ function Get-N1xOwners {
         if ($item.ExecutablePath -eq $stcExe) {
             if ($cmd -notmatch '^(?:"[^"]+"|\S+)\s+(?<fixed>--stc2\s+)?(?:--reasoning-effort\s+\S+\s+)?serve\s+') { continue }
             $name = if ($Matches.fixed) { 'ds41f-1214-2.19' } else { 'ds41f-1214' }
-        } elseif ($item.ExecutablePath -eq $nativeServer) {
-            if ($cmd -match '(?:^|\s)--profile\s+"?qwen38fn-best"?(?:\s|$)') {
+        } elseif ($item.ExecutablePath -in @($nativeServer, $pagerServer)) {
+            if ($item.ExecutablePath -eq $nativeServer -and $cmd -match '(?:^|\s)--profile\s+"?qwen38fn-best"?(?:\s|$)') {
                 $name = 'qwen38fn-best'
             } elseif ($cmd -match ('(?:^|\s)--model-id\s+"?{0}"?(?:\s|$)' -f [regex]::Escape($hvqId))) {
                 $name = 'ds41f-1214-hVQ'
@@ -330,8 +373,9 @@ if ($hvq) {
     if ($Backend -ne 'cuda' -or $MaxSeqs -gt 1 -or $PSBoundParameters.ContainsKey('Context')) {
         throw '1214 hVQ uses CUDA, one sequence and the checkpoint context. Omit -Context.'
     }
-    $server = $nativeServer
-    $log = Join-Path $PSScriptRoot 'target/n1x/ds41f-1214-hVQ.stderr.log'
+    $usingPager = $ExpertPager -or ($pagerServer -in $owners.ExecutablePath)
+    $server = if ($usingPager) { $pagerServer } else { $nativeServer }
+    $log = Join-Path (Split-Path -Parent $server) 'ds41f-1214-hVQ.stderr.log'
     $modelId = $hvqId
     if (!$PSBoundParameters.ContainsKey('Model')) {
         $Model = Join-Path $HOME 'models/Baekpica/DeepSeek-V4.1-Flash-1214-VQ-GGUF'
@@ -427,6 +471,8 @@ switch ($Action) {
 .\ds4-n1x.ps1 test -Profile ds41f-1214    Run four greedy answer checks
 .\ds4-n1x.ps1 start -Profile ds41f-1214-2.19  Experimental fixed STC2 text server with embedded DSpark
 .\ds4-n1x.ps1 bench -Profile ds41f-1214-2.19  8K retrieval, reuse and 128-token decode (also accepts ds41f-1214)
+.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager   Build the experimental pager after the normal build
+.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager   Use six layers, overlapped reads and adaptive reserves
 .\ds4-n1x.ps1 start -Profile ds41f        Alias for ds41f-1214-hVQ
 .\ds4-n1x.ps1 start -Profile ds41f-1214-hVQ   Native Baekpica 1214 GGUF with its own Engram and vision files
 .\ds4-n1x.ps1 test -Profile ds41f-1214-hVQ    Check the resident hVQ server
@@ -447,6 +493,9 @@ switch ($Action) {
 Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
+With -ExpertPager, -GpuReserveMiB and -RamReserveMiB default to 3584 each. Zero disables that check.
+-ReclaimMiB defaults to 3072. -ReclaimLimitMiB defaults to initial offload. -PagerLayers defaults to 6.
+The reserve is a soft target. Omit -ExpertPager to keep weights resident.
 1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
 Expert prefill defaults to flat BF16. Restart after changing either variable below.
 Set DS41_N1X_STREAM_VQ=1 and DS4_DS41_VQ_FP8=1 for FP8 on eligible aligned layers.
@@ -509,6 +558,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             ServerLog = $log
             Executable = $executable
             Built = Test-Path -LiteralPath $executable -PathType Leaf
+            ExpertPager = $hvq -and $usingPager
             ServerBuilt = Test-Path -LiteralPath $server -PathType Leaf
             Target = $Model
             FirstShard = $Model
@@ -539,7 +589,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     'start' {
         $resident = Get-ResidentServer
         if ($resident) {
-            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft','DSparkVerify','LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft','DSparkVerify','ExpertPager','LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
@@ -554,7 +604,10 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             if (Get-Process -Name ds4 -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe }) {
                 throw 'Wait for the active one-shot generation to finish before starting the resident server.'
             }
-            if (!(Test-Path -LiteralPath $server -PathType Leaf)) { throw 'Run .\ds4-n1x.ps1 build first.' }
+            if (!(Test-Path -LiteralPath $server -PathType Leaf)) {
+                if ($ExpertPager) { throw 'Run .\ds4-n1x.ps1 build -Profile ds41f -ExpertPager first.' }
+                throw 'Run .\ds4-n1x.ps1 build first.'
+            }
             $shard = (Get-Item -LiteralPath $Model -ErrorAction Stop).FullName
             Assert-PortFree
             if (!$PSBoundParameters.ContainsKey('Context')) { $Context = 250000 }
@@ -580,6 +633,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 # The embedded drafter always proposes five. Only verification width varies.
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
                 $settings = Get-HvqLaunchSettings
+                if ($ExpertPager) {
+                    Write-Host "Experimental hVQ pager ($PagerLayers layers). Initial offload $ReclaimMiB MiB, limit $ReclaimLimitMiB MiB. GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB."
+                }
             } elseif ($qwen) {
                 $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)
                 if ($PSBoundParameters.ContainsKey('MtpMode')) { $launch.ArgumentList += @('--mtp-mode', $MtpMode.ToLowerInvariant()) }
@@ -654,7 +710,11 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     }
     'build' {
         if (Get-ResidentServer) { throw 'Stop the resident server before rebuilding its DLLs.' }
-        & "$PSScriptRoot/native/windows/build.ps1" -Smoke
+        if ($ExpertPager) {
+            & "$PSScriptRoot/native/windows/build.ps1" -ExpertPager
+        } else {
+            & "$PSScriptRoot/native/windows/build.ps1" -Smoke
+        }
         return
     }
 }

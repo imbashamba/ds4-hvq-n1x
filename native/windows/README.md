@@ -104,15 +104,49 @@ stop the server and run `ds4-bench.exe` with `--prompt-file` and
 `--engram-dir`. It measures full prefill at each size. The launcher's
 `bench` command instead sends HTTP requests to the running server.
 
-For [expert residency and CUDA VMM measurements](../../docs/evidence/experiments/n1x-1214-hvq-vmm.md),
-use `-RouteProbe` for offline replay or `-ExpertPager` for the isolated live
-server. The experimental engine can target a 3.5 GiB reserve with
-`DS41_N1X_RESERVE_MIB=3584` and `DS41_N1X_RECLAIM_MIB=3072`.
-The inference thread can also reclaim idle weights. Use
-`DS41_N1X_GPU_RESERVE_MIB` and `DS41_N1X_RAM_RESERVE_MIB` to override
-each reserve independently. Set `DS41_N1X_RECLAIM_LIMIT_MIB` above the
-initial offload to allow more release under pressure. These targets are
-soft. The production launcher remains fully resident.
+## Optional hVQ weight paging
+
+To leave room for other apps, build the experimental server after a
+normal native build. Stop the resident server before rebuilding. The
+pager uses the flat Baekpica 1214 hVQ GGUF and the same sidecars,
+model ID, port and OpenCode configuration as the regular launch.
+
+```powershell
+.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager
+.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager
+.\ds4-n1x.ps1 status
+```
+
+`status` reports `ExpertPager`, the executable and its log. Use
+`stop` before changing settings. Starting without `-ExpertPager`
+returns to the fully resident server. The opt-in executable lives in
+`target/n1x-pager` and is built from source. Unset
+`DS41_N1X_STREAM_VQ` before using it.
+
+| Start option | Default MiB | Meaning |
+|---|---:|---|
+| `-GpuReserveMiB` | 3,584 | Headroom across dedicated and shared adapter memory |
+| `-RamReserveMiB` | 3,584 | Headroom in both available physical RAM and Windows commit |
+| `-ReclaimMiB` | 3,072 | Initial expert weight offload |
+| `-ReclaimLimitMiB` | Initial offload | Maximum target offload under pressure |
+
+Set either reserve to zero to disable that check. Set both to zero to
+hold the initial offload fixed. The pager overlaps reads and remapping
+on six layers by default. `-PagerLayers` accepts 2–15. The limit must
+cover the initial offload and cannot exceed 1,024 MiB × (layers − 1).
+To allow additional release during a spike, for example, start with
+`-ExpertPager -ReclaimLimitMiB 5120` on six layers.
+
+The owner can release weights during inference and while idle, then
+restore them on demand. Reserves are soft targets. Long GPU operations,
+whole-span rounding or an exhausted pool can leave less headroom.
+Parking budgets and maximum context length stay unchanged. Use
+`python native/windows/hvq_context_cache.py` on a fresh server to check
+a local tool call and two large chats. The test sends synthetic history
+and can take several minutes.
+
+See the [measurements and engine settings](../../docs/evidence/experiments/n1x-1214-hvq-vmm.md)
+for the fixed-budget comparison, raw counters and offline route replay.
 
 ## Run prerequisites
 
