@@ -23,10 +23,10 @@ can share a system prompt or tool definitions. A partial match lets the
 second agent reuse that work while the first keeps its own history, subject
 to the slot and memory limits. A full prompt or turn match resumes its slot.
 
-By default parked chats share up to 768 MiB, separate from the active
-request. The [opt-in expert pager](README.md#optional-hvq-weight-paging)
-can retain up to 1,280 MiB with four chats when headroom permits.
-Set `-ParkingLimitMiB 768` to keep the normal ceiling.
+With four chats the default [ExpertPager](README.md#hvq-weight-paging)
+can retain up to 1,280 MiB of parked checkpoints when headroom permits.
+The active request has a separate budget. Set `-ParkingLimitMiB 768`
+to match the fully resident server's parking ceiling.
 At restore, the engine budgets half the available Windows RAM above
 2,048 MiB. For example, 2,900 MiB available allows 426 MiB for parking.
 Prompts get space first, then committed turns, then edit checkpoints,

@@ -57,7 +57,7 @@ foreach ($file in 'VC\Auxiliary\Build\vcvarsarm64.bat','VC\Tools\Llvm\ARM64\bin\
 ## Build and smoke test
 
 ```powershell
-.\native\windows\build.ps1 -Smoke
+.\ds4-n1x.ps1 build -Profile ds41f
 ```
 
 The script loads the ARM64 developer environment and installs
@@ -67,8 +67,9 @@ source](update-llama-source.ps1) used by the [separate GGUF helper](build-gguf.p
 The smoke checks exercise the hosts, shard mapping and CUDA VQ kernels
 with repository fixtures. They require no checkpoint.
 
-The release binaries are `target\n1x\ds4.exe`, `ds4-server.exe` and
-`ds4-bench.exe`. The hVQ launcher runs **ds4-server.exe** directly.
+The build puts the CLI, benchmark and resident server in `target\n1x`
+and the pager build of `ds4-server.exe` in `target\n1x-pager`.
+The launcher starts one server process. ExpertPager runs inside it.
 Keep the generated DLLs beside the executables. Use a full build after
 changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
 
@@ -104,24 +105,24 @@ stop the server and run `ds4-bench.exe` with `--prompt-file` and
 `--engram-dir`. It measures full prefill at each size. The launcher's
 `bench` command instead sends HTTP requests to the running server.
 
-## Optional hVQ weight paging
+## hVQ weight paging
 
-To leave room for other apps, build the experimental server after a
-normal native build. Stop the resident server before rebuilding. The
-pager uses the flat Baekpica 1214 hVQ GGUF and the same sidecars,
-model ID, port and OpenCode configuration as the regular launch.
+The source launcher enables ExpertPager for flat `ds41f` and
+`ds41f-1214-hVQ` starts. It reloads evicted experts from the same GGUF.
+This leaves more room for other apps and parked chats at the cost of
+extra reads. The model ID, port and OpenCode configuration stay the same.
 
 ```powershell
-.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager
-.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager
-.\ds4-n1x.ps1 status
+.\ds4-n1x.ps1 start -Profile ds41f
+.\ds4-n1x.ps1 status -Profile ds41f
 ```
 
-`status` reports `ExpertPager`, the executable and its log. Use
-`stop` before changing settings. Starting without `-ExpertPager`
-returns to the fully resident server. The opt-in executable lives in
-`target/n1x-pager` and is built from source. Unset
-`DS41_N1X_STREAM_VQ` before using it.
+Check `ExpertPager`, `Executable` and `ServerLog` in the status output.
+To keep weights resident, stop the server and run
+`.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager:$false`.
+Aligned prefill (`DS41_N1X_STREAM_VQ=1`) automatically selects the
+resident build. For a pager-only rebuild after a full native build,
+stop the server and run `.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager`.
 
 | Start option | Default MiB | Meaning |
 |---|---:|---|
@@ -193,7 +194,7 @@ out of memory well below the checkpoint's maximum length.
 | Symptom | Check |
 |---|---|
 | NVCC or the linker cannot find CUDA | Check `CUDA_PATH`, the ARM64 import libraries and the SDK above. Reopen PowerShell after installing tools. |
-| Server exits before discovery | Inspect `target\n1x\ds41f-1214-hVQ.stderr.log`, the four model files, free memory and port 8081. |
+| Server exits before discovery | Check `ServerLog` from `.\ds4-n1x.ps1 status -Profile ds41f`, the four model files, free memory and port 8081. |
 | Wrong model in the client | Compare `(Invoke-RestMethod http://127.0.0.1:8081/v1/models).data.id` with `DeepSeek-V4.1-Flash-1214-hVQ`. Pass the full profile on start and select that model in OpenCode. |
 | Slow first response | Time startup and the first real prompt separately. Deferred loading and a full prefill can both add latency. Compare with an exact resend using `bench`. |
 

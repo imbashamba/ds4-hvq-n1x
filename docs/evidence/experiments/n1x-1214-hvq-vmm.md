@@ -50,8 +50,9 @@ measure response to real desktop contention.
 
 ### What the engine controls
 
-The isolated `-ExpertPager` build supports these settings. The normal
-launcher and packaged server keep their current defaults.
+The table describes the pager binary when launched directly. The
+[Windows launcher](../../../native/windows/README.md#hvq-weight-paging)
+enables paging by default for flat hVQ and sets the reserves and parking limit.
 
 | Setting | Meaning |
 |---|---|
@@ -61,7 +62,7 @@ launcher and packaged server keep their current defaults.
 | `DS41_N1X_GPU_RESERVE_MIB` | Overrides GPU headroom, 0–16,384 MiB. Zero disables this check. |
 | `DS41_N1X_RAM_RESERVE_MIB` | Overrides host headroom, 0–32,768 MiB. Zero disables this check. |
 | `DS4_N1X_BUDGET_NOTIFY` | Set to `0` to use polling alone. By default, try CUDA over-budget notifications to request an earlier sample. |
-| `DS41_N1X_PARKING_MIB` | Parking ceiling for four chats with adaptive paging. Defaults to 768 MiB in the direct binary. The opt-in launcher sets 1,280 MiB and allows a further 512 MiB of weight release by default. |
+| `DS41_N1X_PARKING_MIB` | Parking ceiling for four chats with adaptive paging. Defaults to 768 MiB in the direct binary. The launcher sets 1,280 MiB and allows a further 512 MiB of weight release by default. |
 | `DS41_N1X_PAGER_OVERLAP` | Set to `1` to submit a GGUF read while remapping its destination. Default `0` serializes those operations. |
 | `DS41_N1X_PAGER_LAYERS` | Eligible layers starting at layer 24. Default 4, range 2–15. |
 | `DS41_N1X_VMM_LAYERS` | Number of layers with per-expert VMM allocations. Defaults to the paged layer count, zero when resident. Extra layers stay fully backed. |
@@ -141,7 +142,7 @@ untested.
 
 ## Long chat parking on the launcher
 
-Two separate four-chat runs used the opt-in launcher, automatic DSpark,
+Two separate four-chat runs used the pager, automatic DSpark,
 a 3,072 MiB initial offload and 3,584 MiB GPU and RAM reserves. Each
 filled four slots in the order 64K, 128K, 64K, 128K, then resumed each
 in that order. The server ran one request at a time. The first run
@@ -192,7 +193,7 @@ short suffix case. It does not change the four-slot replacement policy.
 The final build was not retested with four edited branches.
 
 For a short tool loop and two long chats, start a fresh server with
-`.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager` and run
+`.\ds4-n1x.ps1 start -Profile ds41f` and run
 `python native/windows/hvq_context_cache.py --edits`. Restart before
 the separate four-slot test with `--four-chats`. To compare the prior
 cap, start with `-ParkingLimitMiB 768`. These synthetic requests exercise

@@ -21,16 +21,38 @@ $fn = $ast.Find({
 }, $false)
 if (!$fn) { throw "Cannot find the hVQ settings function in $source" }
 $settings = $fn.Body.GetScriptBlock()
+# Simulate an idle checkout even if the developer has a server running.
+function Test-HvqModes {
+    function Get-CimInstance { param($ClassName, $Filter) }
+    foreach ($name in 'ds41f','ds41f-1214-hVQ') {
+        $state = & $source status -Profile $name -WarningAction SilentlyContinue
+        if (!$state.ExpertPager -or $state.Executable -ne (Join-Path $root 'target/n1x-pager/ds4-server.exe')) {
+            throw "Expected ExpertPager by default for $name"
+        }
+        $state = & $source status -Profile $name -ExpertPager:$false -WarningAction SilentlyContinue
+        if ($state.ExpertPager -or $state.Executable -ne (Join-Path $root 'target/n1x/ds4-server.exe')) {
+            throw "Resident opt-out failed for $name"
+        }
+    }
+    $env:DS41_N1X_STREAM_VQ = '1'
+    try {
+        $state = & $source status -Profile ds41f -WarningAction SilentlyContinue
+        if ($state.ExpertPager) { throw 'Aligned prefill requires resident weights' }
+    } finally {
+        Remove-Item Env:DS41_N1X_STREAM_VQ
+    }
+}
 $prior = @{}
 try {
     foreach ($key in @($expected.Keys) + 'DS41_N1X_STREAM_VQ') {
         $prior[$key] = [Environment]::GetEnvironmentVariable($key)
         [Environment]::SetEnvironmentVariable($key, $null)
     }
+    Test-HvqModes
     $ExpertPager = $false
     $values = & $settings
     if ($values.Keys -match '^DS41_N1X_(RECLAIM|PAGER|PARKING|SPLIT|VMM|GPU_RESERVE|RAM_RESERVE)') {
-        throw 'Resident launch inherited experimental settings'
+        throw 'Resident launch inherited pager settings'
     }
     foreach ($key in $expected.Keys) {
         if ($values[$key] -cne $expected[$key]) {

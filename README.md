@@ -24,7 +24,7 @@ existing `n1x` checkout. The smoke test uses small fixtures.
 ```powershell
 git clone --branch n1x https://github.com/mycall/ds4-hvq-n1x.git
 Set-Location ds4-hvq-n1x
-.\native\windows\build.ps1 -Smoke
+.\ds4-n1x.ps1 build -Profile ds41f
 ```
 
 <a id="deepseek-v41-flash-1214-hvq"></a>
@@ -63,7 +63,12 @@ Check that `status` reports `Ready` as `True` and that
 [/v1/models](http://127.0.0.1:8081/v1/models) lists
 `DeepSeek-V4.1-Flash-1214-hVQ`.
 The first prompt can take longer while deferred weights load.
-If startup fails, check `target\n1x\ds41f-1214-hVQ.stderr.log`.
+If startup fails, open the `ServerLog` path reported by `status`.
+
+The source launcher enables [ExpertPager](native/windows/README.md#hvq-weight-paging)
+by default for flat hVQ. It frees expert weights to leave room for other
+apps and cached chats. To keep weights resident, stop the server and add
+`-ExpertPager:$false` to the start command.
 
 Use one local client and omit `-Context`. This profile serves one
 sequence. The checkpoint allows up to 1,048,576 tokens, with practical

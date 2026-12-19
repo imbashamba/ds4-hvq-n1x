@@ -58,15 +58,22 @@ $nativeServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
 $pagerServer = Join-Path $PSScriptRoot 'target/n1x-pager/ds4-server.exe'
 $hvqId = 'DeepSeek-V4.1-Flash-1214-hVQ'
 
+# An explicit aligned-prefill request uses the resident engine. Both
+# executables still build together for a fresh hVQ checkout.
+$pagerExplicit = $PSBoundParameters.ContainsKey('ExpertPager')
+$hvqProfile = $Profile -in @('ds41f','ds41f-1214-hVQ')
+if (!$pagerExplicit -and $hvqProfile -and $Action -in @('start','build','status')) {
+    $ExpertPager = $Action -eq 'build' -or $env:DS41_N1X_STREAM_VQ -ne '1'
+}
 $pagerOptions = @('GpuReserveMiB','RamReserveMiB','ReclaimMiB','ReclaimLimitMiB','PagerLayers','ParkingLimitMiB')
 if ($pagerOptions | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
     if (!$ExpertPager -or $Action -ne 'start') {
-        throw 'Memory controls require start -Profile ds41f -ExpertPager.'
+        throw 'Memory controls require a flat hVQ start with ExpertPager enabled.'
     }
 }
 if ($ExpertPager) {
-    if ($Profile -notin @('ds41f','ds41f-1214-hVQ') -or $Action -notin @('start','build')) {
-        throw 'Use -ExpertPager with start or build -Profile ds41f.'
+    if (!$hvqProfile -or $Action -notin @('start','build','status')) {
+        throw 'Use -ExpertPager with start, build or status -Profile ds41f.'
     }
     # Permit one additional MiB of weight release per extra MiB of parking.
     # This raises the emergency ceiling only. Initial offload stays unchanged.
@@ -77,7 +84,7 @@ if ($ExpertPager) {
         throw 'Require ReclaimMiB <= ReclaimLimitMiB <= 1024 x (PagerLayers - 1).'
     }
     if ($Action -eq 'start' -and $env:DS41_N1X_STREAM_VQ -eq '1') {
-        throw 'The experimental pager requires flat hVQ weights. Unset DS41_N1X_STREAM_VQ first.'
+        throw 'ExpertPager requires flat hVQ weights. Unset DS41_N1X_STREAM_VQ first.'
     }
 }
 $ggufServer = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
@@ -381,7 +388,10 @@ if ($hvq) {
     if ($Backend -ne 'cuda' -or $MaxSeqs -gt 1 -or $PSBoundParameters.ContainsKey('Context')) {
         throw '1214 hVQ uses CUDA, one sequence and the checkpoint context. Omit -Context.'
     }
-    $usingPager = $ExpertPager -or ($pagerServer -in $owners.ExecutablePath)
+    # A running server takes precedence over the launch default for status,
+    # doctor and stop. Never mistake the Qwen host for a resident hVQ server.
+    $hvqOwner = $owners | Where-Object { $_.Profile -eq $Profile }
+    $usingPager = if ($hvqOwner) { $pagerServer -in $hvqOwner.ExecutablePath } else { [bool]$ExpertPager }
     $server = if ($usingPager) { $pagerServer } else { $nativeServer }
     $log = Join-Path (Split-Path -Parent $server) 'ds41f-1214-hVQ.stderr.log'
     $modelId = $hvqId
@@ -479,8 +489,9 @@ switch ($Action) {
 .\ds4-n1x.ps1 test -Profile ds41f-1214    Run four greedy answer checks
 .\ds4-n1x.ps1 start -Profile ds41f-1214-2.19  Experimental fixed STC2 text server with embedded DSpark
 .\ds4-n1x.ps1 bench -Profile ds41f-1214-2.19  8K retrieval, reuse and 128-token decode (also accepts ds41f-1214)
-.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager   Build the experimental pager after the normal build
-.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager   Use six layers, overlapped reads and adaptive reserves
+.\ds4-n1x.ps1 build -Profile ds41f    Build the native hosts and the default hVQ pager
+.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager   Rebuild only the pager after a normal build
+.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager:$false   Keep weights fully resident
 .\ds4-n1x.ps1 start -Profile ds41f        Alias for ds41f-1214-hVQ
 .\ds4-n1x.ps1 start -Profile ds41f-1214-hVQ   Native Baekpica 1214 GGUF with its own Engram and vision files
 .\ds4-n1x.ps1 test -Profile ds41f-1214-hVQ    Check the resident hVQ server
@@ -501,10 +512,10 @@ switch ($Action) {
 Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
-With -ExpertPager, -GpuReserveMiB and -RamReserveMiB default to 3584 each. Zero disables that check.
+ExpertPager is the default for flat hVQ. -GpuReserveMiB and -RamReserveMiB default to 3584 each. Zero disables that check.
 -ReclaimMiB defaults to 3072. -PagerLayers defaults to 6. -ParkingLimitMiB defaults to 1280 for four chats.
 -ReclaimLimitMiB defaults to initial offload plus parking above 768 MiB, capped by layer count.
-The reserve is a soft target. Omit -ExpertPager to keep weights resident.
+The reserve is a soft target. Use -ExpertPager:$false to keep weights resident. Aligned prefill uses the resident server.
 1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
 Expert prefill defaults to flat BF16. Restart after changing either variable below.
 Set DS41_N1X_STREAM_VQ=1 and DS4_DS41_VQ_FP8=1 for FP8 on eligible aligned layers.
@@ -598,7 +609,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     'start' {
         $resident = Get-ResidentServer
         if ($resident) {
-            if (@('Model', 'Context', 'Backend', 'MaxSeqs', 'MtpMode', 'DraftModel', 'MtpDraft','DSparkVerify','ExpertPager','LoopPasses','LoopCD','LoopDir') | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
+            $launchOptions = @('Model','Context','Backend','MaxSeqs','MtpMode','DraftModel','MtpDraft',
+                               'DSparkVerify','ExpertPager','LoopPasses','LoopCD','LoopDir') + $pagerOptions
+            if ($launchOptions | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
@@ -614,7 +627,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 throw 'Wait for the active one-shot generation to finish before starting the resident server.'
             }
             if (!(Test-Path -LiteralPath $server -PathType Leaf)) {
-                if ($ExpertPager) { throw 'Run .\ds4-n1x.ps1 build -Profile ds41f -ExpertPager first.' }
+                if ($ExpertPager) {
+                    throw 'ExpertPager is missing. Run .\ds4-n1x.ps1 build -Profile ds41f or start with -ExpertPager:$false for resident weights.'
+                }
                 throw 'Run .\ds4-n1x.ps1 build first.'
             }
             $shard = (Get-Item -LiteralPath $Model -ErrorAction Stop).FullName
@@ -643,7 +658,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
                 $settings = Get-HvqLaunchSettings
                 if ($ExpertPager) {
-                    Write-Host "Experimental hVQ pager ($PagerLayers layers). Initial offload $ReclaimMiB MiB, limit $ReclaimLimitMiB MiB. GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB. Parking ceiling $ParkingLimitMiB MiB."
+                    Write-Host "hVQ ExpertPager ($PagerLayers layers). Initial offload $ReclaimMiB MiB, limit $ReclaimLimitMiB MiB. GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB. Parking ceiling $ParkingLimitMiB MiB."
                 }
             } elseif ($qwen) {
                 $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)
@@ -719,10 +734,12 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
     }
     'build' {
         if (Get-ResidentServer) { throw 'Stop the resident server before rebuilding its DLLs.' }
+        # Explicit -ExpertPager keeps the incremental pager-only build.
+        if (!$ExpertPager -or !$pagerExplicit) {
+            & "$PSScriptRoot/native/windows/build.ps1" -Smoke
+        }
         if ($ExpertPager) {
             & "$PSScriptRoot/native/windows/build.ps1" -ExpertPager
-        } else {
-            & "$PSScriptRoot/native/windows/build.ps1" -Smoke
         }
         return
     }
