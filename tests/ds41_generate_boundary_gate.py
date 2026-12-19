@@ -90,7 +90,7 @@ def main() -> int:
                      "v41_attn_take", "v41_attn_park", "v41_cost_start", "ds4_v41_feed_finish",
                      "ds4_v41_feed_close", "ds4_v41_feed_open"):
             slot += function(forward, name)[0] + "\n"
-        for name in ("v41_suffix_cap", "v41_suffix_fit"):
+        for name in ("v41_pressure_cap", "v41_suffix_cap", "v41_suffix_fit"):
             slot += function(kvreuse, name)[0] + "\n"
         (temp / "ds41_workspace.inc").write_text(slot)
         workspace = temp / "test_ds41_graph_feed"

@@ -104,6 +104,16 @@ static void test_admission(void) {
         .n_mtp_target = 3, .candidate_topk_blocks = 2048, .candidate_block_size = 8,
         .is_kv_source = {[2]=1, [8]=1, [14]=1, [20]=1} };
     unsetenv("DS41_N1X_CHUNK");
+    assert(v41_pressure_cap(2048, 3000) == 2048);
+    setenv("DS41_N1X_CHUNK", "auto", 1);
+    assert(v41_pressure_cap(2048, 0) == 2048);
+    assert(v41_pressure_cap(2048, 5119) == 512);
+    assert(v41_pressure_cap(2048, 5120) == 1024);
+    assert(v41_pressure_cap(2048, 5632) == 2048);
+    assert(v41_pressure_cap(17, 3000) == 17);
+    setenv("DS41_N1X_CHUNK", "2048", 1);
+    assert(v41_pressure_cap(2048, 3000) == 2048);
+    unsetenv("DS41_N1X_CHUNK");
     unsetenv("DS41_N1X_PACK_O");
     setenv("DS41_N1X_PACK_Q", "1", 1);
     setenv("DS41_N1X_GRAPH_REUSE", "1", 1);

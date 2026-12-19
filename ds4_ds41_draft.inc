@@ -730,7 +730,7 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
     ctx = v41_request_ctx(np, n_predict);
     const int room = ctx > np ? (int)(ctx - np) : 0;
     if (n_predict > room) n_predict = room;
-    const uint32_t cap = v41_gen_cap(e, np);
+    uint32_t cap = v41_gen_cap(e, np);
     uint32_t state_cap = cap;
     ds4_engine *reuse = NULL;
     ds4_v41_state st;
@@ -738,8 +738,10 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
 #ifdef _WIN32
     const double alloc_start = g_ds4_v41_emit_trace ? now_sec() : 0;
     ds4_v41_feed *native = feed && feed->prepare == v41_feed_tramp ? feed->ud : NULL;
-    const bool greedy_text = native && native->fn && native->owner == e && &native->feed == feed &&
-        !imgs && !no_engram && !g_ds4_v41_prof &&
+    const bool native_text = native && native->fn && native->owner == e && &native->feed == feed &&
+        !imgs && !no_engram && !g_ds4_v41_prof;
+    if (native_text) state_cap = cap = v41_pressure_cap(cap, v41_chat_available_mib());
+    const bool greedy_text = native_text &&
         g_decode_sampling.temperature == 0.f && g_decode_sampling.dry_multiplier == 0.f &&
         g_decode_sampling.freq_penalty == 0.f && g_decode_sampling.presence_penalty == 0.f;
     const bool retain = greedy_text && v41_slot_enabled(np) && ctx <= V41_SLOT_CTX &&
@@ -907,7 +909,7 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         const char *prefix = g_v41_kv_reuse && !imgs ? getenv("DS41_N1X_PREFIX") : NULL;
         const bool chunk = prefix && !strcmp(prefix, "1");
 #ifdef _WIN32
-        const uint32_t tail = prefix && !strcmp(prefix, "tail") && v41_chat_available_mib() >= V41_CHAT_FLOOR_MIB
+        const uint32_t tail = prefix && !strcmp(prefix, "tail") && v41_chat_available_mib() >= V41_EDIT_FLOOR_MIB
             ? v41_tail_role(prompt, np, cap, ds4_token_user(e)) : 0;
 #endif
         /* Splitting a block can change logits. Keep the comparison trace-only. */

@@ -133,7 +133,7 @@ static uint64_t v41_slot_reserved(const v41_kv_slot *s) {
 
 /* Only the active slot participates in disk import/export. Parked owners
  * are most recent first. Their tensors stay put across promotions. */
-enum { V41_MAX_PARKED = 3, V41_CHAT_FLOOR_MIB = 3584 };
+enum { V41_MAX_PARKED = 3, V41_EDIT_FLOOR_MIB = 3584 };
 static v41_chat_slot v41_spares[V41_MAX_PARKED];
 static v41_chat_slot *v41_parked[V41_MAX_PARKED] = {
     &v41_spares[0], &v41_spares[1], &v41_spares[2]
@@ -160,12 +160,14 @@ static uint64_t v41_chat_available_mib(void) {
 }
 #endif
 
-/* The original 384 MiB allowance is shared. Use at most half of the
- * free memory above the floor to expand it by up to another 384 MiB. */
+/* The 2 GiB server floor still wins. Keep half of the remaining
+ * headroom available for transient work. The higher edit threshold
+ * applies to optional boundaries only, never to whole conversations. */
 static uint64_t v41_chat_budget(unsigned limit, uint64_t available) {
-    if (!limit || available < V41_CHAT_FLOOR_MIB) return 0;
-    const uint64_t extra = limit > 1 ? (available - V41_CHAT_FLOOR_MIB) / 2 : 0;
-    return (384 + (extra < 384 ? extra : 384)) << 20;
+    if (!limit || available <= 2048) return 0;
+    const uint64_t room = (available - 2048) / 2;
+    const uint64_t ceiling = limit == 1 ? 384 : 768;
+    return (room < ceiling ? room : ceiling) << 20;
 }
 
 /* Log only lengths. A common prefix diagnoses an edit but cannot authorize
@@ -185,39 +187,39 @@ static void v41_chat_eviction(const v41_chat_slot *chat, const char *reason) {
             chat->partial.valid ? chat->partial.n : 0);
 }
 
-static uint64_t v41_chat_base(const v41_chat_slot *chat) {
-    return v41_slot_reserved(&chat->prompt) + v41_slot_reserved(&chat->turn);
-}
-
-/* First fund complete conversations in recency order. Then use the
- * remaining capacity for edit checkpoints, newest first. Include spare
- * tensor capacity, logits and host keys, even when the prompt shrinks. */
-static uint64_t v41_trim_parked(unsigned limit, uint64_t budget) {
+/* Charge every prompt first. A prompt can still serve a continuation
+ * if we have to discard the later turn. Edits have the lowest priority.
+ * Work in recency order within each class, counting spare capacity. */
+static uint64_t v41_trim_parked(unsigned limit, uint64_t budget, bool edits) {
     unsigned kept = 0;
     uint64_t left = budget;
     for (unsigned i = 0; i < limit; i++) {
         v41_chat_slot *chat = v41_parked[i];
         if (!chat->prompt.valid) continue;
-        const uint64_t base = v41_chat_base(chat);
-        if (base > left) {
+        const uint64_t bytes = v41_slot_reserved(&chat->prompt);
+        if (bytes > left) {
             v41_chat_eviction(chat, budget ? "parking-budget" : "low-memory");
             v41_chat_release(chat);
             continue;
         }
-        left -= base;
+        left -= bytes;
         v41_parked[i] = v41_parked[kept];
         v41_parked[kept++] = chat;
     }
-    for (unsigned i = 0; i < kept; i++) {
-        v41_kv_slot *partial = &v41_parked[i]->partial;
-        const uint64_t bytes = v41_slot_reserved(partial);
-        if (bytes <= left) {
-            left -= bytes;
-        } else {
-            if (partial->valid)
-                fprintf(stderr, "[kv-chat] drop partial=%u reason=parking-budget prompt=%u\n",
-                        partial->n, v41_parked[i]->prompt.n);
-            v41_kv_release(partial);
+    for (unsigned pass = 0; pass < 2; pass++) {
+        for (unsigned i = 0; i < kept; i++) {
+            v41_chat_slot *chat = v41_parked[i];
+            v41_kv_slot *slot = pass ? &chat->partial : &chat->turn;
+            const uint64_t bytes = v41_slot_reserved(slot);
+            if (slot->valid && (!pass || edits) && bytes <= left) {
+                left -= bytes;
+            } else if (bytes) {
+                if (slot->valid)
+                    fprintf(stderr, "[kv-chat] drop %s=%u reason=%s prompt=%u\n",
+                            pass ? "partial" : "turn", slot->n,
+                            pass && !edits ? "low-memory" : "parking-budget", chat->prompt.n);
+                v41_kv_release(slot);
+            }
         }
     }
     return budget - left;
@@ -226,11 +228,26 @@ static uint64_t v41_trim_parked(unsigned limit, uint64_t budget) {
 /* Promote a matching slot before reclaiming memory so even a low-memory
  * return can restore that chat once. A miss takes the oldest slot only
  * when the outgoing chat qualifies for parking. */
-static void v41_chat_select(const v41_chat_slot *owner, bool miss,
+static void v41_chat_select(const v41_chat_slot *owner, bool miss, bool borrow,
                             const int32_t *prompt, uint32_t np, unsigned limit) {
     const uint64_t available = v41_chat_available_mib();
     const uint64_t budget = v41_chat_budget(limit, available);
-    const bool promote = owner != v41_active;
+    const bool promote = !borrow && owner != v41_active;
+    /* A partial key proves only that the prefix can be read. Keep the
+     * lender's full history, even when it was the oldest parked slot. */
+    if (borrow) {
+        fprintf(stderr, "[kv-chat] borrow prefix=%u input=%u lender=%u\n",
+                owner->partial.n, np, owner->prompt.n);
+        if (owner != v41_active) {
+            unsigned i = 0;
+            while (i < limit && v41_parked[i] != owner) i++;
+            if (i < limit) {
+                v41_chat_slot *lender = v41_parked[i];
+                for (; i; i--) v41_parked[i] = v41_parked[i - 1];
+                v41_parked[0] = lender;
+            }
+        }
+    }
     if (miss) {
         fprintf(stderr, "[kv-chat] miss input=%u common/active=%u/%u", np,
                 v41_common_tokens(&v41_active->prompt, prompt, np),
@@ -242,11 +259,12 @@ static void v41_chat_select(const v41_chat_slot *owner, bool miss,
         }
         fprintf(stderr, " available=%lluMiB\n", (unsigned long long)available);
     }
-    if (promote || miss) {
+    if (promote || miss || borrow) {
         const char *reject = !budget ? "low-memory" :
             !v41_active->prompt.valid ? "no-prompt" :
             v41_active->prompt.n < 2048 ? "short-prompt" :
-            v41_chat_base(v41_active) > budget ? "parking-budget" : NULL;
+            v41_slot_reserved(&v41_active->prompt) > budget ? "parking-budget" :
+            borrow && limit == 1 && owner != v41_active ? "replacement" : NULL;
         if (reject) {
             v41_chat_eviction(v41_active, reject);
             v41_chat_release(v41_active);
@@ -257,7 +275,7 @@ static void v41_chat_select(const v41_chat_slot *owner, bool miss,
                 while (index && v41_parked[index] != owner) index--;
             }
             v41_chat_slot *next = v41_parked[index];
-            if (miss && next->prompt.valid) {
+            if (!promote && next->prompt.valid) {
                 v41_chat_eviction(next, "replacement");
                 v41_chat_release(next);
             }
@@ -266,8 +284,14 @@ static void v41_chat_select(const v41_chat_slot *owner, bool miss,
             v41_active = next;
         }
     }
-    const uint64_t used = v41_trim_parked(limit, budget);
-    if (promote || miss || !budget)
+    const bool edits = available >= V41_EDIT_FLOOR_MIB;
+    if (!edits && v41_active->partial.valid) {
+        fprintf(stderr, "[kv-chat] drop partial=%u reason=low-memory prompt=%u\n",
+                v41_active->partial.n, v41_active->prompt.n);
+        v41_kv_release(&v41_active->partial);
+    }
+    const uint64_t used = v41_trim_parked(limit, budget, edits);
+    if (promote || miss || borrow || !edits)
         fprintf(stderr, "[kv-chat] parked=%.1f/%lluMiB available=%lluMiB\n",
                 (double)used / 1048576.0, (unsigned long long)(budget >> 20),
                 (unsigned long long)available);
@@ -355,14 +379,20 @@ uint32_t v41_kvreuse_turn_key(int32_t *out, uint32_t cap) {
     return v41_active->turn.n;
 }
 
-/* Grow a checkpoint buffer when it is too small (1.5x; content not kept --
+/* Grow a checkpoint buffer when it is too small (content not kept --
  * the caller rewrites the whole span right after).  core_v41_kvreuse.c:45-52. */
 static bool v41_kvreuse_ensure(ds4_gpu_tensor **t, uint64_t need) {
     if (!need) return true;
     if (*t && ds4_gpu_tensor_bytes(*t) >= need) return true;
     if (*t) ds4_gpu_tensor_free(*t);
     bool ok = true;
-    *t = v41_alloc(need + need / 2, &ok);
+    uint64_t spare = need / 2;
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+    /* Keep some room for appends, but avoid reserving 50% extra on
+     * every large tensor across three checkpoints and four chats. */
+    if (need >= (1u << 20) && v41_park_limit()) spare = need / 8;
+#endif
+    *t = v41_alloc(need + spare, &ok);
     return ok && *t;
 }
 
@@ -562,21 +592,11 @@ static v41_kv_hit v41_kvreuse_pick(const int32_t *prompt, uint32_t np, const uin
     return best;
 }
 
-/* Called on a freshly allocated state, before the chunk loop: when a
- * checkpoint connects, copy it in and return the prefill start (= the
- * checkpoint position; == np means nothing to prefill, the prompt-end logits
- * row is already at row 0).  0 = prefill from token 0.
- * core_v41_kvreuse.c:96. */
-static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, uint32_t np,
-                                   const uint64_t *sig) {
-    g_v41_kvreuse_last_reused = 0;
-    if (!g_v41_kv_reuse) return 0;
-    const v41_kv_hit hit = v41_kvreuse_pick(prompt, np, sig);
+/* Consume the source before rotating or trimming slots. Even a sampled
+ * exact hit can borrow an earlier edit boundary from a different owner. */
+static uint32_t v41_restore_hit(ds4_v41_state *st, const int32_t *prompt, uint32_t np,
+                                const uint64_t *sig, v41_kv_hit hit) {
     const v41_kv_slot *s = hit.checkpoint;
-#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
-    const unsigned limit = v41_park_limit();
-    if (limit) v41_chat_select(hit.owner, !s, prompt, np, limit);
-#endif
     if (!s || s->n > st->ctx) return 0;
     /* Named deviation from core_v41_kvreuse.c:109 at 7fb26cc: its full hit
      * restores logits but leaves the sampler's position slot uninitialized
@@ -587,6 +607,16 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
         /* A validated earlier boundary also provides fresh forward rows.
          * Never use a prompt-end logits row alone for device sampling. */
         s = v41_partial_match(hit.owner, prompt, np, sig);
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+        if (!s && v41_park_limit()) {
+            if (hit.owner != v41_active) s = v41_partial_match(v41_active, prompt, np, sig);
+            const unsigned limit = v41_park_limit();
+            for (unsigned i = 0; i < limit; i++) {
+                const v41_kv_slot *alt = v41_partial_match(v41_parked[i], prompt, np, sig);
+                if (alt && (!s || alt->n > s->n)) s = alt;
+            }
+        }
+#endif
         if (!s) {
             fprintf(stderr, "[v41] sampled full-prefix hit: cold prefill for sampler state\n");
             return 0;
@@ -602,8 +632,25 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
         fprintf(stderr, "ds4: [v41] KV checkpoint does not copy into the fresh state; this request prefills whole\n");
         return 0;
     }
-    v41_kvreuse_adopt(st, s, np, s == &v41_active->turn ? "turn " : s == &v41_active->partial ? "prefix " : "");
+    const char *tag = s == &hit.owner->prompt ? "" : s == &hit.owner->turn ? "turn " : "prefix ";
+    v41_kvreuse_adopt(st, s, np, tag);
     return s->n;
+}
+
+static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, uint32_t np,
+                                   const uint64_t *sig) {
+    g_v41_kvreuse_last_reused = 0;
+    if (!g_v41_kv_reuse) return 0;
+    const v41_kv_hit hit = v41_kvreuse_pick(prompt, np, sig);
+    const uint32_t reused = v41_restore_hit(st, prompt, np, sig, hit);
+#if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
+    const unsigned limit = v41_park_limit();
+    if (limit) {
+        const bool borrow = hit.checkpoint == &hit.owner->partial && hit.owner->prompt.valid;
+        v41_chat_select(hit.owner, !hit.checkpoint, borrow, prompt, np, limit);
+    }
+#endif
+    return reused;
 }
 
 /* The restore's read-only guard minus the copies: the prefill start this
@@ -620,6 +667,17 @@ uint32_t v41_kvreuse_peek(const int32_t *prompt, uint32_t np, const uint64_t *si
 }
 
 #ifdef _WIN32
+/* Choose once before allocating scratch. Keep the feed and admission
+ * bound conservative, and honor fixed chunk sizes for comparisons. */
+static uint32_t v41_pressure_cap(uint32_t cap, uint64_t available) {
+    const char *mode = getenv("DS41_N1X_CHUNK");
+    if (!available || !mode || strcmp(mode, "auto")) return cap;
+    const uint32_t rows = available < 5120 ? 512 : available < 5632 ? 1024 : 2048;
+    if (cap <= rows) return cap;
+    fprintf(stderr, "[kv-chat] prefill rows=%u available=%lluMiB\n", rows, (unsigned long long)available);
+    return rows;
+}
+
 /* Only shrink per-block scratch. Keep the position budget, pinned feed,
  * admission estimate and chunk boundaries of a possible cold prefill. */
 static uint32_t v41_suffix_cap(const int *prompt, uint32_t np, uint32_t cap) {

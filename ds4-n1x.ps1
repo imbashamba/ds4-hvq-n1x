@@ -73,6 +73,7 @@ function Get-HvqLaunchSettings {
         DS41_N1X_GRAPH_REUSE = '1'
         DS41_N1X_GRAPH_IDLE_SEC = '60'
         DS41_N1X_CHAT_CACHE = '1'
+        DS41_N1X_CHUNK = 'auto'    # Reduce prefill scratch when available RAM is low.
         DS41_N1X_CHAT_SLOTS = '4'  # One active conversation and up to three parked histories.
         DS41_N1X_PREFIX = 'tail'  # Save an existing prefill boundary before the last short user turn.
         DS41_N1X_ADAPTIVE = '1'  # Choose two, three or five proposals for sampled text.

@@ -55,7 +55,7 @@ def check_agent(endpoint, record):
 
 
 
-def check(endpoint, record, *, long_chat=False, slots=None):
+def check(endpoint, record, *, long_chat=False, slots=None, shared_prefix=False):
     def send(case, messages, answer, *, stream=True, temperature=1):
         body = dict(model=bench.MODEL, messages=messages, max_tokens=16, seed=42, top_p=0.95,
                     temperature=temperature, reasoning_effort="none", stream=stream)
@@ -92,6 +92,27 @@ def check(endpoint, record, *, long_chat=False, slots=None):
         return dict(role="system", content=text + f"The secret number is {value}.")
 
     ask = question("What is this project's secret number?")
+    if shared_prefix:
+        # Two agents share instructions, then diverge near the end of A.
+        # B may read A's edit checkpoint, but must not take over A's history.
+        common = "".join(f"Record {i} is in the shared project.\n" for i in range(520))
+        extra = "".join(f"Task {i} belongs to the second worker.\n" for i in range(320))
+        returns = []
+        for label, suffix, answer in (("first", "", "731"), ("second", extra, "294")):
+            system = dict(role="system", content=common + suffix + f"The secret number is {answer}.")
+            hit, n, history = send(label, [system, ask], answer)
+            if returns and not 0 < hit < returns[0][2]:
+                raise RuntimeError("Expected the second worker to reuse a partial prefix")
+            returns.append((label, answer, n, history))
+        lost = []
+        for label, answer, n, history in returns:
+            hit, _, _ = send(label + "-resume", [*history, ask], answer)
+            if hit < n:
+                lost.append(label)
+        if lost:
+            raise RuntimeError(f"Lost shared-prefix histories: {lost}")
+        return
+
     if slots:
         # A cyclic sweep thrashes a two-chat cache. A fifth long prompt
         # should displace A only, even if B is visited before A returns.
@@ -155,6 +176,8 @@ if __name__ == "__main__":
     parser.add_argument("--model-dir", type=Path, default=bench.DEFAULT_DIR)
     parser.add_argument("--long-chat", action="store_true", help="Also exercise a 100K-token chat with caching enabled")
     parser.add_argument("--agent", action="store_true", help="Exercise a tool call with a worker chat")
+    parser.add_argument("--shared-prefix", action="store_true",
+                        help="Check that agents with common instructions retain independent histories")
     parser.add_argument("--shared-server", type=Path,
                         help="Also test a prior build with one shared edit checkpoint")
     parser.add_argument("--compare-slots", action="store_true",
@@ -166,6 +189,9 @@ if __name__ == "__main__":
         parser.error("Run slot checks separately from --long-chat and --shared-server")
     if args.large_slots and args.compare_slots:
         parser.error("Choose either --large-slots or --compare-slots")
+
+    if args.shared_prefix and (args.compare_slots or args.large_slots or args.long_chat or args.shared_server):
+        parser.error("Run --shared-prefix separately from other cache comparisons")
 
     report = bench.ROOT / "docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18"
     settings = json.loads((report / "windows-settings.json").read_text())
@@ -179,6 +205,8 @@ if __name__ == "__main__":
         modes = [("two", args.server), ("four", args.server)]
     if args.large_slots:
         modes = [("large", args.server)]
+    if args.shared_prefix:
+        modes = [("cache", args.server)]
     for name, server in modes:
         bench.SERVER = server.resolve()
         enabled = name != "control"
@@ -188,9 +216,12 @@ if __name__ == "__main__":
 
         slots = 4 if name in ("cache", "four", "large") else 2
         settings["DS41_N1X_CHAT_SLOTS"] = str(slots)
+        settings["DS41_N1X_CHUNK"] = "auto"
 
         def workload(endpoint, record):
-            if args.compare_slots or args.large_slots:
+            if args.shared_prefix:
+                check(endpoint, record, shared_prefix=True)
+            elif args.compare_slots or args.large_slots:
                 check(endpoint, record, slots=slots, long_chat=args.large_slots)
             else:
                 hits = check(endpoint, record, long_chat=name == "cache" and args.long_chat)

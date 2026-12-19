@@ -18,13 +18,18 @@ committed turns and optional checkpoints for edits. A returning chat
 becomes the most recently used. When all slots are full, a new history
 replaces the least recently used one.
 
-Parking requires an outgoing prompt of at least 2,048 tokens. The parked
-chats share a single budget separate from the active request. At 3,584 MiB
-of available Windows RAM, the budget is 384 MiB. It grows by half of
-additional available RAM up to 768 MiB at 4,352 MiB free. At each restore,
-the engine funds full prompts and turns in recency order, then edit
-checkpoints with the remaining space. Below the floor it can restore a
-matching chat once and releases the spare buffers.
+Parking requires an outgoing prompt of at least 2,048 tokens. Two agents
+can share a system prompt or tool definitions. A partial match lets the
+second agent reuse that work while the first keeps its own history, subject
+to the slot and memory limits. A full prompt or turn match resumes its slot.
+
+Parked chats share up to 768 MiB, separate from the active request.
+At restore, the engine budgets half the available Windows RAM above
+2,048 MiB. For example, 2,900 MiB available allows 426 MiB for parking.
+Prompts get space first, then committed turns, then edit checkpoints,
+most recent first within each group. Below 3,584 MiB the engine drops
+edit checkpoints. At 2,048 MiB or less it can finish a matching restore
+and then releases all parked chats.
 
 To limit histories, set `$env:DS41_N1X_CHAT_SLOTS='2'` or `'3'` before
 starting the server. Two slots retain the original 384 MiB parking cap.
@@ -50,19 +55,25 @@ Check `[kv-chat]` in the same log for a miss. `common/active=100/4000`
 means the new prompt shares the first 100 tokens of the 4,000-token
 active prompt. `common/parked1` measures the most recently parked chat.
 The `parked` field shows reserved memory versus the current budget.
+`borrow` marks a partial match. A `drop` removes a checkpoint while
+`evict` removes a history.
 The log reports lengths and available RAM without token IDs or text.
 
 | Log reason | What happened |
 | --- | --- |
-| `replacement` | A new unmatched prompt took the least recently used slot. |
-| `low-memory` | Windows reported less than 3,584 MiB available or the memory query failed. |
+| `replacement` | A new history needed a slot. |
+| `low-memory` | Below 3,584 MiB for edits, at or below 2,048 MiB for parking, or the memory query failed. |
 | `parking-budget` | The remaining shared budget could not fit this checkpoint or chat. |
 | `short-prompt` | The outgoing prompt had fewer than 2,048 tokens. |
 | `no-prompt` | No valid prompt checkpoint was available to park. |
 
 A high dedicated GPU memory reading alone does not trigger these rules.
-Reducing `DS41_N1X_CHUNK` to `512` can lower prefill memory use. It
-leaves the number of chat slots unchanged.
+The launcher sets `DS41_N1X_CHUNK=auto`. Before allocating text prefill
+scratch, the engine caps each chunk at 512 rows below 5,120 MiB available,
+1,024 rows below 5,632 MiB, and 2,048 rows otherwise. This leaves context
+length and slot count unchanged. Smaller chunks can slow prefill and
+change floating-point rounding. For repeatable comparisons set
+`$env:DS41_N1X_CHUNK='2048'` before starting, or pin `1024` or `512`.
 
 Reuse checks token IDs, image identities and model state. Keep this
 single-user endpoint local. Chat names do not isolate cache entries.
@@ -73,6 +84,7 @@ fresh start. Rebuild older servers to use these launcher defaults.
 Run the [synthetic check](hvq_chat_cache.py) with the server stopped.
 
 ```powershell
+python native/windows/hvq_chat_cache.py target/chat-workers --shared-prefix --agent
 python native/windows/hvq_chat_cache.py target/chat-cache-check --long-chat --agent
 python native/windows/hvq_chat_cache.py target/chat-slots --compare-slots --agent
 python native/windows/hvq_chat_cache.py target/chat-slots --large-slots
@@ -89,12 +101,19 @@ least recently used history in the four-slot run.
 | 2 | 0 | 16,878 | 21.63 s |
 | 4 | 16,810 | 68 | 1.93 s |
 
-The large run used synthetic histories of 17K, 36K, 113K and 46K tokens.
-All four returned in 2.83 seconds combined, reusing 212,360 of 212,428
-prompt tokens. Parked allocations peaked at 766.9 MiB. The engine dropped
-three optional edit checkpoints while preserving all four full histories.
-The initial 113K request took 113.9 seconds. The graph idle timer starts
-after a request finishes and does not expire chat checkpoints.
+With automatic chunk sizing, four synthetic histories of 17K, 36K, 113K
+and 46K tokens reused 212,360 of 212,428 tokens on return. The four
+follow-ups took 2.12 seconds combined in one run. Parked allocations
+peaked at 732.4 MiB. One edit checkpoint was dropped and all four full
+histories survived. The initial 113K request took 106.3 seconds. The
+graph idle timer starts after a request finishes and leaves chat
+checkpoints intact.
+
+In the shared-prefix check, the second worker reused 4,096 tokens of
+common instructions. The first worker then reused 4,708 of 4,725 tokens,
+and the second reused 7,588 of 7,605. Each returned its own project
+number. These are synthetic checks. A changed tool schema, a rewritten
+history or memory pressure can still cause a cold prefill.
 
 Add `--shared-server <path-to-previous-exe>` to include the older build
 with one shared edit checkpoint. The [N1X results](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/chat-cache.csv)
@@ -132,7 +151,7 @@ Rebuild older servers to pick up the changes.
   `$env:DS41_N1X_PREFETCH='0'` to disable it.
 - [Guarded CUDA graph reuse](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/graph-reuse.md#one-workspace-per-engine)
   reduced wall time by 2.9% over 12 short requests. The serial server
-  can keep one verification workspace for greedy text prompts of 9–64
+  can keep one verification workspace for greedy text prompts of 9â€“64
   tokens with at most 512 positions including generation headroom.
   This cost about 209 MiB of private memory while idle. The server
   checks for 4 GiB of free RAM on return, on reuse and every five
