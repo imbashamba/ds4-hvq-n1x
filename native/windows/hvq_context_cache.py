@@ -61,6 +61,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--four-chats", action="store_true",
                         help="Fill all four slots before resuming each large conversation")
+    parser.add_argument("--edits", action="store_true",
+                        help="Also replace the original user question in each history")
     args = parser.parse_args()
     cases = [("64k", "green", "731", 6651), ("128k", "blue", "294", 13198)]
     if args.four_chats:
@@ -88,6 +90,11 @@ def main():
     for label, history, code in chats:
         followup = dict(role="user", content="Repeat the project number. Only the number.")
         send(label + "-resume", [*history, followup], code)
+
+    if args.edits:
+        for label, history, code in chats:
+            edit = dict(role="user", content="Give the secret number for this project. Only the number.")
+            send(label + "-edited", [history[0], edit], code)
 
 
 if __name__ == "__main__":

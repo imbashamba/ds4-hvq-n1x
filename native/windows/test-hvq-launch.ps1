@@ -29,7 +29,7 @@ try {
     }
     $ExpertPager = $false
     $values = & $settings
-    if ($values.Keys -match '^DS41_N1X_(RECLAIM|PAGER|SPLIT|VMM|GPU_RESERVE|RAM_RESERVE)') {
+    if ($values.Keys -match '^DS41_N1X_(RECLAIM|PAGER|PARKING|SPLIT|VMM|GPU_RESERVE|RAM_RESERVE)') {
         throw 'Resident launch inherited experimental settings'
     }
     foreach ($key in $expected.Keys) {
@@ -39,6 +39,7 @@ try {
     }
     $ExpertPager = $true
     $PagerLayers = 6
+    $ParkingLimitMiB = 1536
     $GpuReserveMiB = 3584
     $RamReserveMiB = 0
     $ReclaimMiB = 2048
@@ -49,6 +50,7 @@ try {
         DS41_N1X_RECLAIM_LIMIT_MIB = '4096'
         DS41_N1X_GPU_RESERVE_MIB = '3584'
         DS41_N1X_RAM_RESERVE_MIB = '0'
+        DS41_N1X_PARKING_MIB = '1536'
         DS41_N1X_PAGER_LAYERS = '6'
         DS41_N1X_VMM_LAYERS = '6'
         DS41_N1X_SPLIT_LAYERS = '6'

@@ -23,7 +23,10 @@ can share a system prompt or tool definitions. A partial match lets the
 second agent reuse that work while the first keeps its own history, subject
 to the slot and memory limits. A full prompt or turn match resumes its slot.
 
-Parked chats share up to 768 MiB, separate from the active request.
+By default parked chats share up to 768 MiB, separate from the active
+request. The [opt-in expert pager](README.md#optional-hvq-weight-paging)
+can retain up to 1,280 MiB with four chats when headroom permits.
+Set `-ParkingLimitMiB 768` to keep the normal ceiling.
 At restore, the engine budgets half the available Windows RAM above
 2,048 MiB. For example, 2,900 MiB available allows 426 MiB for parking.
 Prompts get space first, then committed turns, then edit checkpoints,
@@ -45,7 +48,7 @@ suffix to initialize the sampler. Exact greedy repeats can reuse all
 prompt tokens.
 
 To inspect a local request, look for `[v41] KV reuse` in
-`target/n1x/ds41f-1214-hVQ.stderr.log`. The numerator counts reused
+the log reported by `(.\ds4-n1x.ps1 status).ServerLog`. The numerator counts reused
 tokens and the denominator counts the full prompt. OpenAI-compatible
 clients get `usage.prompt_tokens_details.cached_tokens`. For streaming,
 request `stream_options.include_usage` and read the last usage event.

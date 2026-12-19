@@ -61,6 +61,7 @@ launcher and packaged server keep their current defaults.
 | `DS41_N1X_GPU_RESERVE_MIB` | Overrides GPU headroom, 0–16,384 MiB. Zero disables this check. |
 | `DS41_N1X_RAM_RESERVE_MIB` | Overrides host headroom, 0–32,768 MiB. Zero disables this check. |
 | `DS4_N1X_BUDGET_NOTIFY` | Set to `0` to use polling alone. By default, try CUDA over-budget notifications to request an earlier sample. |
+| `DS41_N1X_PARKING_MIB` | Parking ceiling for four chats with adaptive paging. Defaults to 768 MiB in the direct binary. The opt-in launcher sets 1,280 MiB and allows a further 512 MiB of weight release by default. |
 | `DS41_N1X_PAGER_OVERLAP` | Set to `1` to submit a GGUF read while remapping its destination. Default `0` serializes those operations. |
 | `DS41_N1X_PAGER_LAYERS` | Eligible layers starting at layer 24. Default 4, range 2–15. |
 | `DS41_N1X_VMM_LAYERS` | Number of layers with per-expert VMM allocations. Defaults to the paged layer count, zero when resident. Extra layers stay fully backed. |
@@ -137,6 +138,66 @@ pressure ended at 3,074 MiB. All 32 reloads matched the GGUF and all
 covers stale readings, recovery, protected selections and the limit.
 A real driver over-budget event and prolonged desktop contention remain
 untested.
+
+## Long chat parking on the launcher
+
+Two separate four-chat runs used the opt-in launcher, automatic DSpark,
+a 3,072 MiB initial offload and 3,584 MiB GPU and RAM reserves. Each
+filled four slots in the order 64K, 128K, 64K, 128K, then resumed each
+in that order. The server ran one request at a time. The first run
+limited parking to 768 MiB and offload to 3,072 MiB. The second raised
+the ceilings to 1,280 and 3,584 MiB. Both used a 1,800 MHz request.
+
+| Four-chat result through the last resume | Original limit | Adaptive parking |
+|---|---:|---:|
+| Peak parked MiB | 745.8 | 1,174.9 |
+| Peak weight offload MiB | 3,072 | 3,424 |
+| Edit checkpoints dropped for budget | 3 | 0 |
+| Turn checkpoints dropped for budget | 2 | 0 |
+| 64K cached / prompt, both returns | 65,550 / 65,562 | 65,550 / 65,562 |
+| 128K cached / prompt, both returns | 131,018 / 131,032 | 131,020 / 131,032 |
+
+All four answers were correct after switching in both runs. The benefit
+for short continuations was small. Both 128K chats retained the answer
+tokens along with the original prompt, saving two tokens each. The
+additional edit checkpoints matter when the last user question changes.
+The adaptive run released 352 MiB of additional weights at idle. Combined
+adapter use peaked at 107.89 GiB in one-second samples during the run,
+including subsequent edits. Available RAM reached a low of 6.75 GiB.
+Reserves remain soft, especially between samples.
+
+An edit is a branch. The server keeps the original history when borrowing
+a prefix. With four slots occupied, making a branch can replace another
+history even if enough bytes remain. In the four-chat edit sequence one
+of four edits hit. Two lost their histories to replacement and one had
+only 126 fresh tokens after the saved boundary. The decoder needs 128.
+The pager now prefers an earlier existing boundary when a shorter final
+question would otherwise lose the window. Its restore checks are unchanged.
+
+The final build was verified separately using two long chats after
+a parent and worker tool call. Both agent returns hit (3,100/3,112
+and 2,817/2,834 tokens). Editing the long chats replaced those two
+older agent slots. All answers matched. Times below are seconds from
+request submission to the first nonempty streamed answer.
+
+| Request | 64K cached / prompt | First answer s | 128K cached / prompt | First answer s |
+|---|---:|---:|---:|---:|
+| First | 0 / 65,548 | 54.797 | 0 / 131,018 | 114.503 |
+| Exact repeat | 65,548 / 65,548 | 0.131 | 131,018 / 131,018 | 0.227 |
+| Resume after switch | 65,550 / 65,562 | 0.472 | 131,020 / 131,032 | 0.519 |
+| Shorter first question | 63,488 / 65,546 | 2.880 | 129,024 / 131,016 | 5.082 |
+
+These are individual observations. The earlier boundary addresses the
+short suffix case. It does not change the four-slot replacement policy.
+The final build was not retested with four edited branches.
+
+For a short tool loop and two long chats, start a fresh server with
+`.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager` and run
+`python native/windows/hvq_context_cache.py --edits`. Restart before
+the separate four-slot test with `--four-chats`. To compare the prior
+cap, start with `-ParkingLimitMiB 768`. These synthetic requests exercise
+the chat API and cache accounting. They do not qualify an extended
+OpenCode workload or measure long-context reasoning quality.
 
 ## Live overlap comparison
 
@@ -343,6 +404,8 @@ router synchronization, SSD waits or the allocator.
 
 ### Reproduce the layer comparison
 
+The coding prompts read files from the working tree. Use the prompt
+sources at `a1d5af11` for the original text, including the settings guide.
 Use the diagnostic build, `$run` and `$pager` defined above. Each
 row in the CSV specifies a fresh run, in execution order. Start with an
 empty output directory. The command records SM clocks, temperature and

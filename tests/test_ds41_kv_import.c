@@ -754,6 +754,10 @@ static int chat_cases(ds4_v41_state *st) {
     a[N - 1]--;
     failures += check_result("two slots keep the original and its branch",
         v41_kvreuse_peek(a, N, NULL) == N && v41_active->prompt.tok[N - 1] == 1);
+    failures += check_result("shorter edit retains a complete fresh decoder window",
+        v41_edit_limit(39, 16, 0) == 31 && v41_edit_limit(40, 16, 16) == 32 &&
+        v41_edit_limit(39, 16, 16) == 39 && v41_edit_limit(0, 16, 0) == 0 &&
+        v41_edit_limit(37, 16, 40) == 37);
     int32_t roles[] = {4, 7, 3, 4, 7, 6, 1};
     failures += check_result("last user marker within the final block",
         v41_tail_role(roles, 7, 4, 7) == 4 && v41_tail_role(roles, 7, 2, 7) == 0 &&

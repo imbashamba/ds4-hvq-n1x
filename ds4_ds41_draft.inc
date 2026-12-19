@@ -909,8 +909,11 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         const char *prefix = g_v41_kv_reuse && !imgs ? getenv("DS41_N1X_PREFIX") : NULL;
         const bool chunk = prefix && !strcmp(prefix, "1");
 #ifdef _WIN32
-        const uint32_t tail = prefix && !strcmp(prefix, "tail") && v41_chat_available_mib() >= V41_EDIT_FLOOR_MIB
+        uint32_t tail = prefix && !strcmp(prefix, "tail") && v41_chat_available_mib() >= V41_EDIT_FLOOR_MIB
             ? v41_tail_role(prompt, np, cap, ds4_token_user(e)) : 0;
+#ifdef DS4_N1X_EXPERT_PAGER
+        tail = v41_edit_limit(tail, cap, reused);
+#endif
 #endif
         /* Splitting a block can change logits. Keep the comparison trace-only. */
         const uint32_t cut = g_ds4_v41_emit_trace && prefix && !strcmp(prefix, "message")

@@ -24,10 +24,33 @@ int main() {
     _putenv_s("DS41_N1X_PAGER_LAYERS", "4");
     _putenv_s("DS41_N1X_RESERVE_MIB", "3584");
     _putenv_s("DS41_N1X_RAM_RESERVE_MIB", "0");
+    _putenv_s("DS41_N1X_PARKING_MIB", "1280");
     require(config().ram == 0 && config().gpu == 3584 && config().adaptive());
     require(n1x_pager_idle(0) == 0 && n1x_pager_idle(25) == 25);
     pressure.freed = config().mib * MiB;
     auto time = Clock::now();
+    const uint64_t base = 768*MiB;
+    Reading current{};
+    current.at = time;
+    current.margin = 800*MiB;
+    require(pressure.parking_budget(base, 2048*MiB, current, time) == 1280*MiB);
+    require(pressure.parking_budget(base, 900*MiB, current, time) == 900*MiB);
+    require(pressure.parking_budget(base, 2048*MiB, current, time + seconds(2)) == base);
+    current.complete = false;
+    require(pressure.parking_budget(base, 2048*MiB, current, time) == base);
+    current.complete = true;
+    current.margin = 128*MiB;
+    // Only eight MiB of additional reclaim is permitted in this fixture.
+    require(pressure.parking_budget(base, 2048*MiB, current, time) == base + 8*MiB);
+    pressure.growth = 128*MiB;
+    pressure.quiet = time;
+    pressure.note_parking(base, 900*MiB);
+    require(!pressure.growth && pressure.quiet == Clock::time_point{});
+    require(pressure.parking_budget(base, 2048*MiB, current, time) == 908*MiB);
+    current.margin = -int64_t(256*MiB);
+    require(pressure.parking_budget(base, 2048*MiB, current, time) == base);
+    pressure.note_parking(base, 0);
+    require(!pressure.parked_extra);
     auto sample = [&](int margin, int delta, bool idle = false) {
         time += milliseconds(delta);
         Reading r{};

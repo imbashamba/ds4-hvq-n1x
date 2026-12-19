@@ -53,6 +53,7 @@ struct Config {
     unsigned gpu = setting("DS41_N1X_GPU_RESERVE_MIB", reserve, 16384);
     unsigned ram = setting("DS41_N1X_RAM_RESERVE_MIB", reserve, 32768);
     unsigned limit = setting("DS41_N1X_RECLAIM_LIMIT_MIB", mib, 16384);
+    unsigned parking = setting("DS41_N1X_PARKING_MIB", 768, 4096);
     bool adaptive() const { return mib && (gpu || ram); }
     unsigned layers = setting("DS41_N1X_PAGER_LAYERS", 4, 15);
     // Nested layer ranges isolate allocation layout from the router split.
@@ -123,6 +124,7 @@ struct Reading {
     Clock::time_point at{};
     uint64_t used{}, available{};
     int64_t margin{};
+    bool complete{true};
 };
 
 struct BudgetMonitor {
@@ -242,6 +244,7 @@ struct BudgetMonitor {
         if (config().gpu) {
             uint64_t local, system;
             if (PdhCollectQueryData(query) || !read(dedicated, local) || !read(shared, system)) {
+                value.complete = false;
                 value.margin = 0;
             } else {
                 value.used = local + system;
@@ -255,13 +258,21 @@ struct BudgetMonitor {
             if (GlobalMemoryStatusEx(&mem)) {
                 value.available = mem.ullAvailPhys < mem.ullAvailPageFile ? mem.ullAvailPhys : mem.ullAvailPageFile;
                 host = int64_t(value.available) - int64_t(config().ram * MiB);
-            }
+            } else value.complete = false;
             if (host < value.margin) value.margin = host;
         }
         AcquireSRWLockExclusive(&lock);
         latest = value;
         pending.store(true);
         ReleaseSRWLockExclusive(&lock);
+    }
+    Reading snapshot() {
+        // Parking runs only at request boundaries. Leave the sample queued
+        // for the owner to consume at the next safe mapping boundary.
+        AcquireSRWLockShared(&lock);
+        Reading r = latest;
+        ReleaseSRWLockShared(&lock);
+        return r;
     }
     bool take(Reading &value) {
         if (!pending.load() || !TryAcquireSRWLockExclusive(&lock)) return false;
@@ -273,9 +284,36 @@ struct BudgetMonitor {
 } monitor;
 
 struct Pressure {
-    uint64_t freed{}, growth{};
+    uint64_t freed{}, growth{}, parked_extra{};
     Clock::time_point last{}, quiet{}, next_growth{};
     bool limited{};
+
+    // An existing parked tensor is already in the live usage counters.
+    // Only charge the *increase* against headroom. The tighter enabled
+    // reserve wins on UMA. Never add GPU headroom to host headroom.
+    uint64_t parking_budget(uint64_t base, uint64_t host_room, const Reading &r,
+                            Clock::time_point now) const {
+        uint64_t cap = config().parking * MiB;
+        if (host_room < cap) cap = host_room;
+        if (cap <= base || !r.complete || r.at == Clock::time_point{} ||
+            now - r.at > std::chrono::seconds(1)) return base;
+        const uint64_t limit = config().limit * MiB;
+        const uint64_t spare = freed < limit ? limit - freed : 0;
+        const int64_t room = r.margin + int64_t(spare + parked_extra) - int64_t(128*MiB);
+        if (room <= 0) return base;
+        const uint64_t allowed = base + uint64_t(room) / MiB * MiB;
+        return allowed < cap ? allowed : cap;
+    }
+    void note_parking(uint64_t base, uint64_t used) {
+        uint64_t extra = used > base ? used - base : 0;
+        if (extra > parked_extra) {
+            // Do not spend the same headroom restoring weights. Require a
+            // new quiet period after retaining additional checkpoints.
+            growth = 0;
+            quiet = {};
+        }
+        parked_extra = extra;
+    }
 
     void update(bool idle = false) {
         Reading r;
@@ -422,6 +460,16 @@ void refill(Part &p) {
     stats.bytes += p.size;
 }
 } // namespace
+
+extern "C" uint64_t n1x_pager_chat_budget(uint64_t base, uint64_t host_room) {
+    if (!monitor.thread || config().parking * MiB <= base) return base;
+    const auto r = monitor.snapshot();
+    return pressure.parking_budget(base, host_room, r, Clock::now());
+}
+
+extern "C" void n1x_pager_parked(uint64_t base, uint64_t used) {
+    pressure.note_parking(base, used);
+}
 
 extern "C" int n1x_pager_enabled() { return config().enabled; }
 extern "C" int n1x_pager_layer(uint32_t il) {

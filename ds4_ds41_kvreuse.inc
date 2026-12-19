@@ -231,7 +231,15 @@ static uint64_t v41_trim_parked(unsigned limit, uint64_t budget, bool edits) {
 static void v41_chat_select(const v41_chat_slot *owner, bool miss, bool borrow,
                             const int32_t *prompt, uint32_t np, unsigned limit) {
     const uint64_t available = v41_chat_available_mib();
-    const uint64_t budget = v41_chat_budget(limit, available);
+    const uint64_t base_budget = v41_chat_budget(limit, available);
+    uint64_t budget = base_budget;
+#ifdef DS4_N1X_EXPERT_PAGER
+    // Only the four-chat configuration can borrow weight headroom.
+    // Keep the same host floor, transient allowance and low-RAM policy.
+    extern uint64_t n1x_pager_chat_budget(uint64_t, uint64_t);
+    if (limit == V41_MAX_PARKED && available > V41_EDIT_FLOOR_MIB)
+        budget = n1x_pager_chat_budget(base_budget, ((available - 2048) / 2) << 20);
+#endif
     const bool promote = !borrow && owner != v41_active;
     /* A partial key proves only that the prefix can be read. Keep the
      * lender's full history, even when it was the oldest parked slot. */
@@ -291,11 +299,26 @@ static void v41_chat_select(const v41_chat_slot *owner, bool miss, bool borrow,
         v41_kv_release(&v41_active->partial);
     }
     const uint64_t used = v41_trim_parked(limit, budget, edits);
+#ifdef DS4_N1X_EXPERT_PAGER
+    extern void n1x_pager_parked(uint64_t, uint64_t);
+    n1x_pager_parked(base_budget, used);
+#endif
     if (promote || miss || borrow || !edits)
         fprintf(stderr, "[kv-chat] parked=%.1f/%lluMiB available=%lluMiB\n",
                 (double)used / 1048576.0, (unsigned long long)(budget >> 20),
                 (unsigned long long)available);
 }
+
+#if defined(DS4_N1X_EXPERT_PAGER) || defined(DS4_TEST_CHAT_CACHE)
+/* The last natural boundary can be exactly one decoder window before
+ * the end. Shortening the question then makes that checkpoint unusable.
+ * Prefer a full window before the user marker when at least one natural
+ * chunk can still be saved. Never change chunk sizes or restore rules. */
+static uint32_t v41_edit_limit(uint32_t role, uint32_t cap, uint32_t reused) {
+    if (role > reused && role - reused >= cap + DS4_N_SWA) return role - DS4_N_SWA;
+    return role;
+}
+#endif
 
 /* Select a natural chunk boundary at or before a short final user turn.
  * Never split a chunk or skip a fresh decoder window on its account. */

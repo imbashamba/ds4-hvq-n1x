@@ -128,22 +128,38 @@ returns to the fully resident server. The opt-in executable lives in
 | `-GpuReserveMiB` | 3,584 | Headroom across dedicated and shared adapter memory |
 | `-RamReserveMiB` | 3,584 | Headroom in both available physical RAM and Windows commit |
 | `-ReclaimMiB` | 3,072 | Initial expert weight offload |
-| `-ReclaimLimitMiB` | Initial offload | Maximum target offload under pressure |
+| `-ReclaimLimitMiB` | 3,584 | Maximum target offload under pressure |
+| `-ParkingLimitMiB` | 1,280 | Ceiling for three parked histories when running four chat slots |
 
 Set either reserve to zero to disable that check. Set both to zero to
 hold the initial offload fixed. The pager overlaps reads and remapping
 on six layers by default. `-PagerLayers` accepts 2–15. The limit must
 cover the initial offload and cannot exceed 1,024 MiB × (layers − 1).
-To allow additional release during a spike, for example, start with
-`-ExpertPager -ReclaimLimitMiB 5120` on six layers.
+Unless specified, it allows an extra MiB of weight release per MiB of
+parking above 768, up to that layer limit. `-ParkingLimitMiB` accepts
+768 through 4,096. Use 768 to restore the original parking policy.
+
+On a four-slot launch with a reserve enabled, the engine checks available
+space at each request boundary. It may keep more than 768 MiB of parked
+checkpoints when the tighter reserve and remaining weight release
+allow it. Extra retention cancels pending weight regrowth. The engine
+keeps half the physical RAM above the 2 GiB floor for transient work.
+The parking ceiling is a limit on retained buffers, never a request to
+allocate that amount up front.
 
 The owner can release weights during inference and while idle, then
 restore them on demand. Reserves are soft targets. Long GPU operations,
 whole-span rounding or an exhausted pool can leave less headroom.
-Parking budgets and maximum context length stay unchanged. Use
+The maximum context length stays unchanged. Use
 `python native/windows/hvq_context_cache.py` on a fresh server to check
 a local tool call and two large chats. The test sends synthetic history
-and can take several minutes.
+and can take several minutes. For two 64K and two 128K histories,
+run the following on a fresh server. The test reports misses as well
+as hits and checks the answers after switching and editing.
+
+```powershell
+python native/windows/hvq_context_cache.py --four-chats --edits
+```
 
 See the [measurements and engine settings](../../docs/evidence/experiments/n1x-1214-hvq-vmm.md)
 for the fixed-budget comparison, raw counters and offline route replay.
