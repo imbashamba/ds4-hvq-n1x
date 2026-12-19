@@ -67,10 +67,11 @@ source](update-llama-source.ps1) used by the [separate GGUF helper](build-gguf.p
 The smoke checks exercise the hosts, shard mapping and CUDA VQ kernels
 with repository fixtures. They require no checkpoint.
 
-The hVQ release includes the CLI and benchmark in `target\n1x` and
+The hVQ release includes `target\n1x\ds4-bench.exe` and
 one server, `target\n1x-pager\ds4-server.exe`. This executable handles
 both paged and resident hVQ. A full source build also produces the legacy
-hosts in `target\n1x`. The separate GGUF server is excluded from the ZIP.
+hosts and `ds4.exe` in `target\n1x`. The release uses `ds4-n1x.ps1 run`
+for prompts and excludes the standalone CLI and its llama.cpp dependencies.
 Keep the generated DLLs beside the executables. Use a full build after
 changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
 
