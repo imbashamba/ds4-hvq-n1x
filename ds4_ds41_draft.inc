@@ -570,6 +570,8 @@ static void v41_sched_cost(v41_sched *s, uint32_t n_rows, double ms) {
 static void v41_sched_draft_cost(v41_sched *s, double ms) { if (s && ms > 0.0) { s->draft_ms += ms; s->draft_n++; } }
 
 #ifdef _WIN32
+#include "native/windows/n1x_schedule.h"
+
 /* Greedy retry experiment. Borrow only a complete previous assistant
  * reply from this prompt, with the same two-token generation header.
  * Bound the search independently of the total context. */
@@ -868,6 +870,11 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
      * emits fewer. */
     v41_turn_ids turn = {NULL, 0, 0};
 #ifdef _WIN32
+    const char *policy = getenv("DS41_N1X_ADAPTIVE");
+    const bool adaptive = spec && dev_sample && !verify_k && !use_bins && dr.block == 5u &&
+        !imgs && !no_engram && native && native->owner == e && native->fn && !g_ds4_v41_prof &&
+        v41_graph_enabled() && policy && !strcmp(policy, "1");
+    n1x_schedule schedule = {0};
     uint32_t retry_len = 0, copy_rounds = 0, copy_accepted = 0;
     bool corrected = false;
     const char *retry_mode = spec && greedy_text && !verify_k && !use_bins && !measure
@@ -1041,6 +1048,11 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             if (drafted) {
                 uint32_t use = (uint32_t)verify_k;
 #ifdef _WIN32
+                if (adaptive) {
+                    use = n1x_pick(&schedule, e->v41_sample_round_ms,
+                                   v41_sched_sigmoid(dr.host_conf[2]), v41_sched_sigmoid(dr.host_conf[3]),
+                                   v41_sched_sigmoid(dr.host_conf[4]));
+                }
                 // The first A run on N1X separated low- and high-yield
                 // rounds by fourth-position confidence. Limit graph shapes
                 // and avoid fitting a latency slope to cold storage waits.
@@ -1069,7 +1081,7 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
 #ifdef _WIN32
             double before_capture = 0.0;
             uint32_t captures = 0;
-            const bool track_capture = discount || (watch && k && k == dr.block && !cal.cnt[nb]);
+            const bool track_capture = adaptive || discount || (watch && k && k == dr.block && !cal.cnt[nb]);
             if (track_capture) v41_graph_capture_cost(&st, &before_capture, &captures);
 #endif
             const double tr1 = now_sec();
@@ -1140,6 +1152,8 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
                     if (track_capture && walked_graph) {
                         double after_capture;
                         v41_graph_capture_cost(&st, &after_capture, &captures);
+                        if (adaptive && after_capture == before_capture && !dr.last_warm)
+                            n1x_replay(e->v41_sample_round_ms, k, (tr3 - tr0) * 1e3);
                         if (discount) cost -= after_capture - before_capture;
                         else cold_ms = (after_capture - before_capture) * 1e3;
                     }
@@ -1160,6 +1174,7 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             uint32_t a = 0;
             while (a < k && want[a] == batch[a + 1u]) a++;   /* accept the longest matching prefix */
 #ifdef _WIN32
+            if (adaptive && drafted) n1x_observe(&schedule, k, a);
             if (copy_next) {
                 copy_rounds++;
                 copy_accepted += a;
@@ -1253,6 +1268,9 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         if (draft_inflight && draft_r == 1 && !v41_draft_wait(&dr)) rc = 1;   /* the loop stopped with a draft in flight (emit stop / cap): drain before free */
         /* The engine's summary (core_v41_api.c:393-411). */
 #ifdef _WIN32
+        if (adaptive && spec_rounds)
+            fprintf(stderr, "[v41] adaptive widths 2:%u 3:%u 5:%u\n",
+                    schedule.rounds[2], schedule.rounds[3], schedule.rounds[5]);
         if (retry_mode && !strcmp(retry_mode, "1"))
             fprintf(stderr, "[retry] source=%u rounds=%u offered=%u accepted=%u\n",
                     retry_len, copy_rounds, copy_rounds * dr.block, copy_accepted);

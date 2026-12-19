@@ -74,15 +74,18 @@ changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
 
 ## 1214 hVQ performance settings
 
-`.\ds4-n1x.ps1 start -Profile ds41f` enables the specialized Q4_K
-pipeline and paired conversion of weights already stored in FP8.
-Together they raised [median HTTP decode](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md)
-from 29.15 to 30.10 tok/s with automatic DSpark. Set
-`DS41_N1X_Q4K_PIPE=0` and `DS41_N1X_FP8_PAIR=0` before a fresh start
-to reproduce the control. Each switch also works independently.
+The launcher defaults to `-DSparkVerify 0`. On sampled text the
+[adaptive scheduler](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/adaptive.md)
+chooses two, three or five proposals. Median decode rose from 28.75 to
+34.40 tok/s. Set `$env:DS41_N1X_ADAPTIVE='0'` before starting a fresh
+server for the previous automatic policy. Remove the override with
+`Remove-Item Env:DS41_N1X_ADAPTIVE`. A positive `-DSparkVerify` pins
+the width and takes precedence. Greedy decoding is unchanged.
 
-Use `-DSparkVerify 3` to compare the mixed-workload result of
-37.40 tok/s. Automatic was fastest on tool calls at 52.25 tok/s.
+The [kernel comparison](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md)
+uses the previous policy. Set `DS41_N1X_Q4K_PIPE=0` and
+`DS41_N1X_FP8_PAIR=0` to disable the decode optimizations independently
+of scheduling.
 Run `pwsh -NoProfile -File native/windows/test-hvq-launch.ps1` in a
 source checkout to check defaults and overrides without loading weights.
 

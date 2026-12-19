@@ -124,6 +124,8 @@ try {
     }
     Copy-Item "$dep/bin/mman.dll","$dep/bin/pthreadVC3.dll" $out
     if ($Smoke) {
+        Invoke-Checked $clang ($cflags + @('tests/test_n1x_schedule.c', '-o', "$out/test_n1x_schedule.exe"))
+        Invoke-Checked "$out/test_n1x_schedule.exe" @()
         Invoke-Checked $clang ($cflags + @('tests/test_shard_map.c', '-o', "$out/test_shard_map.exe",
                                            '-Xlinker', 'OneCore.lib'))
         Invoke-Checked "$out/test_shard_map.exe" @('tests/fixtures/ds41/vq/v2_11b.blob',

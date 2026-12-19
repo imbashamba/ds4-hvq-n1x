@@ -1,29 +1,20 @@
 # Standalone ds4-bench on RTX Spark N1X
 
-DeepSeek V4.1 Flash 1214 hVQ on Windows 11 ARM64, December 18, 2026.
-One process finished all six sizes in **174.88 s** including model
-loading and warmup. Every measured request emitted 128 tokens. At
-64K, 52.97 of 58.32 seconds elapsed before the first token.
+DeepSeek V4.1 Flash 1214 hVQ on Windows 11 ARM64. The release build
+completed all six sizes in **164.58 seconds** with loading and warmup.
+The [sampled HTTP results](adaptive.md) and [GB10 comparison](gap.md)
+use different workloads. This standalone sweep uses greedy generation.
 
-For the comparison with the published GB10 serving results, see the
-[HTTP gap analysis](gap.md) and [investigation plan](plan.md).
-The [controlled 2K and 8K runs](width.md) compare four DSpark modes
-on identical greedy output and measure GPU time with Nsight Systems.
-The [scheduler follow-up](scheduler.md) tests draft pauses, traces
-common verification widths and reproduces a timing outlier.
-The [Q4_K kernel trial](q4k.md) compares four isolated repeats with
-full-model decode and records which GPU clock limits were active.
-The [launcher audit and decode trials](decode.md) cover the new Q4_K
-pipeline and packed FP8 defaults, VQ block sizes and DSpark widths.
+| Input | Prefill tok/s | Steady decode tok/s | First token | Total time |
+|---|---:|---:|---:|---:|
+| 2K | 648.98 | 30.04 | 3.16 s | 7.58 s |
+| 4K | 850.38 | 28.34 | 4.82 s | 9.50 s |
+| 8K | 1,036.10 | 26.68 | 7.91 s | 12.86 s |
+| 16K | 1,166.52 | 31.60 | 14.05 s | 18.36 s |
+| 32K | 1,207.55 | 25.20 | 27.14 s | 32.37 s |
+| 64K | 1,222.83 | 24.90 | 53.59 s | 58.90 s |
 
-| Input | Prefill tok/s | Steady decode tok/s | First token s | Wall s | Decode steps | Tokens/step |
-|---:|---:|---:|---:|---:|---:|---:|
-| 2K | 632.11 | 30.73 | 3.24 | 7.53 | 69 | 1.86 |
-| 4K | 832.73 | 25.58 | 4.92 | 10.05 | 77 | 1.66 |
-| 8K | 946.61 | 26.61 | 8.65 | 13.64 | 86 | 1.49 |
-| 16K | 1,098.85 | 30.33 | 14.91 | 19.30 | 70 | 1.83 |
-| 32K | 1,197.27 | 25.19 | 27.37 | 32.63 | 88 | 1.45 |
-| 64K | 1,237.24 | 24.95 | 52.97 | 58.32 | 91 | 1.41 |
+[Raw results](release-results.csv) · [Timing and step counts](release-timing.txt) · [Earlier sweep](result.csv)
 
 ## Reading the measurements
 
@@ -32,50 +23,37 @@ pipeline and packed FP8 defaults, VQ block sizes and DSpark widths.
   KV reuse disabled. It used greedy decoding, automatic embedded DSpark,
   BF16 expert prefill, 2,048-row chunks and four asynchronous Engram
   readers per shard. The untimed 2K warmup generated one token.
-- The [benchmark CSV](result.csv) measures prefill from entry into
+- The [benchmark CSV](release-results.csv) measures prefill from entry into
   generation through the final prefill callback, including state setup.
   The native kernel log uses a narrower interval. The CSV's
   `first_token_sec` is the additional time from that callback to the
   first emission. The table uses full time to first token from the
-  [timing log](timings.log.txt). Wall time includes request teardown.
+  [timing log](release-timing.txt). Wall time includes request teardown.
 - `gen_tps` counts all emitted tokens from the end of prefill.
   `gen_tps_ss` measures the remaining 127 tokens from first to last
   emission. The table uses the latter. `kvcache_bytes=0` indicates that
   the generator exported no session snapshot. Live KV still uses memory.
-- The 16K prompt took 70 decode steps compared with 86 at 8K.
+- The 16K prompt took 67 decode steps compared with 85 at 8K.
   Different prefixes produce different continuations and DSpark
   acceptance rates. Treat these as individual observations, with one
   pass per size. This run measures speed only.
 
 ## Environment
 
-The N1X used CUDA 13.5.79 and driver 621.47. All 696 [host samples](host.csv)
-reported AC power. Free physical RAM reached a minimum of 3.05 GiB.
-The monitor sampled elapsed seconds, available bytes, process RSS bytes
-and AC status every 250 ms with a 2 GiB stop threshold.
-The [GPU samples](gpu.csv) record timestamp, used MiB, SM clock in MHz,
-utilization percent and temperature in Celsius once per second.
-Peak usage was 98,225 MiB and peak temperature was 78.66 °C.
-The median SM clock at 90% or higher GPU utilization was 2,015 MHz.
-
-The release binary used source at `19967618` with the V4.1 change in
-`crates/ds4-cli/src/bench.rs`, linked against the existing ARM64 native
-objects. Its SHA-256 was
-`5a06974a6cee54a00cf2ce47b763baabcefaba096ad5c4629548b622c2bfbf91`.
-The [Windows settings](windows-settings.json) preserve the process
-overrides used in the measurement.
+Windows ARM64, CUDA 13.5.79 and driver 621.47. The run requested
+3,003 MHz on GPU 0. [GPU samples](release-gpu.csv) at 250 ms intervals
+show a median SM clock of 2,099 MHz at 90% or higher utilization.
+Columns are timestamp, used MiB, SM MHz, utilization percent, temperature
+in Celsius, active clock limit mask and watts. The [host samples](release-host.csv)
+show AC throughout and a minimum of 4.33 GiB available.
+The measured executable SHA-256 was
+`60c367ba6b62ec6d513f0ff003bd1ff9b69e76dbbeca36e46eb5f90f0a89b9cc`.
 
 ## Reproduce the workload
 
-Use the fixed `ds4-bench` from this branch. The Windows ARM64 binary
-in the original `0.1.6-hvq-n1x` ZIP loaded 1214 hVQ but exited with exception
-`0xC0000005` before its first row. Its SHA-256 matched the executable
-in that archive, `8d416cc998f710a4c30bcfd20b3a133730dab3483d0dada30fdb80199c212dec`.
-The separate launcher HTTP benchmark uses `ds4-server`.
-DeepSeek V4.1 requires the native one-shot generator and host
-Engram feed. The [benchmark](../../../crates/ds4-cli/src/bench.rs)
-now calls that generator directly for V4.1. Other families retain the
-session-based sweep.
+Use the [V4.1 benchmark](../../../crates/ds4-cli/src/bench.rs) from this
+release. The launcher’s HTTP benchmark runs a different workload.
+The [clock commands](adaptive.md#reproduce) apply to both tests.
 
 Build with the [Windows instructions](../../../native/windows/README.md).
 Run from the repository root with other model processes stopped, AC
@@ -101,6 +79,7 @@ if os.name == "nt":
     binary = Path("target/n1x/ds4-bench.exe").resolve()
     env["PATH"] = str(Path(env["CUDA_PATH"]) / "bin/arm64") + ";" + env["PATH"]
     env.update(json.loads((report / "windows-settings.json").read_text()))
+    env.update(DS41_N1X_Q4K_PIPE="1", DS41_N1X_FP8_PAIR="1", DS41_N1X_ADAPTIVE="1", DS41_N1X_GRAPH_IDLE_SEC="60")
 corpus = Path("speed-bench/promessi_sposi.txt").read_bytes().replace(b"\r\n", b"\n")
 assert hashlib.sha256(corpus).hexdigest() == "f53e0d80cb2d4492d24ebd63c7000c397b16ae70f9bf09b3763e5d8323ec209f"
 with tempfile.TemporaryDirectory() as tmp:

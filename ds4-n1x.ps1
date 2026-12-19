@@ -72,6 +72,7 @@ function Get-HvqLaunchSettings {
         DS41_N1X_PREFETCH = '1'
         DS41_N1X_GRAPH_REUSE = '1'
         DS41_N1X_GRAPH_IDLE_SEC = '60'
+        DS41_N1X_ADAPTIVE = '1'  # Choose two, three or five proposals for sampled text.
         DS41_N1X_VERIFY_TRIAL = 'recover'  # Correct a stale capture sample after repeated single-token steps.
         DS41_N1X_COPY_RETRY = '1'  # Verify matching parts of the previous reply on greedy retries.
         DS41_N1X_SUFFIX = '1'

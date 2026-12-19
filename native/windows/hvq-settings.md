@@ -4,10 +4,11 @@ Start with the [launcher defaults](../../README.md#quick-start). Use
 `-MtpMode off` on start for plain decode. Change one option at a time,
 then restart the server. The results below come from separate trials.
 
-Automatic DSpark verification works best across the mixed checks. For a
-coding comparison, start hVQ with `-DSparkVerify 3`. This checks up to
-three of five proposals. Omit the flag to restore automatic scheduling.
-See [option measurements](../../docs/evidence/experiments/n1x-1214-hvq.md#option-measurements).
+Automatic DSpark (`-DSparkVerify 0`) is the default. The
+[adaptive policy](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/adaptive.md)
+starts sampled text at three proposals. Set `$env:DS41_N1X_ADAPTIVE='0'`
+before launch for the previous policy. Use `-DSparkVerify 3` to pin
+the width. Layer looping is unavailable on the native hVQ path.
 
 The N1X hVQ launcher uses [asynchronous Engram reads with four decode
 readers per shard](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/serving.md).

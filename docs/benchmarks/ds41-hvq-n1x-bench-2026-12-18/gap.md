@@ -6,10 +6,17 @@ override. The default [scheduler](https://github.com/Baekpica/ds4-dfm-rs/blob/9a
 chooses how many of the five draft tokens to verify
 each round. Upstream did not publish the width distribution.
 
-The closest [N1X setting](decode.md#full-serving-results) is automatic
-at **30.10 tok/s**. Fixing verification at two or three proposals gave
-**37.20** and **37.40 tok/s** respectively. Automatic was fastest on
-tool calls. The hosts ran different prompts.
+| Host and automatic policy | 24,027-token prefill tok/s | Median decode tok/s | Mean arithmetic output tokens |
+|---|---:|---:|---:|
+| GB10 Linux, published default inferred | 1,828 | 43.70 | 75 |
+| N1X Windows, previous | 1,303.8 | 28.75 | 20.0 |
+| N1X Windows, adaptive | 1,368.4 | **34.40** | 20.8 |
+
+The [same-binary comparison](adaptive.md) uses the same N1X server for both
+policies. The previous policy is closest to upstream. N1X prefill is
+the mean of two retrievals per policy. The hosts ran different prompts.
+The [standalone sweep](README.md) uses greedy generation. There is no
+published matching GB10 result for that workload.
 
 The [greedy width comparison](width.md) isolates a separate cost.
 At 8K, moving from three proposals to five saved one verification
@@ -247,10 +254,9 @@ for tag, width in (("serving", None), ("fixed3", 3), ("fixed3-b", 3), ("serving-
 
 ## Conclusion
 
-**The best verification width depends on the task.** On the current
-N1X build, three proposals gave the highest mixed median. Two led on
-arithmetic and automatic led on tools. The earlier controls show why
-short answers can benefit from verifying fewer tokens per round.
+**The adaptive scheduler improved all three N1X task medians.**
+The [earlier fixed-width tests](decode.md#full-serving-results) favored
+three proposals on the mixed workload and two on arithmetic.
 
 **The platform contribution remains unknown.**
 The [upstream report](../../evidence/experiments/deepseek41-1214-spark-2026-12-15.md#serving)

@@ -38088,6 +38088,7 @@ struct ds4_engine {
     ds4_v41_feed *v41_idle_feed;   /* one serial, engine-owned verification workspace */
     ds4_gpu_tensor *v41_idle_q, *v41_idle_o;
     double v41_attn_expires;
+    double v41_sample_round_ms[6];  /* Serial N1X sampled verification, by width. */
 #endif
     ds4_glm53_stream glm53_stream;
     /* Gemma-4's own bounded expert cache; NULL when --ssd-streaming is off. */

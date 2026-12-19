@@ -1,0 +1,7 @@
+ds4-bench V4.1: full prefill at each size, KV reuse off, embedded DSpark auto
+ds4-bench V4.1: ctx=2048 ttft_s=3.155981 steps=77 wall_s=7.580605
+ds4-bench V4.1: ctx=4096 ttft_s=4.816947 steps=77 wall_s=9.499593
+ds4-bench V4.1: ctx=8192 ttft_s=7.906911 steps=85 wall_s=12.863968
+ds4-bench V4.1: ctx=16384 ttft_s=14.045496 steps=67 wall_s=18.358797
+ds4-bench V4.1: ctx=32768 ttft_s=27.136190 steps=89 wall_s=32.367260
+ds4-bench V4.1: ctx=65536 ttft_s=53.594059 steps=94 wall_s=58.902893

@@ -107,42 +107,53 @@ When finished, stop the server in the same PowerShell session.
 
 ### RTX Spark N1X · Windows 11 ARM64 · 1214 hVQ
 
-The default launcher uses automatic DSpark and BF16 expert prefill.
-The [HTTP comparison](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md)
-measured **30.10 tok/s** median decode with the new Q4_K pipeline and
-paired FP8 weight conversion, up from **29.15 tok/s** with both disabled.
-Each configuration ran the same 44 requests twice on AC.
+The [adaptive DSpark scheduler](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/adaptive.md)
+raised median decode **20.2%** on sampled text. Total HTTP time across
+two passes of 44 requests fell from 120.11 to 110.87 seconds. Both
+policies used BF16 expert prefill and the same server on AC.
 
-| DSpark proposals | Mixed median | Arithmetic | Tool calls | General replies |
+| Automatic policy | Mixed tok/s | Arithmetic | Tool calls | General replies |
 |---|---:|---:|---:|---:|
-| Automatic (default) | 30.10 | 27.90 | **52.25** | 29.80 |
-| Two | 37.20 | **36.30** | 46.20 | 28.80 |
-| Three | **37.40** | 34.55 | 50.25 | **30.95** |
+| Previous | 28.75 | 26.60 | 52.65 | 27.55 |
+| Adaptive (default) | **34.40** | **32.95** | **55.95** | **30.90** |
 
-Rates are median decode tokens per second. Arithmetic accounts for
-24 of 44 requests. Keep automatic for tool-heavy sessions. To try the
-fastest setting on this mix, start a fresh server with
-`.\ds4-n1x.ps1 start -Profile ds41f -DSparkVerify 3`. Sampled replies
-can change with the width. The [GB10 report comparison](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/gap.md)
-uses different prompts and cannot isolate a Windows performance penalty.
+Start with `.\ds4-n1x.ps1 start -Profile ds41f`. For a fixed width,
+add `-DSparkVerify 3`. An [earlier trial](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/decode.md#full-serving-results)
+measured 37.40 tok/s with three proposals and 37.20 with two.
+Changing width can change sampled replies.
 
-### Uncached context sweep
+### 1214 hVQ serving on N1X and GB10
 
-This earlier sweep predates the two decode optimizations above.
-Time to first token was **7.12 s at 8K** and **52.84 s at 64K**.
-The [4K–64K sweep](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md)
-used one request per size, with no cached input. Each request generated
-128 tokens on a single stream using greedy decoding with reasoning off.
+| Host and automatic policy | 24,027-token prefill tok/s | Median decode tok/s | Mean arithmetic output tokens |
+|---|---:|---:|---:|
+| GB10 Linux, published default inferred | 1,828 | 43.70 | 75 |
+| N1X Windows, previous | 1,303.8 | 28.75 | 20.0 |
+| N1X Windows, adaptive | 1,368.4 | **34.40** | 20.8 |
 
-![N1X 1214 hVQ prefill and decode rates from 4K to 64K](docs/benchmarks/n1x-hvq-rates.svg)
+N1X prefill is the mean of two retrievals per policy. The
+[GB10 report](docs/evidence/experiments/deepseek41-1214-spark-2026-12-15.md#serving)
+lists no fixed width. Its prompts and answer lengths differ. See the
+[comparison limits](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/gap.md)
+before attributing the gap to hardware or Windows.
 
-| Target | Input tokens | Prefill tok/s | Decode tok/s | First token | Total time |
-|---|---:|---:|---:|---:|---:|
-| 4K | 4,268 | 980.2 | 28.1 | 4.36 s | 8.91 s |
-| 8K | 8,449 | 1,188.8 | 27.2 | 7.12 s | 11.80 s |
-| 16K | 16,546 | 1,239.0 | 27.2 | 13.38 s | 18.07 s |
-| 32K | 32,749 | 1,223.6 | 26.4 | 26.81 s | 31.66 s |
-| 64K | 66,608 | 1,262.5 | 24.8 | 52.84 s | 57.98 s |
+### Standalone ds4-bench on N1X
+
+The [2K–64K sweep](docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/README.md)
+uses raw book prefixes, no KV reuse and 128 greedy tokens per size.
+It bypasses the sampled scheduler. Both Windows tables use a requested
+GPU clock of 3,003 MHz. Actual clocks varied.
+
+| Input | Prefill tok/s | Steady decode tok/s | First token | Total time |
+|---|---:|---:|---:|---:|
+| 2K | 648.98 | 30.04 | 3.16 s | 7.58 s |
+| 4K | 850.38 | 28.34 | 4.82 s | 9.50 s |
+| 8K | 1,036.10 | 26.68 | 7.91 s | 12.86 s |
+| 16K | 1,166.52 | 31.60 | 14.05 s | 18.36 s |
+| 32K | 1,207.55 | 25.20 | 27.14 s | 32.37 s |
+| 64K | 1,222.83 | 24.90 | 53.59 s | 58.90 s |
+
+The [earlier HTTP sweep](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md)
+used chat formatting and different input lengths.
 
 ### How this compares with MiaAI’s single DGX Spark
 
@@ -163,7 +174,6 @@ differ, so these results cannot isolate a GPU or operating system effect.
 | [Server launch](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/dec17.md) | 18.65 s from process launch to model discovery, before the first prompt |
 | [Cached coding session](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/attention-band.md) | Three follow-ups averaged 264 ms to first token |
 
-For the same hVQ artifact on Linux GB10, see the [24K retrieval and sampling comparison](docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/serving.md).
 See the [release checklist](docs/releases/v0.1.6-ds41f-1214-hvq-todo.md)
 for remaining validation.
 

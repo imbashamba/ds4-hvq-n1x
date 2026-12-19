@@ -1,6 +1,9 @@
 # Windows hVQ launcher and decode kernel trials
 
-## What ds41f launches
+This kernel comparison uses the previous automatic scheduler. See the
+[current launcher comparison](adaptive.md) for sampled text.
+
+## Launcher settings for this comparison
 
 On this N1X, `./ds4-n1x.ps1 start -Profile ds41f` launched the native
 CUDA server with `DeepSeek-V4.1-Flash-1214-hVQ`, its sibling Engram
