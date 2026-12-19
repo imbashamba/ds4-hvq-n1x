@@ -3630,7 +3630,25 @@ static char *cuda_vmm_arena_alloc(const void *model_map, uint64_t bytes,
     return (char *)(uintptr_t)va;
 }
 
+#ifdef DS4_N1X_EXPERT_PAGER
+// Separate diagnostic build. Sparse ranges have their own mapping lifetimes.
+extern "C" char *n1x_pager_alloc(const void *, uint64_t, uint64_t, int);
+extern "C" uint64_t n1x_pager_commit(char *);
+extern "C" void n1x_pager_release(void);
+static int vqp_hdr_build(uint32_t, const uint8_t *, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+extern "C" int n1x_pager_read(void *stage, uint64_t cap, uint64_t offset, uint64_t bytes, const char **src) {
+    return cuda_model_stage_read(stage, cap, offset, bytes, src);
+}
+extern "C" void n1x_pager_charge(int src, uint64_t bytes, int release) {
+    if (release) cuda_mem_note_free_srcidx(DS4_MEMC_WEIGHT_ARENA, DS4_MEMD_UNIFIED_DEVICE, bytes, bytes, src);
+    else cuda_mem_note_alloc_srcidx(DS4_MEMC_WEIGHT_ARENA, DS4_MEMD_UNIFIED_DEVICE, bytes, bytes, src);
+}
+#endif
+
 static void cuda_vmm_arenas_release_all(void) {
+#ifdef DS4_N1X_EXPERT_PAGER
+    n1x_pager_release();
+#endif
     for (cuda_vmm_arena &a : g_vmm_arenas) {
         if (a.va && a.alloc_bytes) {
             (void)cuMemUnmap(a.va, (size_t)a.alloc_bytes);
@@ -4195,12 +4213,30 @@ static int cuda_unit_materialize_copy(const void *model_map,
         }
     } else {
         if (!flat) return DS4_RESUNIT_FAILED;
+#ifdef DS4_N1X_EXPERT_PAGER
+        if (model_map == g_model_fd_host_base && g_model_fd >= 0 && u->src_off <= map_size &&
+            u->src_bytes <= map_size - u->src_off)
+            dev = n1x_pager_alloc(model_map, u->src_off, u->src_bytes, msrc);
+        const bool sparse = dev != NULL;
+        if (!dev)
+#endif
         dev = cuda_vmm_arena_alloc(model_map, u->src_bytes, what);
         if (!dev) dev = cuda_model_arena_alloc(model_map, u->src_bytes, what);
         if (!dev) return DS4_RESUNIT_FAILED;
         if (!cuda_stage_copy_to_dev(model_map, u->src_off, u->src_bytes, dev,
                                     direct_discard, what))
             return DS4_RESUNIT_FAILED;
+#ifdef DS4_N1X_EXPERT_PAGER
+        if (sparse) {
+            // Build the complete host metadata while every DQV3 header is
+            // accessible. Subsequent prefill work uses only selected experts.
+            uint32_t il;
+            memcpy(&il, (const char *)model_map + u->src_off + 8, sizeof il);
+            if (!vqp_hdr_build(il, (const uint8_t *)dev, 384, 5120, 2304, 5120, 3))
+                return DS4_RESUNIT_FAILED;
+            n1x_pager_commit(dev);
+        }
+#endif
     }
     /* memgov D2-2: a claimed promotion path; the funnel's post-freeze
      * tripwire keys on the marker (no early return between set and

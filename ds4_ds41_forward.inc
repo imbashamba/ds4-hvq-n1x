@@ -533,13 +533,73 @@ typedef struct {
      * from st->hist, core_v41_forward.c:377). */
     const int32_t *blk_ids;
     int ced_done;               /* v41_forward_body: this block stopped at the CED edge (no logits) */
+#ifdef DS4_N1X_EXPERT_PAGER
+    int32_t *pager_ids;          /* reused after each graph segment sync */
+    struct n1x_segments *pager_capture;
+#endif
     int ced_skip;               /* this block runs only the encoder segment + the edge layer's KV */
     const char *dump_prefix;    /* non-NULL: per-layer MoE in/out dumps (single block, n <= 64) */
     uint32_t idx_topk;          /* topk width the latest indexer source produced */
     uint32_t idx_ratio;         /* compress ratio of the layer that produced it */
     int16_t idx_owner;          /* latest indexer source layer, -1 = none */
     int16_t cand_owner;         /* candidate-list producer layer, -1 = none */
+#ifdef DS4_N1X_ROUTE_PROBE
+    FILE *route_log;
+    void *route_ids[DS4_MAX_LAYER];
+    bool route_prefill;
+#endif
 } ds4_v41_state;
+
+#ifdef DS4_N1X_ROUTE_PROBE
+/* Diagnostic build only, single serial server. The GPU writes the mapped
+ * rows on every replay. Drain after the existing forward/graph sync.
+ * Little-endian RTE1 records: magic, kind, rows, layers, k, expert count,
+ * then [layer][row][k] int32 IDs. Kind 0 carries np and reused instead
+ * of rows and layers, without a payload. No token IDs or prompt text. */
+static bool v41_route_record(ds4_v41_state *st, uint32_t kind, uint32_t rows, uint32_t layers) {
+    if (!st->route_log) return true;
+    uint32_t header[] = {0x31455452, kind, rows, layers, DS4_N_EXPERT_USED, DS4_N_EXPERT};
+    if (fwrite(header, sizeof header, 1, st->route_log) != 1) return false;
+    if (kind) {
+        const size_t bytes = (size_t)rows * DS4_N_EXPERT_USED * sizeof(int32_t);
+        for (uint32_t il = 0; il < layers; il++) {
+            if (fwrite(st->route_ids[il], bytes, 1, st->route_log) != 1) return false;
+        }
+    }
+    return fflush(st->route_log) == 0;
+}
+#endif
+
+#ifdef DS4_N1X_EXPERT_PAGER
+typedef struct n1x_segments {
+    uint32_t count, layer[40];
+    void *exec[40];
+} n1x_segments;
+extern int n1x_pager_enabled(void);
+extern int n1x_pager_layer(uint32_t il);
+extern int n1x_pager_ensure(uint32_t il, const int32_t *ids, uint32_t n);
+extern void n1x_pager_report(const char *phase);
+
+static void n1x_segments_free(n1x_segments *parts) {
+    while (parts->count) ds4_gpu_decode_graph_free(parts->exec[--parts->count]);
+}
+
+/* One router result per segment. All Engram layers precede the first split.
+ * During replay the CPU refills the requested spans between launches. */
+static bool n1x_after_router(ds4_v41_state *st, uint32_t il, uint32_t rows) {
+    if (!st->pager_ids || rows > st->cap_tok || DS4_N_EXPERT_USED != 6) return false;
+    if (!ds4_gpu_tensor_read_zerocopy(st->pager_ids, st->sel, 0, (uint64_t)rows * 6 * 4)) return false;
+    if (!st->graph)
+        return ds4_gpu_synchronize() && n1x_pager_ensure(il, st->pager_ids, rows);
+    n1x_segments *parts = st->pager_capture;
+    if (!parts || parts->count >= 40) return false;
+    void *exec = ds4_gpu_decode_graph_capture_end();
+    if (!exec) return false;
+    parts->layer[parts->count] = il;
+    parts->exec[parts->count++] = exec;
+    return ds4_gpu_decode_graph_capture_begin() != 0;
+}
+#endif
 
 static ds4_gpu_tensor *v41_alloc(uint64_t bytes, bool *ok) {
     ds4_gpu_tensor *t = ds4_gpu_tensor_alloc(bytes ? bytes : 16);
@@ -667,6 +727,23 @@ static bool v41_state_alloc(ds4_v41_state *st, uint32_t cap, uint32_t ctx, uint3
     const double start = v41_cost_start();
     double host = 0, pin = 0, clear = 0;
     v41_alloc_dense(st, cap, logits_rows, &ok);
+#ifdef DS4_N1X_EXPERT_PAGER
+    if (n1x_pager_enabled()) {
+        st->pager_ids = ds4_gpu_host_alloc((uint64_t)cap * 6 * sizeof(int32_t));
+        if (!st->pager_ids) ok = false;
+    }
+#endif
+#ifdef DS4_N1X_ROUTE_PROBE
+    const char *route_path = getenv("DS41_N1X_ROUTES");
+    if (ok && route_path && *route_path) {
+        st->route_log = fopen(route_path, "ab");
+        if (!st->route_log) ok = false;
+        for (uint32_t il = 0; ok && il < DS4_N_LAYER; il++) {
+            st->route_ids[il] = ds4_gpu_host_alloc((uint64_t)cap * DS4_N_EXPERT_USED * sizeof(int32_t));
+            if (!st->route_ids[il]) ok = false;
+        }
+    }
+#endif
 #ifdef _WIN32
     if (cap == DS4_V41_CHUNK) v41_attn_take(reuse, st);
 #else
@@ -723,6 +800,14 @@ static bool v41_state_alloc(ds4_v41_state *st, uint32_t cap, uint32_t ctx, uint3
 static void v41_state_release(ds4_v41_state *st, ds4_engine *reuse) {
     const double start = v41_cost_start();
     v41_graph_free(st);
+#ifdef DS4_N1X_EXPERT_PAGER
+    if (st->pager_ids) ds4_gpu_host_free(st->pager_ids);
+#endif
+#ifdef DS4_N1X_ROUTE_PROBE
+    if (st->route_log) fclose(st->route_log);
+    for (uint32_t il = 0; il < DS4_N_LAYER; il++)
+        if (st->route_ids[il]) ds4_gpu_host_free(st->route_ids[il]);
+#endif
     const double graph = start ? now_sec() : 0;
     v41_free_dense(st);
     const double dense = start ? now_sec() : 0;
@@ -1298,7 +1383,12 @@ static bool v41_moe(const ds4_model *m, const ds4_layer_weights *l, ds4_v41_stat
      * (core_v41_forward.c:78-80). */
     const uint32_t NE = st->draft ? g_ds4_v41.mtp_experts : DS4_N_EXPERT;
     const uint32_t KU = st->draft ? g_ds4_v41.mtp_used : DS4_N_EXPERT_USED;
+#ifdef DS4_N1X_EXPERT_PAGER
+    const bool paging = !st->draft && st->pager_ids && n1x_pager_layer(il);
+    const int fork = tail && !paging && ds4_gpu_side_mark() && ds4_gpu_side_begin();
+#else
     const int fork = tail && ds4_gpu_side_mark() && ds4_gpu_side_begin();
+#endif
     if (fork) {
         if (!v41_shared_expert(m, l, st)) goto fork_fail;
         (void)ds4_gpu_side_main();
@@ -1313,6 +1403,14 @@ static bool v41_moe(const ds4_model *m, const ds4_layer_weights *l, ds4_v41_stat
     if (!ds4_gpu_v41_router_tensor(st->sel, st->rw, st->glog, m->map, m->size, l->ffn_exp_probs_b->abs_offset,
                                    vl ? g_v41_bias_vl[il] : NULL, vl ? st->vrows : NULL, n, NE,
                                    KU, DS4_EXPERT_WEIGHT_SCALE)) { goto fork_fail; }
+#ifdef DS4_N1X_ROUTE_PROBE
+    if (!st->draft && st->route_log &&
+        !ds4_gpu_tensor_read_zerocopy(st->route_ids[il], st->sel, 0, (uint64_t)n * KU * sizeof(int32_t)))
+        goto fork_fail;
+#endif
+#ifdef DS4_N1X_EXPERT_PAGER
+    if (paging && !n1x_after_router(st, il, n)) return false;
+#endif
     if (st->draft) {
         /* The two on-disk tower expert forms (core_v41_forward.c:108-120).
          * Blob: the main fused decode kernel with layer = DS4_N_LAYER + tower
@@ -1649,6 +1747,17 @@ static bool v41_forward(ds4_engine *e, ds4_v41_state *st, const int32_t *ids, ui
         return false;
     }
     if (ds4_gpu_end_commands() == 0 || ds4_gpu_synchronize() == 0) return false;
+#ifdef DS4_N1X_ROUTE_PROBE
+    if (st->route_log) {
+        uint32_t layers = DS4_N_LAYER;
+        if (st->ced_done) {
+            /* The last KV source ran attention only. */
+            for (uint32_t il = 0; il < DS4_N_LAYER; il++)
+                if (g_ds4_v41.is_kv_source[il]) layers = il;
+        }
+        if (!v41_route_record(st, st->route_prefill ? 1 : 2, n, layers)) return false;
+    }
+#endif
     /* The main-hidden ring's accounting (core_v41_forward.c:391-400): continue
      * the run when this block touches the previous one, restart it otherwise
      * (a CED block writes no ring rows).  Only the contiguous run ending at

@@ -1135,7 +1135,13 @@ uint64_t ds4_bridge_v41_text_prefill_bytes(ds4_bridge_model *m, int n_prompt, in
 }
 
 uint32_t ds4_bridge_v41_idle_wait_ms(ds4_bridge_model *m) {
-    return m ? ds4_v41_idle_wait_ms(m->engine) : 0;
+    if (!m) return 0;
+    uint32_t wait_ms = ds4_v41_idle_wait_ms(m->engine);
+#ifdef DS4_N1X_EXPERT_PAGER
+    extern uint32_t n1x_pager_idle(uint32_t);
+    wait_ms = n1x_pager_idle(wait_ms);
+#endif
+    return wait_ms;
 }
 int ds4_bridge_v41_trim_attention(ds4_bridge_model *m) {
     return m && ds4_v41_trim_attention(m->engine);

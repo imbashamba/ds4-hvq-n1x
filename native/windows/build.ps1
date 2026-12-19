@@ -9,7 +9,11 @@ param(
     [switch]$GgufServerOnly,
     [string]$UnslothModel,
     # Explicitly reuse a previously compiled set of native objects.
-    [switch]$Relink
+    [switch]$Relink,
+    # Reuse normal CUDA objects and build an isolated expert-route diagnostic.
+    [switch]$RouteProbe,
+    # Serial, flat 1214 hVQ only. Build separately from the production server.
+    [switch]$ExpertPager
 )
 $ErrorActionPreference = 'Stop'
 function Invoke-Checked($tool, [string[]]$arguments) {
@@ -44,13 +48,18 @@ try {
     $env:PATH = (Join-Path $env:CUDA_PATH 'bin/arm64') + ';' + $env:PATH
     $cudaLib = Join-Path $env:CUDA_PATH 'lib/arm64'
     $out = (New-Item -ItemType Directory -Force target/n1x).FullName
+    $diagnostic = $RouteProbe -or $ExpertPager
+    if (($RouteProbe -and $ExpertPager) -or ($diagnostic -and
+        ($GgufServerOnly -or $Relink -or $Smoke -or $VarloopOnly -or $GgufCpuOnly -or $UnslothModel))) {
+        throw 'Run either -RouteProbe or -ExpertPager alone after a normal native build.'
+    }
     if ($GgufServerOnly) {
         if ($UnslothModel -or $Relink -or $VarloopOnly) { throw 'Incompatible GGUF server build options.' }
         & "$PSScriptRoot/build-gguf.ps1" -Out $out -CpuOnly:$GgufCpuOnly -Smoke:$Smoke
         return
     }
     $installed = Join-Path $out 'deps/vcpkg_installed'
-    if (!$VarloopOnly) {
+    if (!$VarloopOnly -and !$diagnostic) {
         Invoke-Checked $vcpkg @('install', '--triplet=arm64-windows', '--host-triplet=arm64-windows',
                                 "--x-manifest-root=$PSScriptRoot", "--x-install-root=$installed")
     }
@@ -90,9 +99,25 @@ try {
     $gpuSources = @('ds4_cuda.cu', 'cuda/qwen38_ple.cu', 'cuda/mmq/ds4_ggml_stubs.cu',
                     'cuda/mmq/ds4_mmq.cu', 'cuda/mmq/ds4_mmq_d2r.cu', 'cuda/mmq/quantize.cu',
                     'cuda/mmq/mmid.cu', 'cuda/mmq/mmvq.cu', 'cuda/mmq/ds4_repack.cu', 'cuda/mmq/ds4_fattn.cu')
+    $objectRoot = $out
+    if ($RouteProbe) {
+        $out = (New-Item -ItemType Directory -Force target/n1x-probe).FullName
+        $cflags += '-DDS4_N1X_ROUTE_PROBE'
+        Invoke-Checked cl.exe @('/nologo', '/O2', '/EHsc', "/I$env:CUDA_PATH/include",
+            "$PSScriptRoot/hvq_vmm_probe.cpp", "/Fo$out/hvq_vmm_probe.obj",
+            "/Fe$out/hvq_vmm_probe.exe", '/link', "/LIBPATH:$cudaLib", 'cuda.lib')
+    } elseif ($ExpertPager) {
+        $out = (New-Item -ItemType Directory -Force target/n1x-pager).FullName
+        $cflags += '-DDS4_N1X_EXPERT_PAGER'
+        $gpuFlags += '-DDS4_N1X_EXPERT_PAGER'
+        Invoke-Checked cl.exe @('/nologo', '/std:c++17', '/O2', '/MD', '/EHsc', "/I$env:CUDA_PATH/include",
+            "$PSScriptRoot/hvq_pager.cpp", "/Fo$out/hvq_pager.obj", '/c')
+    }
     $objects = foreach ($source in ($cSources + $gpuSources)) {
-        $obj = Join-Path $out ([IO.Path]::GetFileNameWithoutExtension($source) + '.obj')
-        if (!$Relink) {
+        $compile = !$diagnostic -or $source -eq 'ds4.c' -or ($ExpertPager -and $source -in @('ds4_cuda.cu', 'native/bridge/ds4_bridge.c'))
+        $dir = if ($compile) { $out } else { $objectRoot }
+        $obj = Join-Path $dir ([IO.Path]::GetFileNameWithoutExtension($source) + '.obj')
+        if (!$Relink -and $compile) {
             Write-Host "Compiling $source"
             if ($source.EndsWith('.cu')) {
                 & $nvcc @gpuFlags -c $source -o $obj | Out-Host
@@ -104,7 +129,10 @@ try {
         if (!(Test-Path -LiteralPath $obj)) { throw "Missing $obj" }
         $obj
     }
-    & "$PSScriptRoot/build-gguf.ps1" -Out $out -CpuOnly:$GgufCpuOnly -Smoke:$Smoke
+    if ($ExpertPager) { $objects += (Join-Path $out 'hvq_pager.obj') }
+    if (!$diagnostic) {
+        & "$PSScriptRoot/build-gguf.ps1" -Out $out -CpuOnly:$GgufCpuOnly -Smoke:$Smoke
+    }
     $libdirs = @("/LIBPATH:$cudaLib", "/LIBPATH:$dep/lib")
     $libs = @('cuda.lib', 'cublas.lib', 'cudart.lib', 'pthreadVC3.lib', 'mman.lib', 'OneCore.lib')
     $link = foreach ($arg in ($objects + $libdirs + $libs)) { '-C'; "link-arg=$arg" }
@@ -115,6 +143,7 @@ try {
         $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::ASCII.GetBytes($fingerprint))).Replace('-', '')
     } finally { $sha.Dispose() }
     foreach ($entry in @(@('ds4-server', 'ds4-server-rs'), @('ds4-cli', 'ds4-rs'), @('ds4-cli', 'ds4-bench-rs'))) {
+        if ($diagnostic -and $entry[0] -ne 'ds4-server') { continue }
         $pkg, $bin = $entry
         $features = if ($bin -eq 'ds4-rs') { 'n1x-gguf' } else { 'native' }
         $extra = if ($bin -eq 'ds4-rs') { @('-C', "link-arg=$out/ds41_gguf.lib") } else { @() }

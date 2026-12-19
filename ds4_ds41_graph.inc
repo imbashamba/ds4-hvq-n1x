@@ -54,6 +54,9 @@ typedef struct {
     uint32_t lo, cap;          /* valid for a batch whose first row is in [lo, cap] (last row reaches cap+n-1) */
     uint64_t gen;              /* backend scratch generation at capture (ds4_gpu_v41_scratch_generation) */
     uint32_t idx_gen;          /* index scratch generation at capture (st->iscap_gen) */
+#ifdef DS4_N1X_EXPERT_PAGER
+    n1x_segments parts;
+#endif
 } dg_inst;
 typedef struct {
     dg_inst g[DGRAPH_NMAX];
@@ -99,6 +102,9 @@ static void v41_graph_free(ds4_v41_state *st) {
     decode_graph *g = (decode_graph *)st->dgraph;
     if (!g) return;
     for (uint32_t n = 0; n < DGRAPH_NMAX; n++) {
+#ifdef DS4_N1X_EXPERT_PAGER
+        n1x_segments_free(&g->g[n].parts);
+#endif
         if (g->g[n].exec) ds4_gpu_decode_graph_free(g->g[n].exec);
         if (g->amv[n]) ds4_gpu_tensor_free(g->amv[n]);
     }
@@ -199,6 +205,9 @@ static void dg_begin_step(ds4_v41_state *st, const int32_t *ids, uint32_t n) {
 static bool dg_capture(ds4_engine *e, ds4_v41_state *st, uint32_t n) {
     decode_graph *g = (decode_graph *)st->dgraph;
     dg_inst *in = &g->g[n];
+#ifdef DS4_N1X_EXPERT_PAGER
+    n1x_segments_free(&in->parts);
+#endif
     if (in->exec) { ds4_gpu_decode_graph_free(in->exec); in->exec = NULL; }
     in->lo = st->n_past;
 #ifdef _WIN32
@@ -250,7 +259,13 @@ static bool dg_capture(ds4_engine *e, ds4_v41_state *st, uint32_t n) {
     bool ok = ds4_gpu_tensor_write_zerocopy(st->tok, 0, g->tokv, (uint64_t)n * sizeof(int32_t)) &&
               ds4_gpu_tensor_write_zerocopy(st->pos, 0, g->posv, (uint64_t)n * sizeof(int32_t)) &&
               ds4_gpu_tensor_write_zerocopy(st->pre_mix, 0, g->onehot, (uint64_t)n * DS4_N_HC * sizeof(float));
+#ifdef DS4_N1X_EXPERT_PAGER
+    st->pager_capture = &in->parts;
+#endif
     if (ok) ok = v41_forward_body(e, st);
+#ifdef DS4_N1X_EXPERT_PAGER
+    st->pager_capture = NULL;
+#endif
     /* Tail: sampling on => ONE sample-kernel launch over the n rows (full
      * samples / accept flags / residual samples, 16 bytes each; the params are
      * per-request constants baked into the graph); otherwise one argmax per
@@ -398,7 +413,11 @@ static bool dg_launch(ds4_engine *e, ds4_v41_state *st, const int32_t *ids, uint
      * flag[ei] against it.  No-op for the synchronous protocol. */
     v41_engram_graph_arm(st);
     const double tp2 = now_sec();
-    if (!ds4_gpu_decode_graph_launch(in->exec)) return false;
+    void *first_exec = in->exec;
+#ifdef DS4_N1X_EXPERT_PAGER
+    if (in->parts.count) first_exec = in->parts.exec[0];
+#endif
+    if (!ds4_gpu_decode_graph_launch(first_exec)) return false;
     g->t_launched = now_sec();
 #ifdef _WIN32
     if (g_ds4_v41_emit_trace) {
@@ -446,6 +465,14 @@ static bool dg_wait(ds4_engine *e, ds4_v41_state *st, int32_t *next) {
         fprintf(stderr, "ds4: [v41] engram graph wait timed out; the step's output is unusable\n");
         return false;
     }
+#ifdef DS4_N1X_EXPERT_PAGER
+    dg_inst *in = &g->g[n];
+    for (uint32_t i = 0; i < in->parts.count; i++) {
+        if (!n1x_pager_ensure(in->parts.layer[i], st->pager_ids, n)) return false;
+        void *next_exec = i + 1 < in->parts.count ? in->parts.exec[i+1] : in->exec;
+        if (!ds4_gpu_decode_graph_launch(next_exec) || !ds4_gpu_synchronize()) return false;
+    }
+#endif
     const double t3 = now_sec();
     if (g->cur_pure) { g->t_sync += t3 - g->t_launched; g->t_last_sync = t3; }
     else g->t_last_sync = 0.0;   /* after a batch/k0 step the next pure step's gap is not counted */
@@ -454,6 +481,9 @@ static bool dg_wait(ds4_engine *e, ds4_v41_state *st, int32_t *next) {
      * the draft / rejected => the residual" from the four ints per row, argmax
      * takes each slot's first int (core_v41_sample.c:17-22); the tool-syntax
      * greedy hook reads the same face through the state (c6e2706). */
+#ifdef DS4_N1X_ROUTE_PROBE
+    if (!v41_route_record(st, 3, n, DS4_N_LAYER)) return false;
+#endif
     v41_sample_pick(st, g->next, g->tokv, n, next);
     dg_advance(st, n);
     if (n != 1u) g->bsteps++; else if (g->cur_pure) g->steps++; else g->k0steps++;

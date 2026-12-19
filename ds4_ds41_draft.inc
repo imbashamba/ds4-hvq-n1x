@@ -915,6 +915,10 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
         /* Splitting a block can change logits. Keep the comparison trace-only. */
         const uint32_t cut = g_ds4_v41_emit_trace && prefix && !strcmp(prefix, "message")
             ? v41_message_cut(prompt, np, ds4_token_user(e), ds4_token_assistant(e)) : 0u;
+#ifdef DS4_N1X_ROUTE_PROBE
+        if (!v41_route_record(&st, 0, np, reused)) break;
+        st.route_prefill = true;
+#endif
         for (uint32_t c0 = reused; ok && c0 < np;) {
             ok = v41_prefill_chunk(e, &st, prompt, np, &c0, cap, cut);
             /* The engine's per-chunk progress hook (core_v41_api.c:187-194):
@@ -943,6 +947,12 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
             }
         }
         st.vimg = NULL;
+#ifdef DS4_N1X_ROUTE_PROBE
+        st.route_prefill = false;
+#endif
+#ifdef DS4_N1X_EXPERT_PAGER
+        n1x_pager_report("prefill");
+#endif
         if (!ok || aborted) break;
         /* Decode mutates the ring, the remainder rows and the group counts, so
          * the checkpoint is taken here (core_v41_api.c:192), after a clean
@@ -1316,6 +1326,9 @@ int ds4_v41_generate_argmax(void *engine, const int *prompt, int n_prompt, int n
      * just said instead of re-prefilling it.  n_past is the authority, never
      * `produced`; the ids must cover it exactly, or no checkpoint is written
      * (one that described other tokens would be WRONG KV, not slow KV). */
+#ifdef DS4_N1X_EXPERT_PAGER
+    n1x_pager_report("decode");
+#endif
     const double cleanup = v41_cost_start();
     if (rc == 0 && st.n_past > np && turn.n == st.n_past - np) {
         v41_kvreuse_save_turn(&st, prompt, np, turn.ids, turn.n, imgs ? imgs->sig_of : NULL);

@@ -104,6 +104,16 @@ stop the server and run `ds4-bench.exe` with `--prompt-file` and
 `--engram-dir`. It measures full prefill at each size. The launcher's
 `bench` command instead sends HTTP requests to the running server.
 
+For [expert residency and CUDA VMM measurements](../../docs/evidence/experiments/n1x-1214-hvq-vmm.md),
+use `-RouteProbe` for offline replay or `-ExpertPager` for the isolated live
+server. The experimental engine can target a 3.5 GiB reserve with
+`DS41_N1X_RESERVE_MIB=3584` and `DS41_N1X_RECLAIM_MIB=3072`.
+The inference thread can also reclaim idle weights. Use
+`DS41_N1X_GPU_RESERVE_MIB` and `DS41_N1X_RAM_RESERVE_MIB` to override
+each reserve independently. Set `DS41_N1X_RECLAIM_LIMIT_MIB` above the
+initial offload to allow more release under pressure. These targets are
+soft. The production launcher remains fully resident.
+
 ## Run prerequisites
 
 Use the ARM64 CUDA runtime and cuBLAS under `$env:CUDA_PATH\bin\arm64`,

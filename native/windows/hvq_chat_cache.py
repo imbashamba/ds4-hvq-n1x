@@ -33,7 +33,8 @@ def check_agent(endpoint, record):
         hit = usage["prompt_tokens_details"]["cached_tokens"]
         calls = message.get("tool_calls") or []
         answer = calls[0]["function"]["name"] if calls else (message.get("content") or "").strip()
-        record(case=case, prompt=n, cached=hit, answer=answer, passed=answer == expected)
+        record(case=case, prompt=n, cached=hit, generated=usage["completion_tokens"],
+               answer=answer, passed=answer == expected)
         if answer != expected:
             raise ValueError(f"{case}: expected {expected}, received {message!r}")
         return message, hit, n
