@@ -67,9 +67,10 @@ source](update-llama-source.ps1) used by the [separate GGUF helper](build-gguf.p
 The smoke checks exercise the hosts, shard mapping and CUDA VQ kernels
 with repository fixtures. They require no checkpoint.
 
-The build puts the CLI, benchmark and resident server in `target\n1x`
-and the pager build of `ds4-server.exe` in `target\n1x-pager`.
-The launcher starts one server process. ExpertPager runs inside it.
+The hVQ release includes the CLI and benchmark in `target\n1x` and
+one server, `target\n1x-pager\ds4-server.exe`. This executable handles
+both paged and resident hVQ. A full source build also produces the legacy
+hosts in `target\n1x`. The separate GGUF server is excluded from the ZIP.
 Keep the generated DLLs beside the executables. Use a full build after
 changing C, CUDA, headers or toolkit versions. `-Relink` reuses old objects.
 
@@ -121,7 +122,7 @@ Check `ExpertPager`, `Executable` and `ServerLog` in the status output.
 To keep weights resident, stop the server and run
 `.\ds4-n1x.ps1 start -Profile ds41f -ExpertPager:$false`.
 Aligned prefill (`DS41_N1X_STREAM_VQ=1`) automatically selects the
-resident build. For a pager-only rebuild after a full native build,
+resident mode. For a pager-only rebuild after a full native build,
 stop the server and run `.\ds4-n1x.ps1 build -Profile ds41f -ExpertPager`.
 
 ### Choose how much GPU memory to leave free
@@ -194,7 +195,7 @@ process's PATH. To check the executable directly in the current shell, run
 
 ```powershell
 $env:Path = "$env:CUDA_PATH\bin\arm64;$env:Path"
-.\target\n1x\ds4-server.exe --version
+.\target\n1x-pager\ds4-server.exe --version
 ```
 
 The [four assembled 1214 files](../../README.md#deepseek-v41-flash-1214-hvq)

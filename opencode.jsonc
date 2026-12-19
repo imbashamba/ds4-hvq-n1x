@@ -1,5 +1,5 @@
 {
-  "model": "ds4-hvq-n1x/qwen/qwen38fn-best",
+  "model": "ds4-hvq-n1x/DeepSeek-V4.1-Flash-1214-hVQ",
   "providers": {
     "ds4-hvq-n1x": {
       "package": "@opencode/ai/providers/openai-compatible",

@@ -49,7 +49,8 @@ memory-intensive applications before starting.
 
 ### 3. Start the server and ask a question
 
-Use `ds41f` or `ds41f-1214-hVQ` for 1214 hVQ. Omitting `-Profile` on start selects Qwen.
+The launcher and project OpenCode configuration default to 1214 hVQ.
+You can omit `-Profile` or use `ds41f` or `ds41f-1214-hVQ`.
 Pass `-ReasoningEffort 90` on `run` only. The full profile name also works with older ZIPs.
 
 ```powershell
@@ -88,8 +89,7 @@ modest (8,192 by default). A longer conversation can exhaust shared RAM
 before reaching the configured limit. Close unused applications and compact
 the chat early if available RAM approaches twice the reported prefill peak.
 
-[OpenCode](opencode.jsonc) uses `http://127.0.0.1:8081/v1`. Select
-hVQ explicitly. For reasoning, replace `#none` with `#low`, `#medium`,
+[OpenCode](opencode.jsonc) uses `http://127.0.0.1:8081/v1`. For reasoning, replace `#none` with `#low`, `#medium`,
 `#high` or `#max`. For the launcher, pass `-ReasoningEffort` on `run`.
 
 ```powershell

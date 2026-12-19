@@ -7,7 +7,7 @@ param(
     [Parameter(Position = 1)]
     [string]$Prompt,
     [ValidateSet('ds41f','ds41f-1017','ds41f-1214','ds41f-1214-2.19','ds41f-1214-hVQ','qwen38fn-best')]
-    [string]$Profile = 'qwen38fn-best',
+    [string]$Profile = 'ds41f',
     [string]$Model = "$HOME/models/deepseek-ai/DeepSeek-V4.1-Flash-1017/unsloth/UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
     [ValidateSet('cuda', 'cpu')]
     [string]$Backend = 'cuda',
@@ -77,8 +77,8 @@ function Resolve-HvqPagerBudget([int]$Reserve, [int]$Layers, $Options) {
     return $Layers, $initial, $limit
 }
 
-# An explicit aligned-prefill request uses the resident engine. Both
-# executables still build together for a fresh hVQ checkout.
+# Use the same hVQ binary for paging and fully resident weights.
+if ($Action -eq 'prepare' -and !$PSBoundParameters.ContainsKey('Profile')) { $Profile = 'qwen38fn-best' }
 $pagerExplicit = $PSBoundParameters.ContainsKey('ExpertPager')
 $hvqProfile = $Profile -in @('ds41f','ds41f-1214-hVQ')
 if (!$pagerExplicit -and $hvqProfile -and $Action -in @('start','build','status')) {
@@ -160,6 +160,10 @@ function Get-HvqLaunchSettings {
         $settings.DS41_N1X_VMM_LAYERS = "$PagerLayers"
         $settings.DS41_N1X_SPLIT_LAYERS = "$PagerLayers"
         $settings.DS41_N1X_PAGER_OVERLAP = '1'
+    } else {
+        # The engine checks for the presence of this variable. Zero
+        # still enables graph splits, so remove it for resident mode.
+        $settings.DS41_N1X_RECLAIM_MIB = $null
     }
     return $settings
 }
@@ -400,11 +404,10 @@ if ($hvq) {
     if ($Backend -ne 'cuda' -or $MaxSeqs -gt 1 -or $PSBoundParameters.ContainsKey('Context')) {
         throw '1214 hVQ uses CUDA, one sequence and the checkpoint context. Omit -Context.'
     }
-    # A running server takes precedence over the launch default for status,
-    # doctor and stop. Never mistake the Qwen host for a resident hVQ server.
-    $hvqOwner = $owners | Where-Object { $_.Profile -eq $Profile }
-    $usingPager = if ($hvqOwner) { $pagerServer -in $hvqOwner.ExecutablePath } else { [bool]$ExpertPager }
-    $server = if ($usingPager) { $pagerServer } else { $nativeServer }
+    # Retain discovery of an older resident server during upgrades.
+    $hvqOwner = $owners | Where-Object { $_.Profile -eq $Profile } | Select-Object -First 1
+    $server = if ($hvqOwner) { $hvqOwner.ExecutablePath } else { $pagerServer }
+    $usingPager = [bool]$ExpertPager
     $log = Join-Path (Split-Path -Parent $server) 'ds41f-1214-hVQ.stderr.log'
     $modelId = $hvqId
     if (!$PSBoundParameters.ContainsKey('Model')) {
@@ -511,9 +514,9 @@ switch ($Action) {
 .\ds4-n1x.ps1 start -Profile ds41f-1017   Original GGUF server for tools and multiple slots
 .\ds4-n1x.ps1 doctor                       Check setup, memory and OpenCode without loading a model
 .\ds4-n1x.ps1 status                       Detect the running server or check a specific -Profile
-.\ds4-n1x.ps1 start                        Serve Qwen3.8 Flash Next on localhost:8081
-.\ds4-n1x.ps1 start -LoopPasses auto       Stock direct answers, two passes for thinking (one slot)
-.\ds4-n1x.ps1 start -LoopPasses 3          Fixed three passes with the T3 adapter
+.\ds4-n1x.ps1 start                        Serve DeepSeek 1214 hVQ on localhost:8081
+.\ds4-n1x.ps1 start -Profile qwen38fn-best -LoopPasses auto   Stock direct answers, two passes for thinking (one slot)
+.\ds4-n1x.ps1 start -Profile qwen38fn-best -LoopPasses 3   Fixed three passes with the T3 adapter
 .\ds4-n1x.ps1 stop                         Stop the active server in this checkout or specify -Profile
 .\ds4-n1x.ps1 prepare -Profile qwen38fn-best   Convert the W4 target, PLE and DFlash2 for native serving
 .\ds4-n1x.ps1 build                        Build the native hosts and run model-free smoke checks
@@ -521,7 +524,7 @@ switch ($Action) {
 .\ds4-n1x.ps1 test                         Test the resident HTTP server, or the CLI when stopped
 .\ds4-n1x.ps1 run "What is two plus two?"  Generate one answer and exit
 
-Start defaults to qwen38fn-best. Use -Profile ds41f for DeepSeek. Qwen uses the prepared W4 target and DFlash2 drafter.
+Start defaults to ds41f (1214 hVQ). The older Qwen profile requires a separate source build.
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
 ExpertPager is the default for flat hVQ. -GpuReserveMiB and -RamReserveMiB default to 3584 each. Zero disables that check.
@@ -529,7 +532,7 @@ Use -GpuReserveMiB 4096 to target 4 GiB free across dedicated and shared GPU mem
 The pager starts with up to 3072 MiB offloaded, then adapts to measured usage.
 -ParkingLimitMiB defaults to 1280 for four chats and does not set the offload limit.
 Advanced overrides: -PagerLayers, -ReclaimMiB (initial), -ReclaimLimitMiB (total including initial).
-The reserve is a soft target. Use -ExpertPager:$false to keep weights resident. Aligned prefill uses the resident server.
+The reserve is a soft target. Use -ExpertPager:$false to keep weights resident. Aligned prefill uses resident weights.
 1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
 Expert prefill defaults to flat BF16. Restart after changing either variable below.
 Set DS41_N1X_STREAM_VQ=1 and DS4_DS41_VQ_FP8=1 for FP8 on eligible aligned layers.
@@ -584,10 +587,12 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             $ready = Test-ProfileReady
         }
         $gpuBudget = @{}
-        if ($resident -and $hvq -and $usingPager -and (Test-Path -LiteralPath $log)) {
-            # Read the running server's startup values, even from a different shell.
-            $line = Get-Content -LiteralPath $log -TotalCount 256 -ErrorAction SilentlyContinue |
-                Where-Object { $_ -like '*capacity_mib=*' } | Select-Object -First 1
+        if ($resident -and $hvq) {
+            # Both modes share the same executable. Read its actual startup
+            # configuration, independent of the current shell's settings.
+            $startup = @(Get-Content -LiteralPath $log -TotalCount 256 -ErrorAction SilentlyContinue)
+            $usingPager = [bool]($startup -match '^\[pager\] paged=[1-9]')
+            $line = $startup -match '^\[pager\] capacity_mib=' | Select-Object -First 1
             if ($line -match 'capacity_mib=(\d+) reserve_mib=(\d+) ceiling_mib=(\d+)') {
                 $gpuBudget = @{ Capacity = [int]$Matches[1]; Reserve = [int]$Matches[2]; Ceiling = [int]$Matches[3] }
             }
@@ -653,10 +658,8 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 throw 'Wait for the active one-shot generation to finish before starting the resident server.'
             }
             if (!(Test-Path -LiteralPath $server -PathType Leaf)) {
-                if ($ExpertPager) {
-                    throw 'ExpertPager is missing. Run .\ds4-n1x.ps1 build -Profile ds41f or start with -ExpertPager:$false for resident weights.'
-                }
-                throw 'Run .\ds4-n1x.ps1 build first.'
+                if ($hvq) { throw 'Missing hVQ server. Extract the full Windows ZIP or run .\ds4-n1x.ps1 build -Profile ds41f from source.' }
+                throw "This profile needs a separate source build. Run .\ds4-n1x.ps1 build -Profile $Profile."
             }
             $shard = (Get-Item -LiteralPath $Model -ErrorAction Stop).FullName
             Assert-PortFree
@@ -765,7 +768,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
         if (!$ExpertPager -or !$pagerExplicit) {
             & "$PSScriptRoot/native/windows/build.ps1" -Smoke
         }
-        if ($ExpertPager) {
+        if ($hvq) {
             & "$PSScriptRoot/native/windows/build.ps1" -ExpertPager
         }
         return
