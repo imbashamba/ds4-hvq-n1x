@@ -32,7 +32,8 @@ static ds4_v41_cfg g_ds4_v41 = { .ctx = 1024, .n_engram = 2, .engram_max_ngram =
                 .engram_heads = 1, .engram_head_dim = 32 };
 
 typedef struct { uint32_t dwLength; uint64_t ullAvailPhys; } MEMORYSTATUSEX;
-static int pins, freed;
+static int pins, freed, upload_releases;
+static void ds4_gpu_v41_release_upload_buffers(void) { upload_releases++; }
 static double clock_seconds;
 static double now_sec(void) { return clock_seconds; }
 static uint64_t available_mb = 4096;
@@ -271,7 +272,9 @@ int main(void) {
     assert(f && pins == 3);
     f->workspace = &a;
     f->feed.graph_seq = f->feed.flags[0] = 42;
+    assert(upload_releases == 0);
     ds4_v41_feed_finish(f);
+    assert(upload_releases == 1);
     assert(a.v41_idle_feed == f && !f->fn && !f->ud && !f->wait_fn && !f->wait_ud);
     assert(ds4_v41_idle_wait_ms(&a) == 5000 && !ds4_v41_idle_wait_ms(&b));
 

@@ -12,15 +12,24 @@ the width. Layer looping is unavailable on the native hVQ path.
 
 ## OpenCode prompt caching
 
-The Windows hVQ launcher keeps one active chat and can park one more
-between requests. Each chat has its own prompt, committed turn and
-optional checkpoint for edits. Requests still run one at a time.
+The Windows hVQ launcher keeps up to four chat histories in memory.
+One chat runs at a time. The other three can retain their prompts,
+committed turns and optional checkpoints for edits. A returning chat
+becomes the most recently used. When all slots are full, a new history
+replaces the least recently used one.
 
-Parking requires a prompt of at least 2,048 tokens and at least 3.5 GiB
-of available Windows memory. The 384 MiB parking limit includes all
-three checkpoints. If they exceed the limit, the server drops the edit
-checkpoint first. Under memory pressure it can restore a parked chat
-and release the spare buffers. Parking uses memory only.
+Parking requires an outgoing prompt of at least 2,048 tokens. The parked
+chats share a single budget separate from the active request. At 3,584 MiB
+of available Windows RAM, the budget is 384 MiB. It grows by half of
+additional available RAM up to 768 MiB at 4,352 MiB free. At each restore,
+the engine funds full prompts and turns in recency order, then edit
+checkpoints with the remaining space. Below the floor it can restore a
+matching chat once and releases the spare buffers.
+
+To limit histories, set `$env:DS41_N1X_CHAT_SLOTS='2'` or `'3'` before
+starting the server. Two slots retain the original 384 MiB parking cap.
+A directly launched binary with parking enabled and no slot setting uses
+two slots.
 
 For a short final user turn, the server saves an edit checkpoint at
 an existing prefill boundary before the user role marker. This
@@ -35,7 +44,26 @@ To inspect a local request, look for `[v41] KV reuse` in
 tokens and the denominator counts the full prompt. OpenAI-compatible
 clients get `usage.prompt_tokens_details.cached_tokens`. For streaming,
 request `stream_options.include_usage` and read the last usage event.
-An early system prompt or tool schema edit can legitimately give zero.
+A change near the start of the system prompt or tool schema can give zero.
+
+Check `[kv-chat]` in the same log for a miss. `common/active=100/4000`
+means the new prompt shares the first 100 tokens of the 4,000-token
+active prompt. `common/parked1` measures the most recently parked chat.
+The `parked` field shows reserved memory versus the current budget.
+The log reports lengths and available RAM without token IDs or text.
+
+| Log reason | What happened |
+| --- | --- |
+| `replacement` | A new unmatched prompt took the least recently used slot. |
+| `low-memory` | Windows reported less than 3,584 MiB available or the memory query failed. |
+| `parking-budget` | The remaining shared budget could not fit this checkpoint or chat. |
+| `short-prompt` | The outgoing prompt had fewer than 2,048 tokens. |
+| `no-prompt` | No valid prompt checkpoint was available to park. |
+
+A high dedicated GPU memory reading alone does not trigger these rules.
+Reducing `DS41_N1X_CHUNK` to `512` can lower prefill memory use. It
+leaves the number of chat slots unchanged.
+
 Reuse checks token IDs, image identities and model state. Keep this
 single-user endpoint local. Chat names do not isolate cache entries.
 
@@ -46,7 +74,27 @@ Run the [synthetic check](hvq_chat_cache.py) with the server stopped.
 
 ```powershell
 python native/windows/hvq_chat_cache.py target/chat-cache-check --long-chat --agent
+python native/windows/hvq_chat_cache.py target/chat-slots --compare-slots --agent
+python native/windows/hvq_chat_cache.py target/chat-slots --large-slots
 ```
+
+The [slot comparison](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/chat-slots.csv)
+cycled through four synthetic conversations and then continued each one
+in the same order. Times cover the four follow-ups in one run per mode,
+excluding startup and initial prefill. The fifth chat displaced the
+least recently used history in the four-slot run.
+
+| History limit | Cached tokens | Fresh tokens | Follow-up time |
+| --- | ---: | ---: | ---: |
+| 2 | 0 | 16,878 | 21.63 s |
+| 4 | 16,810 | 68 | 1.93 s |
+
+The large run used synthetic histories of 17K, 36K, 113K and 46K tokens.
+All four returned in 2.83 seconds combined, reusing 212,360 of 212,428
+prompt tokens. Parked allocations peaked at 766.9 MiB. The engine dropped
+three optional edit checkpoints while preserving all four full histories.
+The initial 113K request took 113.9 seconds. The graph idle timer starts
+after a request finishes and does not expire chat checkpoints.
 
 Add `--shared-server <path-to-previous-exe>` to include the older build
 with one shared edit checkpoint. The [N1X results](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/chat-cache.csv)
@@ -88,10 +136,10 @@ Rebuild older servers to pick up the changes.
   tokens with at most 512 positions including generation headroom.
   This cost about 209 MiB of private memory while idle. The server
   checks for 4 GiB of free RAM on return, on reuse and every five
-  seconds while the workspace is parked. For [idle cleanup](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/graph-reuse.md#idle-reclamation-and-client-labels)
-  after one minute, set `$env:DS41_N1X_GRAPH_IDLE_SEC='60'` before
-  starting the server. The default has no time limit. Releasing a
-  graph leaves the prompt KV cache intact.
+  seconds while the workspace is parked. The launcher sets
+  [idle cleanup](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/graph-reuse.md#idle-reclamation-and-client-labels)
+  to 60 seconds. Set `$env:DS41_N1X_GRAPH_IDLE_SEC='0'` to disable the
+  timer. Releasing a graph leaves the prompt KV cache intact.
   Set `$env:DS41_N1X_GRAPH_REUSE='0'` to disable it.
 - [Adaptive buffer sizing](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/prefill.md#adaptive-sizing)
   sizes temporary buffers for the uncached part of a greedy text
@@ -146,6 +194,8 @@ tool turns took 2.19% less time on average, but the separate 8K
 retrieval took 4.55% longer. Set `$env:DS41_N1X_PACK_O='1'` before
 starting the server to try it.
 
+## First-use weight loading
+
 The Windows hVQ launcher queues two direct reads of the base weights
 and keeps Engram rows in the Windows file cache. In a [four-launch
 comparison](../../docs/benchmarks/ds41-hvq-n1x-1214-2026-12-16/startup.md), mean time to
@@ -154,3 +204,31 @@ readiness fell from 22.54 to 19.37 seconds. The default is
 one direct read at a time or `'0'` for buffered reads. Set
 `$env:DS41_N1X_ENGRAM='0'` to disable parallel Engram prefill reads.
 The benchmark scripts set their own reader and prefill options.
+
+Startup can defer weights even in eager mode. On the first prompt the
+engine copies some of these weights to CUDA memory and registers other
+GGUF ranges for direct access. The split depends on available memory.
+Both remain available to later prompts. The Windows V4.1 server releases
+the four 64 MiB upload buffers after a successful request, including
+when it keeps a verification workspace.
+
+The [first-use comparison](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/first-use.csv)
+uses four fresh launches with the default copy size, reversing the
+order for the second pair. The staging pool fell from 256 MiB to zero
+after the first response. This reduces idle pinned RAM. The weights
+still occupy memory and uploads still need the pool while in progress.
+
+Run the [probe](hvq_first_use.py) with the server stopped. Its output
+directory must be new. The optional `--copy-mib` accepts 16, 64 or 128
+for comparison with the [earlier trials](../../docs/evidence/experiments/n1x-1214-hvq.md#option-measurements).
+
+```powershell
+python native/windows/hvq_first_use.py target/first-use
+```
+
+In `requests.jsonl`, `device_mib`, `mapped_mib` and `staging_mib` come
+from the server's `/metrics` counters two seconds after each response.
+The older Windows binary reported zero registered model memory. Use
+the `CUDA mapped` entries in `server.log` to check that number. The
+trace columns in the CSV sum mapped and copied weight payloads since
+readiness. Allocation counters include alignment padding.

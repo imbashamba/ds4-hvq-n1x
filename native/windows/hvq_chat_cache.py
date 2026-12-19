@@ -55,7 +55,7 @@ def check_agent(endpoint, record):
 
 
 
-def check(endpoint, record, *, long_chat=False):
+def check(endpoint, record, *, long_chat=False, slots=None):
     def send(case, messages, answer, *, stream=True, temperature=1):
         body = dict(model=bench.MODEL, messages=messages, max_tokens=16, seed=42, top_p=0.95,
                     temperature=temperature, reasoning_effort="none", stream=stream)
@@ -92,6 +92,33 @@ def check(endpoint, record, *, long_chat=False):
         return dict(role="system", content=text + f"The secret number is {value}.")
 
     ask = question("What is this project's secret number?")
+    if slots:
+        # A cyclic sweep thrashes a two-chat cache. A fifth long prompt
+        # should displace A only, even if B is visited before A returns.
+        histories = []
+        sizes = (1800, 3720, 11400, 4700) if long_chat else (520, 310, 410, 610)
+        for label, value, rows in zip(("green", "blue", "yellow", "red"),
+                                      (731, 294, 845, 913), sizes):
+            messages = [context(label, value, rows), ask]
+            _, n, history = send(label, messages, str(value), temperature=0)
+            histories.append((label, str(value), n, [*history, ask]))
+        expected = slots == 4
+        for label, answer, n, followup in histories:
+            hit, _, _ = send(label + "-return", followup, answer, temperature=0)
+            if not long_chat and (hit >= n) != expected:
+                raise RuntimeError(f"{slots} slots, {label} reused {hit} tokens")
+        # Large histories may legitimately exceed the adaptive allowance.
+        # Measure their hit counts without requiring all four to fit.
+        if long_chat:
+            return
+        send("fifth", [context("purple", 657, 370), ask], "657", temperature=0)
+        for i in (1, 0):
+            label, answer, _, followup = histories[i]
+            hit, n, _ = send(label + "-after-fifth", followup, answer, temperature=0)
+            if hit != (n if expected and i == 1 else 0):
+                raise RuntimeError(f"Unexpected eviction order with {slots} slots")
+        return
+
     a = context("green", 731, 520)
     b = context("blue", 294, 310)
     _, n_a, chat_a = send("a", [a, ask], "731")
@@ -130,7 +157,15 @@ if __name__ == "__main__":
     parser.add_argument("--agent", action="store_true", help="Exercise a tool call with a worker chat")
     parser.add_argument("--shared-server", type=Path,
                         help="Also test a prior build with one shared edit checkpoint")
+    parser.add_argument("--compare-slots", action="store_true",
+                        help="Compare two and four slots with a cyclic agent workload")
+    parser.add_argument("--large-slots", action="store_true",
+                        help="Measure four histories of about 17K, 36K, 113K and 46K tokens")
     args = parser.parse_args()
+    if (args.compare_slots or args.large_slots) and (args.long_chat or args.shared_server):
+        parser.error("Run slot checks separately from --long-chat and --shared-server")
+    if args.large_slots and args.compare_slots:
+        parser.error("Choose either --large-slots or --compare-slots")
 
     report = bench.ROOT / "docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18"
     settings = json.loads((report / "windows-settings.json").read_text())
@@ -140,6 +175,10 @@ if __name__ == "__main__":
     if args.shared_server:
         modes.append(("shared", args.shared_server))
     modes.append(("cache", args.server))
+    if args.compare_slots:
+        modes = [("two", args.server), ("four", args.server)]
+    if args.large_slots:
+        modes = [("large", args.server)]
     for name, server in modes:
         bench.SERVER = server.resolve()
         enabled = name != "control"
@@ -147,11 +186,17 @@ if __name__ == "__main__":
                                     chunk=2048, minutes=0, output=args.output / name)
         settings.update(DS41_N1X_CHAT_CACHE=str(int(enabled)), DS41_N1X_PREFIX="tail" if enabled else "0")
 
+        slots = 4 if name in ("cache", "four", "large") else 2
+        settings["DS41_N1X_CHAT_SLOTS"] = str(slots)
+
         def workload(endpoint, record):
-            hits = check(endpoint, record, long_chat=name == "cache" and args.long_chat)
-            if hits != (enabled, enabled, enabled, name == "cache", name == "cache"):
-                raise RuntimeError(f"Expected cache mode {name}, got {hits}")
-            if name == "cache" and args.agent:
+            if args.compare_slots or args.large_slots:
+                check(endpoint, record, slots=slots, long_chat=args.large_slots)
+            else:
+                hits = check(endpoint, record, long_chat=name == "cache" and args.long_chat)
+                if hits != (enabled, enabled, enabled, name == "cache", name == "cache"):
+                    raise RuntimeError(f"Expected cache mode {name}, got {hits}")
+            if slots == 4 and args.agent:
                 check_agent(endpoint, record)
 
         bench.run(params, workload=workload, overrides=settings)

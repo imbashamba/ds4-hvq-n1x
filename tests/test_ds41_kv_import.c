@@ -94,7 +94,7 @@ static int ds4_gpu_tensor_write(ds4_gpu_tensor *dst, uint64_t off, const void *s
 
 #define DS4_TEST_CHAT_CACHE 1
 static bool chat_room = true;
-static bool v41_chat_room(void) { return chat_room; }
+static uint64_t v41_chat_available_mib(void) { return chat_room ? 4096 : 3583; }
 #include "../ds4_ds41_kvreuse.inc"
 
 static int write_blob(const char *path, const uint8_t *blob, size_t bytes) {
@@ -590,12 +590,13 @@ static int chat_cases(ds4_v41_state *st) {
     uint8_t *images = st->himg;
     st->ctx = N + 2;
     st->himg = calloc(st->ctx, 1);
-    if (!st->himg || setenv("DS41_N1X_CHAT_CACHE", "1", 1)) abort();
+    if (!st->himg || setenv("DS41_N1X_CHAT_CACHE", "1", 1) ||
+        setenv("DS41_N1X_CHAT_SLOTS", "2", 1)) abort();
     v41_kvreuse_drop();
     v41_kvreuse_save(st, a, N, NULL);
     v41_kvreuse_save_turn(st, a, N, a + N, 1, NULL);
     failures += check_result("unrelated prompt parks a long chat",
-        !v41_kvreuse_restore(st, c, 1, NULL) && v41_parked->prompt.valid && v41_parked->turn.valid);
+        !v41_kvreuse_restore(st, c, 1, NULL) && v41_parked[0]->prompt.valid && v41_parked[0]->turn.valid);
     v41_kvreuse_save(st, c, 1, NULL);
     failures += check_result("a title request cannot evict the parked chat",
         !v41_kvreuse_restore(st, b, N, NULL) && v41_kvreuse_peek(a, N + 2, NULL) == N + 1);
@@ -605,17 +606,17 @@ static int chat_cases(ds4_v41_state *st) {
         !v41_kvreuse_peek(a, N + 2, sig) && v41_kvreuse_peek(a, N, NULL) == N && v41_active->prompt.tok[0] == 12);
     failures += check_result("longest matching turn promotes both slots",
         v41_kvreuse_restore(st, a, N + 2, NULL) == N + 1 && v41_active->prompt.tok[0] == 11 &&
-        v41_active->turn.tok[0] == 11 && v41_parked->prompt.tok[0] == 12 && v41_parked->turn.tok[0] == 12);
+        v41_active->turn.tok[0] == 11 && v41_parked[0]->prompt.tok[0] == 12 && v41_parked[0]->turn.tok[0] == 12);
     b[N]++;
     failures += check_result("edited turn falls back to the other prompt",
         v41_kvreuse_restore(st, b, N + 2, NULL) == N && v41_active->prompt.tok[0] == 12);
     const uint32_t cap = v41_active->prompt.tok_cap;
     v41_active->prompt.tok_cap = 40u << 20;
-    failures += check_result("spare key capacity counts against parking budget", !v41_prepare_park(v41_active));
+    failures += check_result("spare key capacity counts against parking budget", v41_chat_base(v41_active) > v41_chat_budget(1, 4096));
     v41_active->prompt.tok_cap = cap;
     chat_room = false;
     failures += check_result("low memory restores once then releases spare slots",
-        v41_kvreuse_restore(st, a, N, NULL) == N && !v41_parked->prompt.tok && !v41_parked->turn.tok);
+        v41_kvreuse_restore(st, a, N, NULL) == N && !v41_parked[0]->prompt.tok && !v41_parked[0]->turn.tok);
     chat_room = true;
     v41_kvreuse_restore(st, b, N, NULL);
     v41_kvreuse_note_mount(1, 45);
@@ -629,7 +630,7 @@ static int chat_cases(ds4_v41_state *st) {
         v41_kvreuse_restore(st, a, N, NULL) == N - DS4_N_SWA);
     st->dev_sample = 0;
     failures += check_result("a new conversation parks the first edit boundary",
-        !v41_kvreuse_restore(st, b, N, NULL) && v41_parked->partial.valid);
+        !v41_kvreuse_restore(st, b, N, NULL) && v41_parked[0]->partial.valid);
     v41_kvreuse_save(st, b, N, NULL);
     v41_save_frontier(&v41_active->partial, st, b, N - DS4_N_SWA - 2, NULL, 0, NULL);
     a[N - 1]++;
@@ -639,16 +640,72 @@ static int chat_cases(ds4_v41_state *st) {
         !v41_kvreuse_peek(a, N, sig) && v41_active->prompt.tok[0] == 12);
     failures += check_result("edits alternate between independent chat boundaries",
         v41_kvreuse_restore(st, a, N, NULL) == N - DS4_N_SWA &&
-        v41_active->partial.tok[0] == 11 && v41_parked->partial.tok[0] == 12 &&
+        v41_active->partial.tok[0] == 11 && v41_parked[0]->partial.tok[0] == 12 &&
         v41_kvreuse_restore(st, b, N, NULL) == N - DS4_N_SWA - 2 &&
-        v41_active->partial.tok[0] == 12 && v41_parked->partial.tok[0] == 11);
+        v41_active->partial.tok[0] == 12 && v41_parked[0]->partial.tok[0] == 11);
+    failures += check_result("a miss reports only the shared prefix length",
+        v41_common_tokens(&v41_active->prompt, b, N) == N - 1 &&
+        v41_common_tokens(&v41_parked[0]->prompt, b, N) == 0);
     v41_active->partial.tok_cap = 40u << 20;
     failures += check_result("an oversized edit boundary yields to the full prompt",
-        v41_prepare_park(v41_active) && !v41_active->partial.tok &&
-        v41_active->prompt.valid && v41_parked->partial.valid);
+        v41_kvreuse_restore(st, a, N, NULL) == N - DS4_N_SWA &&
+        !v41_parked[0]->partial.tok && v41_parked[0]->prompt.valid && v41_active->partial.valid);
     v41_kvreuse_note_mount(1, 55);
     failures += check_result("mount switch invalidates both chats including edits",
-        !v41_kvreuse_peek(a, N, NULL) && !v41_active->prompt.valid);
+        !v41_kvreuse_peek(a, N, NULL) && !v41_active->prompt.valid && !v41_parked[0]->prompt.valid);
+    v41_kvreuse_save(st, a, N, NULL);
+    v41_kvreuse_restore(st, b, N, NULL);
+    v41_kvreuse_save(st, b, N, NULL);
+    failures += check_result("a third chat replaces the older parked conversation",
+        !v41_kvreuse_restore(st, c, 1, NULL) && !v41_kvreuse_peek(a, N, NULL) &&
+        v41_kvreuse_peek(b, N, NULL) == N);
+    v41_kvreuse_drop();
+    if (setenv("DS41_N1X_CHAT_SLOTS", "4", 1)) abort();
+    failures += check_result("budget expands only with headroom and never exceeds 768 MiB",
+        v41_park_limit() == 3 && !v41_chat_budget(3, 3583) &&
+        v41_chat_budget(3, 3584) == (384ull << 20) && v41_chat_budget(3, 4096) == (640ull << 20) &&
+        v41_chat_budget(3, 9999) == (768ull << 20) && v41_chat_budget(1, 9999) == (384ull << 20));
+    int32_t keys[5][N + 2] = {{21}, {22}, {23}, {24}, {25}};
+    for (unsigned i = 0; i < 4; i++) {
+        v41_kvreuse_restore(st, keys[i], N, NULL);
+        v41_kvreuse_save(st, keys[i], N, NULL);
+        v41_kvreuse_save_turn(st, keys[i], N, keys[i] + N, 1, NULL);
+        v41_save_frontier(&v41_active->partial, st, keys[i], N - DS4_N_SWA - i, NULL, 0, NULL);
+    }
+    failures += check_result("four chats retain independent turns and edit checkpoints",
+        v41_kvreuse_peek(keys[0], N + 2, NULL) == N + 1 &&
+        v41_kvreuse_peek(keys[1], N + 2, NULL) == N + 1 &&
+        v41_kvreuse_peek(keys[2], N + 2, NULL) == N + 1 &&
+        v41_kvreuse_peek(keys[3], N + 2, NULL) == N + 1 &&
+        !v41_kvreuse_peek(keys[0], N + 2, sig) &&
+        v41_parked[2]->partial.n == N - DS4_N_SWA);
+    keys[0][N - 1]++;
+    failures += check_result("an edit promotes the oldest owner without losing its other checkpoints",
+        v41_kvreuse_restore(st, keys[0], N, NULL) == N - DS4_N_SWA &&
+        v41_active->turn.tok[0] == 21 && v41_parked[0]->prompt.tok[0] == 24);
+    keys[0][N - 1]--;
+    failures += check_result("peek leaves LRU order intact and a fifth chat evicts just the oldest",
+        v41_kvreuse_peek(keys[1], N, NULL) == N && !v41_kvreuse_restore(st, keys[4], N, NULL) &&
+        !v41_kvreuse_peek(keys[1], N, NULL) && v41_kvreuse_peek(keys[0], N, NULL) == N &&
+        v41_kvreuse_peek(keys[2], N, NULL) == N && v41_kvreuse_peek(keys[3], N, NULL) == N);
+    v41_kvreuse_save(st, keys[4], N, NULL);
+    const uint64_t newest = v41_chat_base(v41_parked[0]);
+    const uint64_t middle = v41_chat_base(v41_parked[1]);
+    const uint64_t all = newest + middle + v41_chat_base(v41_parked[2]);
+    const uint64_t with_edit = all + v41_slot_reserved(&v41_parked[0]->partial);
+    failures += check_result("one shared allowance preserves complete pairs before edits",
+        v41_trim_parked(3, with_edit) == with_edit && v41_parked[0]->partial.valid &&
+        !v41_parked[1]->partial.tok && !v41_parked[2]->partial.tok &&
+        v41_parked[1]->turn.valid && v41_parked[2]->turn.valid);
+    failures += check_result("budget shrink evicts the oldest pair before the newest",
+        v41_trim_parked(3, newest + middle) == newest + middle &&
+        v41_parked[0]->turn.valid && v41_parked[1]->turn.valid && !v41_parked[2]->prompt.tok);
+    chat_room = false;
+    failures += check_result("pressure preserves the selected owner and clears every spare",
+        v41_kvreuse_restore(st, keys[3], N, NULL) == N && v41_active->prompt.tok[0] == 24 &&
+        !v41_parked[0]->prompt.tok && !v41_parked[1]->prompt.tok && !v41_parked[2]->prompt.tok);
+    chat_room = true;
+    unsetenv("DS41_N1X_CHAT_SLOTS");
     int32_t roles[] = {4, 7, 3, 4, 7, 6, 1};
     failures += check_result("last user marker within the final block",
         v41_tail_role(roles, 7, 4, 7) == 4 && v41_tail_role(roles, 7, 2, 7) == 0 &&

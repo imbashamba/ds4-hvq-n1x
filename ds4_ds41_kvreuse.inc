@@ -131,39 +131,146 @@ static uint64_t v41_slot_reserved(const v41_kv_slot *s) {
     return bytes;
 }
 
-/* Only the active slot participates in disk import/export. */
-static v41_chat_slot v41_secondary;
-static v41_chat_slot *v41_parked = &v41_secondary;
+/* Only the active slot participates in disk import/export. Parked owners
+ * are most recent first. Their tensors stay put across promotions. */
+enum { V41_MAX_PARKED = 3, V41_CHAT_FLOOR_MIB = 3584 };
+static v41_chat_slot v41_spares[V41_MAX_PARKED];
+static v41_chat_slot *v41_parked[V41_MAX_PARKED] = {
+    &v41_spares[0], &v41_spares[1], &v41_spares[2]
+};
 
-static int v41_chat_cache(void) {
+static unsigned v41_park_limit(void) {
     const char *mode = getenv("DS41_N1X_CHAT_CACHE");
-    return mode && !strcmp(mode, "1");
+    if (!mode || strcmp(mode, "1")) return 0;
+    const char *slots = getenv("DS41_N1X_CHAT_SLOTS");
+    /* Preserve the original two-chat mode for existing explicit callers. */
+    if (slots && !strcmp(slots, "4")) return 3;
+    if (slots && !strcmp(slots, "3")) return 2;
+    return 1;
 }
 
-/* Swap ownership without copying GPU spans or moving the selected key. */
-static void v41_unpark(void) {
-    v41_chat_slot *old = v41_active;
-    v41_active = v41_parked;
-    v41_parked = old;
+static void v41_release_parked(void) {
+    for (unsigned i = 0; i < V41_MAX_PARKED; i++) v41_chat_release(v41_parked[i]);
 }
 
 #ifdef _WIN32
-static bool v41_chat_room(void) {
+static uint64_t v41_chat_available_mib(void) {
     MEMORYSTATUSEX m = { .dwLength = sizeof m };
-    return GlobalMemoryStatusEx(&m) && m.ullAvailPhys >= (3584ull << 20);
+    return GlobalMemoryStatusEx(&m) ? m.ullAvailPhys >> 20 : 0;
 }
 #endif
 
-/* The full prompt and turn have priority over the optional edit boundary.
- * Count spare tensor capacity, logits and host keys against the same cap. */
-static bool v41_prepare_park(v41_chat_slot *chat) {
-    const uint64_t budget = 384ull << 20;
-    if (!chat->prompt.valid || chat->prompt.n < 2048) return false;
-    const uint64_t base = v41_slot_reserved(&chat->prompt) + v41_slot_reserved(&chat->turn);
-    if (base > budget) return false;
-    if (v41_slot_reserved(&chat->partial) > budget - base)
-        v41_kv_release(&chat->partial);
-    return true;
+/* The original 384 MiB allowance is shared. Use at most half of the
+ * free memory above the floor to expand it by up to another 384 MiB. */
+static uint64_t v41_chat_budget(unsigned limit, uint64_t available) {
+    if (!limit || available < V41_CHAT_FLOOR_MIB) return 0;
+    const uint64_t extra = limit > 1 ? (available - V41_CHAT_FLOOR_MIB) / 2 : 0;
+    return (384 + (extra < 384 ? extra : 384)) << 20;
+}
+
+/* Log only lengths. A common prefix diagnoses an edit but cannot authorize
+ * a restore: the complete checkpoint key and image identities must match. */
+static uint32_t v41_common_tokens(const v41_kv_slot *s, const int32_t *prompt, uint32_t np) {
+    uint32_t n = 0;
+    if (s->valid) {
+        while (n < s->n && n < np && s->tok[n] == prompt[n]) n++;
+    }
+    return n;
+}
+
+static void v41_chat_eviction(const v41_chat_slot *chat, const char *reason) {
+    if (!chat->prompt.valid && !chat->turn.valid && !chat->partial.valid) return;
+    fprintf(stderr, "[kv-chat] evict reason=%s prompt=%u turn=%u partial=%u\n",
+            reason, chat->prompt.valid ? chat->prompt.n : 0, chat->turn.valid ? chat->turn.n : 0,
+            chat->partial.valid ? chat->partial.n : 0);
+}
+
+static uint64_t v41_chat_base(const v41_chat_slot *chat) {
+    return v41_slot_reserved(&chat->prompt) + v41_slot_reserved(&chat->turn);
+}
+
+/* First fund complete conversations in recency order. Then use the
+ * remaining capacity for edit checkpoints, newest first. Include spare
+ * tensor capacity, logits and host keys, even when the prompt shrinks. */
+static uint64_t v41_trim_parked(unsigned limit, uint64_t budget) {
+    unsigned kept = 0;
+    uint64_t left = budget;
+    for (unsigned i = 0; i < limit; i++) {
+        v41_chat_slot *chat = v41_parked[i];
+        if (!chat->prompt.valid) continue;
+        const uint64_t base = v41_chat_base(chat);
+        if (base > left) {
+            v41_chat_eviction(chat, budget ? "parking-budget" : "low-memory");
+            v41_chat_release(chat);
+            continue;
+        }
+        left -= base;
+        v41_parked[i] = v41_parked[kept];
+        v41_parked[kept++] = chat;
+    }
+    for (unsigned i = 0; i < kept; i++) {
+        v41_kv_slot *partial = &v41_parked[i]->partial;
+        const uint64_t bytes = v41_slot_reserved(partial);
+        if (bytes <= left) {
+            left -= bytes;
+        } else {
+            if (partial->valid)
+                fprintf(stderr, "[kv-chat] drop partial=%u reason=parking-budget prompt=%u\n",
+                        partial->n, v41_parked[i]->prompt.n);
+            v41_kv_release(partial);
+        }
+    }
+    return budget - left;
+}
+
+/* Promote a matching slot before reclaiming memory so even a low-memory
+ * return can restore that chat once. A miss takes the oldest slot only
+ * when the outgoing chat qualifies for parking. */
+static void v41_chat_select(const v41_chat_slot *owner, bool miss,
+                            const int32_t *prompt, uint32_t np, unsigned limit) {
+    const uint64_t available = v41_chat_available_mib();
+    const uint64_t budget = v41_chat_budget(limit, available);
+    const bool promote = owner != v41_active;
+    if (miss) {
+        fprintf(stderr, "[kv-chat] miss input=%u common/active=%u/%u", np,
+                v41_common_tokens(&v41_active->prompt, prompt, np),
+                v41_active->prompt.valid ? v41_active->prompt.n : 0);
+        for (unsigned i = 0; i < limit; i++) {
+            const v41_kv_slot *key = &v41_parked[i]->prompt;
+            if (key->valid) fprintf(stderr, " common/parked%u=%u/%u", i + 1,
+                                    v41_common_tokens(key, prompt, np), key->n);
+        }
+        fprintf(stderr, " available=%lluMiB\n", (unsigned long long)available);
+    }
+    if (promote || miss) {
+        const char *reject = !budget ? "low-memory" :
+            !v41_active->prompt.valid ? "no-prompt" :
+            v41_active->prompt.n < 2048 ? "short-prompt" :
+            v41_chat_base(v41_active) > budget ? "parking-budget" : NULL;
+        if (reject) {
+            v41_chat_eviction(v41_active, reject);
+            v41_chat_release(v41_active);
+        }
+        if (promote || !reject) {
+            unsigned index = limit - 1;
+            if (promote) {
+                while (index && v41_parked[index] != owner) index--;
+            }
+            v41_chat_slot *next = v41_parked[index];
+            if (miss && next->prompt.valid) {
+                v41_chat_eviction(next, "replacement");
+                v41_chat_release(next);
+            }
+            for (unsigned i = index; i; i--) v41_parked[i] = v41_parked[i - 1];
+            v41_parked[0] = v41_active;
+            v41_active = next;
+        }
+    }
+    const uint64_t used = v41_trim_parked(limit, budget);
+    if (promote || miss || !budget)
+        fprintf(stderr, "[kv-chat] parked=%.1f/%lluMiB available=%lluMiB\n",
+                (double)used / 1048576.0, (unsigned long long)(budget >> 20),
+                (unsigned long long)available);
 }
 
 /* Select a natural chunk boundary at or before a short final user turn.
@@ -231,7 +338,7 @@ static void v41_turn_ids_free(v41_turn_ids *t) { free(t->ids); memset(t, 0, size
 static void v41_kvreuse_drop(void) {
     v41_chat_invalidate(v41_active);
 #if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
-    v41_chat_release(v41_parked);
+    v41_release_parked();
 #endif
 }
 
@@ -439,15 +546,17 @@ static v41_kv_hit v41_chat_match(const v41_chat_slot *chat, const int32_t *promp
 static v41_kv_hit v41_kvreuse_pick(const int32_t *prompt, uint32_t np, const uint64_t *sig) {
     v41_kv_hit best = v41_chat_match(v41_active, prompt, np, sig);
 #if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
-    if (v41_chat_cache()) {
-        v41_kv_hit other = v41_chat_match(v41_parked, prompt, np, sig);
-        if (other.checkpoint) {
-            if (!best.checkpoint) return other;
+    const unsigned limit = v41_park_limit();
+    for (unsigned i = 0; i < limit; i++) {
+        v41_kv_hit other = v41_chat_match(v41_parked[i], prompt, np, sig);
+        if (!other.checkpoint) continue;
+        if (best.checkpoint) {
             const bool partial = best.checkpoint == &best.owner->partial;
             const bool other_partial = other.checkpoint == &other.owner->partial;
-            if (partial != other_partial) return partial ? other : best;
-            if (other.checkpoint->n > best.checkpoint->n) return other;
+            if (other_partial && !partial) continue;
+            if (partial == other_partial && other.checkpoint->n <= best.checkpoint->n) continue;
         }
+        best = other;
     }
 #endif
     return best;
@@ -465,17 +574,8 @@ static uint32_t v41_kvreuse_restore(ds4_v41_state *st, const int32_t *prompt, ui
     const v41_kv_hit hit = v41_kvreuse_pick(prompt, np, sig);
     const v41_kv_slot *s = hit.checkpoint;
 #if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
-    if (v41_chat_cache()) {
-        bool keep_parked = v41_chat_room();
-        if (hit.owner == v41_parked) {
-            keep_parked = keep_parked && v41_prepare_park(v41_active);
-            v41_unpark();
-        } else if (!s) {
-            if (keep_parked && v41_prepare_park(v41_active)) v41_unpark();
-            v41_chat_invalidate(v41_active);
-        }
-        if (!keep_parked) v41_chat_release(v41_parked);
-    }
+    const unsigned limit = v41_park_limit();
+    if (limit) v41_chat_select(hit.owner, !s, prompt, np, limit);
 #endif
     if (!s || s->n > st->ctx) return 0;
     /* Named deviation from core_v41_kvreuse.c:109 at 7fb26cc: its full hit
@@ -837,7 +937,7 @@ static void v41_kv_release(v41_kv_slot *s) {
 static void v41_kvreuse_cleanup(void) {
     v41_chat_release(v41_active);
 #if defined(_WIN32) || defined(DS4_TEST_CHAT_CACHE)
-    v41_chat_release(v41_parked);
+    v41_release_parked();
 #endif
     g_v41_kv_mount_has = 0; g_v41_kv_mount_hash = 0;   /* forget the previous model identity */
     free(g_v41_kv_span_buf);

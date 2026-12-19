@@ -72,7 +72,8 @@ function Get-HvqLaunchSettings {
         DS41_N1X_PREFETCH = '1'
         DS41_N1X_GRAPH_REUSE = '1'
         DS41_N1X_GRAPH_IDLE_SEC = '60'
-        DS41_N1X_CHAT_CACHE = '1'  # Retain a second prompt and turn across interleaved requests.
+        DS41_N1X_CHAT_CACHE = '1'
+        DS41_N1X_CHAT_SLOTS = '4'  # One active conversation and up to three parked histories.
         DS41_N1X_PREFIX = 'tail'  # Save an existing prefill boundary before the last short user turn.
         DS41_N1X_ADAPTIVE = '1'  # Choose two, three or five proposals for sampled text.
         DS41_N1X_VERIFY_TRIAL = 'recover'  # Correct a stale capture sample after repeated single-token steps.
@@ -95,6 +96,20 @@ function Get-HvqLaunchSettings {
 function Assert-PortFree {
     $network = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
     if ($network.GetActiveTcpListeners().Port -contains $port) {
+        $ownerIds = @()
+        try {
+            $ownerIds = @(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop |
+                Select-Object -ExpandProperty OwningProcess -Unique)
+        } catch { } # The listener can exit while we query it.
+        foreach ($ownerId in $ownerIds) {
+            $listener = Get-Process -Id $ownerId -ErrorAction SilentlyContinue
+            if (!$listener) { continue }
+            $detail = "Port $port is in use by $($listener.ProcessName) (PID $ownerId)."
+            if ($listener.ProcessName -in @('ds4-server','ds4-gguf-server','ds4-stc')) {
+                throw "$detail Cannot verify this checkout and profile. Check the original shell. If started as administrator, run .\ds4-n1x.ps1 stop as administrator in that checkout."
+            }
+            throw "$detail No process was stopped."
+        }
         throw "Port $port is in use."
     }
 }
@@ -177,7 +192,14 @@ if ($Action -notin @('help','prepare')) { $owners = @(Get-N1xOwners) }
 if ($Action -in @('status','stop') -and !$PSBoundParameters.ContainsKey('Profile')) {
     if ($owners.Count -gt 1) { throw 'Multiple N1X servers found. Specify -Profile.' }
     if ($owners.Count -eq 1) { $Profile = $owners[0].Profile }
-    elseif ($Action -eq 'stop') { 'No resident N1X server is running in this checkout.'; return }
+    elseif ($Action -eq 'stop') {
+        Assert-PortFree
+        'No resident N1X server is running in this checkout.'
+        return
+    }
+}
+if ($Action -eq 'status' -and !$owners.Count) {
+    try { Assert-PortFree } catch { Write-Warning $_.Exception.Message }
 }
 if ($Profile -eq 'ds41f') { $Profile = 'ds41f-1214-hVQ' }
 $fixedStc = $Profile -eq 'ds41f-1214-2.19'
@@ -507,7 +529,10 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             foreach ($p in $resident) { $p.WaitForExit() }
             foreach ($child in $children) { $child.WaitForExit() }
             'Stopped resident GGUF server.'
-        } else { 'Resident GGUF server is stopped.' }
+        } else {
+            if (!$owners.Count) { Assert-PortFree }
+            "Resident $Profile server is stopped."
+        }
         return
     }
     'start' {

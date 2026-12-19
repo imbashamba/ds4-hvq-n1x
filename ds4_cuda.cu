@@ -32,6 +32,8 @@
 #include <mutex>
 #include <algorithm>
 #ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
 #undef IN
 #undef OUT
 #undef far
@@ -1430,6 +1432,14 @@ static int cuda_host_range_is_file_backed(const void *p) {
     }
     fclose(f);
     return file_backed;
+#elif defined(_WIN32)
+    // Only count successful CUDA registrations backed by a file. A
+    // pagefile-backed section can also report MEM_MAPPED on Windows.
+    MEMORY_BASIC_INFORMATION region = {};
+    WCHAR path[1024];
+    return VirtualQuery(p, &region, sizeof region) && region.Type == MEM_MAPPED &&
+           GetMappedFileNameW(GetCurrentProcess(), const_cast<void *>(p), path,
+                              (DWORD)(sizeof path / sizeof path[0])) != 0;
 #else
     (void)p;
     return 0;
@@ -3288,6 +3298,15 @@ static void cuda_model_stage_pool_release(void) {
     }
     g_model_stage_bytes = 0;
 }
+
+#ifdef _WIN32
+// The eager pass releases its staging pool at boot. First-touch copies
+// can recreate it. Each successful upload has already synchronized the
+// upload stream, and the serial owner calls this after generation drains.
+extern "C" void ds4_gpu_v41_release_upload_buffers(void) {
+    if (g_model_stage_bytes) cuda_model_stage_pool_release();
+}
+#endif
 
 static int cuda_model_stage_pool_alloc(uint64_t bytes) {
     if (g_model_stage_bytes >= bytes) return 1;

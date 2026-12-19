@@ -5361,6 +5361,10 @@ void ds4_gpu_decode_graph_free(void *exec);
  * whenever a grow moves a pointer, so a captured graph can detect stale
  * addresses (the engine's ds4_gpu_v41_scratch_generation). */
 uint64_t ds4_gpu_v41_scratch_generation(void);
+#ifdef _WIN32
+/* Serial V4.1 owner only, after the final weight upload has completed. */
+void ds4_gpu_v41_release_upload_buffers(void);
+#endif
 
 /* Side-stream fork (the engine's cuda_lifecycle.inc.cu:332-388; the port's
  * implementation sits in ds4_cuda.cu next to the capture-stream routing).

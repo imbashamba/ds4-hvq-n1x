@@ -297,6 +297,7 @@ static double v41_cost_start(void) {
 }
 void ds4_v41_feed_finish(ds4_v41_feed *f) {
 #ifdef _WIN32
+    if (f) ds4_gpu_v41_release_upload_buffers();
     if (f && f->workspace && !f->owner->v41_idle_feed && v41_workspace_room(false)) {
         f->fn = NULL; f->ud = NULL; f->wait_fn = NULL; f->wait_ud = NULL;
         f->next_fn = NULL; f->next_ud = NULL;
