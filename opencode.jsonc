@@ -15,7 +15,7 @@
         },
         "DeepSeek-V4.1-Flash-1214-hVQ": {
           "name": "DeepSeek V4.1 Flash 1214 hVQ (native N1X)",
-          "capabilities": { "tools": true, "input": ["text"], "output": ["text"] },
+          "capabilities": { "tools": true, "input": ["text", "image"], "output": ["text"] },
           "variants": [
             { "id": "none", "body": { "reasoning_effort": "none" } },
             { "id": "low", "body": { "reasoning_effort": "low" } },
