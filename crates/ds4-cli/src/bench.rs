@@ -10,6 +10,7 @@ const PROMPT_SELECTION_ERR: &str = "specify exactly one of --prompt-file or --ch
 
 #[derive(Debug)]
 pub struct BenchArgs {
+    suite: Option<Vec<String>>,
     model: String,
     engram_dir: Option<String>,
     no_dspark: bool,
@@ -44,6 +45,7 @@ pub struct BenchArgs {
 impl Default for BenchArgs {
     fn default() -> Self {
         Self {
+            suite: None,
             model: "ds4flash.gguf".into(),
             engram_dir: None,
             no_dspark: false,
@@ -109,6 +111,13 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<BenchArgs, S
     let mut iter = args.into_iter();
     let _argv0 = iter.next();
 
+    // Suite mode targets an already running HTTP server. Keep its options
+    // separate from local model loading and the throughput CSV contract.
+    let mut iter = iter.peekable();
+    if iter.peek().is_some_and(|s| s == "--suite") {
+        parsed.suite = Some(iter.collect());
+        return Ok(parsed);
+    }
     while let Some(arg) = iter.next() {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -467,7 +476,31 @@ fn maybe_warn_distributed_step_shape(args: &BenchArgs, session: &Session<'_>) {
     }
 }
 
+fn run_suite(options: &[String]) -> Result<i32, String> {
+    use std::process::{Command, Stdio};
+
+    let python = std::env::var_os("DS4_BENCH_PYTHON")
+        .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into());
+    let mut child = Command::new(&python)
+        .args(["-I", "-X", "utf8", "-"])
+        .args(options)
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot launch {python:?} for --suite ({e}), set DS4_BENCH_PYTHON"))?;
+    let write = child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(include_bytes!("../../../speed-bench/quality.py"));
+    let status = child.wait().map_err(|e| e.to_string())?;
+    write.map_err(|e| format!("cannot send suite runner to Python: {e}"))?;
+    Ok(status.code().unwrap_or(1))
+}
+
 pub fn run(args: BenchArgs) -> Result<i32, String> {
+    if let Some(options) = &args.suite {
+        return run_suite(options);
+    }
     let nvtx = if cfg!(feature = "perf-nvtx") {
         "available"
     } else {
@@ -1059,6 +1092,9 @@ fn default_backend() -> Backend {
 fn help_text() -> &'static str {
     "Usage: ds4-bench-rs (--prompt-file FILE | --chat-prompt-file FILE) [options]\n\
      \n\
+     ds4-bench-rs --suite {loop,all,livebench,math500,gpqa,ruler} [options]\n\
+     Quality suites use a running server and Python. See --suite loop --help.\n\
+     \n\
      Throughput sweep over one fixed prompt.\n\
      \n\
      -m, --model FILE       GGUF model path (default: ds4flash.gguf)\n\
@@ -1100,11 +1136,23 @@ fn help_text() -> &'static str {
 mod tests {
     use super::*;
 
-    struct SavedEnv(&'static str, Option<std::ffi::OsString>);
+    // Parallel benchmark tests share the process environment. Keep the
+    // lock until Drop restores the original value, including on panic.
+    struct SavedEnv {
+        key: &'static str,
+        original: Option<std::ffi::OsString>,
+        _guard: std::sync::MutexGuard<'static, ()>,
+    }
 
     impl SavedEnv {
         fn unset(key: &'static str) -> Self {
-            let saved = Self(key, std::env::var_os(key));
+            static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let saved = Self {
+                key,
+                original: std::env::var_os(key),
+                _guard: guard,
+            };
             std::env::remove_var(key);
             saved
         }
@@ -1112,9 +1160,9 @@ mod tests {
 
     impl Drop for SavedEnv {
         fn drop(&mut self) {
-            match &self.1 {
-                Some(value) => std::env::set_var(self.0, value),
-                None => std::env::remove_var(self.0),
+            match &self.original {
+                Some(value) => std::env::set_var(self.key, value),
+                None => std::env::remove_var(self.key),
             }
         }
     }
@@ -1646,6 +1694,7 @@ mod tests {
 
     #[test]
     fn mtp_spec_follows_c_gates() {
+        let _disabled = SavedEnv::unset("DS4_MTP_SPEC_DISABLE");
         assert!(!use_mtp_spec(ModelFamily::DeepSeek4, None, 2));
         assert!(use_mtp_spec(ModelFamily::Qwen4Exp, None, 2));
         assert!(!use_mtp_spec(ModelFamily::DeepSeek4, Some("draft.gguf"), 1));
@@ -1655,8 +1704,7 @@ mod tests {
 
     #[test]
     fn mimo_embedded_mtp_enters_speculative_decode() {
-        let previous = std::env::var_os("DS4_MTP_SPEC_DISABLE");
-        std::env::remove_var("DS4_MTP_SPEC_DISABLE");
+        let _disabled = SavedEnv::unset("DS4_MTP_SPEC_DISABLE");
 
         assert!(use_mtp_spec(ModelFamily::Mimo2, None, 2));
         assert!(!use_mtp_spec(ModelFamily::Mimo2, None, 1));
@@ -1667,11 +1715,6 @@ mod tests {
         assert!(!use_mtp_spec(ModelFamily::Mimo2, None, 2));
         assert!(!use_mtp_spec(ModelFamily::Mimo2, Some("dflash.gguf"), 2));
         assert!(!use_mtp_spec(ModelFamily::Qwen4Exp, None, 2));
-
-        match previous {
-            Some(value) => std::env::set_var("DS4_MTP_SPEC_DISABLE", value),
-            None => std::env::remove_var("DS4_MTP_SPEC_DISABLE"),
-        }
     }
 
     #[test]
@@ -1700,6 +1743,15 @@ mod tests {
             json_f32(small).parse::<f32>().unwrap().to_bits(),
             small.to_bits()
         );
+    }
+
+    #[test]
+    fn suite_does_not_open_a_second_model() {
+        let args = parse_args(argv(&["--suite", "loop", "--limit", "3"])).unwrap();
+        assert_eq!(args.suite.unwrap(), ["--suite", "loop", "--limit", "3"]);
+        assert!(parse_args(argv(&["--quality"])).is_err());
+        assert!(parse_args(argv(&["--prompt-file", "test", "--suite", "loop"])).is_err());
+        assert!(help_text().contains("--suite"));
     }
 
     /// C `ds4-bench --help` flags this shadow already parses (8.3 claimed modes).

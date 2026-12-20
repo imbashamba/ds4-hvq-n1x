@@ -108,6 +108,11 @@ The built-in `test` checks the running server. The optional `bench` runs
 .\ds4-n1x.ps1 bench -Profile $hvq
 ```
 
+For accuracy and long-context retention, use the [ds4-bench quality
+suites](docs/benchmarks/quality.md) with a running server. The source build's
+`--suite loop` runs a 12-case screen across LiveBench Reasoning, MATH-500,
+GPQA Diamond and RULER variable tracking. Use `--suite all` for the larger set.
+
 When finished, stop the server in the same PowerShell session.
 
 ```powershell
