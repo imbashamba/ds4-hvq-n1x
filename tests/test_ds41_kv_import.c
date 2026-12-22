@@ -8,8 +8,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define DS4_MAX_LAYER 2u
+#define DS4_MAX_LAYER 6u
 #define DS4_N_LAYER 2u
+static uint32_t windows = DS4_N_LAYER;
+static uint32_t v41_window_count(void) { return windows; }
 #define DS4_N_SWA 8u
 #define DS4_N_HEAD_DIM 8u
 #define DS4_N_EMBD 8u
@@ -804,13 +806,34 @@ int main(void) {
     if (fread(blob, 1, bytes, fp) != bytes) { fclose(fp); unlink(path); return 1; }
     fclose(fp);
 
+    /* Replay keeps four independent histories, even though it adds no KV
+     * sources. The stock disk format must not be used in either direction. */
+    windows = DS4_MAX_LAYER;
+    for (uint32_t i = DS4_N_LAYER; i < windows; ++i) {
+        st.win[i] = v41_alloc(DS4_N_SWA * rowb, &ok);
+        memset(st.win[i]->data, 0x40 + i, (size_t)st.win[i]->bytes);
+    }
+    v41_kvreuse_save(&st, tokens, n, NULL);
+    for (uint32_t i = DS4_N_LAYER; i < windows; ++i)
+        memset(st.win[i]->data, 0, (size_t)st.win[i]->bytes);
+    int replay_ok = !v41_kvreuse_import(path, 0, bytes, tokens, n) &&
+        !v41_kvreuse_export(path, V41_KV_CLASS_PROMPT) &&
+        v41_kvreuse_restore(&st, tokens, n, NULL) == n;
+    for (uint32_t i = DS4_N_LAYER; i < windows; ++i) {
+        replay_ok = replay_ok && filled(st.win[i], 0x40 + i);
+        ds4_gpu_tensor_free(st.win[i]);
+        st.win[i] = NULL;
+    }
+    v41_kvreuse_cleanup();
+    windows = DS4_N_LAYER;
+    int failures = check_result("independent replay windows and disk isolation", replay_ok);
+
     ds4_gpu_tensor *spans[] = {st.win[0], st.win[1], st.comp_kv[0], st.index_k[0],
                               st.cpre_kv[0], st.cpre_sc[0], st.mainh, st.logits};
     for (size_t i = 0; i < sizeof spans / sizeof spans[0]; i++) {
         memset(spans[i]->data, 0x3c, (size_t)spans[i]->bytes);
     }
     st.ng_src[0] = 0; st.cpend[0] = 0; st.win_from[1] = 0; st.mainh_n = 0; st.mainh_end = -1;
-    int failures = 0;
     if (!v41_kvreuse_import(path, 0, bytes, tokens, n) ||
         v41_kvreuse_restore(&st, tokens, n, NULL) != n) {
         fprintf(stderr, "valid round trip: FAIL\n");

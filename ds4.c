@@ -1465,6 +1465,9 @@ static uint32_t g_ds4_compress_ratios[DS4_MAX_LAYER] = {0};
 typedef struct {
     int      active;
     uint32_t ctx;                            /* deepseek4.context_length (1048576) */
+    bool     replay;                         /* N1X: a second visit to 15..18 */
+    float    loop_cd;
+    uint32_t lora_passes;                    /* zero unless the step-60 adapter is mounted */
     uint8_t  is_kv_source[DS4_MAX_LAYER];
     int16_t  kv_source_of[DS4_MAX_LAYER];    /* nearest source, -1 = no compression */
     uint8_t  is_index_source[DS4_MAX_LAYER];
@@ -1493,6 +1496,9 @@ typedef struct {
     float    vis_theta;                      /* deepseek4.vision.rope.freq_base */
 } ds4_v41_cfg;
 static ds4_v41_cfg g_ds4_v41;
+#if defined(_WIN32) && !defined(DS4_NO_GPU)
+static ds4_gpu_tensor *g_v41_lora;
+#endif
 
 #define DS4_MODEL_SHAPE_NAME          (g_ds4_shape.name)
 #define DS4_MODEL_FAMILY              (g_ds4_shape.family)
@@ -2945,6 +2951,38 @@ void ds4_host_dspark_bind_map_clear(void) {
     g_host_dspark_bind_map = NULL;
 }
 
+enum { V41_LOOP_FIRST = 15, V41_LOOP_LAST = 18, V41_LOOP_WIDTH = V41_LOOP_LAST - V41_LOOP_FIRST + 1 };
+
+/* Fixed for the lifetime of the loaded model, including parked graphs and
+ * chat checkpoints. Absent means stock, zero means replay without guidance. */
+static void v41_configure_replay(ds4_v41_cfg *v) {
+#ifdef _WIN32
+    const char *value = getenv("DS41_N1X_LOOP_CD");
+    if (!value || !*value) return;
+    char *end;
+    const double omega = strtod(value, &end);
+    if (end == value || *end || !(omega >= 0 && omega <= 1))
+        ds4_die("DS41_N1X_LOOP_CD requires a finite weight in [0,1]");
+    /* Repeating a source would also need separate compressor and index
+     * state. Only accept the 1214 consumer-only block before CED. */
+    if (DS4_N_LAYER != 40 || DS4_N_LAYER + V41_LOOP_WIDTH > DS4_MAX_LAYER ||
+        !v->is_kv_source[20] || !v->is_kv_source[14] || !v->is_index_source[14])
+        ds4_die("N1X layer replay requires the 1214 source layout");
+    for (uint32_t il = V41_LOOP_FIRST; il <= V41_LOOP_LAST; ++il) {
+        if (v->is_kv_source[il] || v->is_index_source[il] ||
+            v->kv_source_of[il] != 14 || v->index_source_of[il] != 14 ||
+            ds4_layer_compress_ratio(il) != 2 || v->engram_index_of[il] >= 0 ||
+            v->mtp_target_slot[il] >= 0 || v->candidate_source_layer == (int)il)
+            ds4_die("N1X replay requires layers 15-18 to consume layer 14 without side effects");
+    }
+    v->replay = true;
+    v->loop_cd = (float)omega;
+    fprintf(stderr, "ds4: [v41-loop] layers=15-18 passes=2 LoopCD=%g windows=44\n", v->loop_cd);
+#else
+    (void)v;
+#endif
+}
+
 static void v41_report_wiring(int with_rows) {
     int nk = 0, ni = 0;
     for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
@@ -3067,6 +3105,7 @@ static void model_apply_host_v41_wiring(const ds4_host_shape *s) {
         v->engram_scale_off[i] = s->v41_engram_scale_off[i];
         memcpy(v->engram_table_path[i], p, plen + 1);
     }
+    v41_configure_replay(v);
     v41_report_wiring(1);
 }
 
@@ -7950,6 +7989,7 @@ static void v41_load_wiring(const ds4_model *m) {
     v->engram_cvocab    = required_u32(m, "deepseek4.engram.compressed_vocab_size");
     v->engram_pad       = required_u32(m, "deepseek4.engram.pad_id_compressed");
 
+    v41_configure_replay(v);
     v41_report_wiring(1);
 }
 
@@ -76205,6 +76245,10 @@ void ds4_engine_close(ds4_engine *e) {
 #ifndef DS4_NO_GPU
     v41_kvreuse_cleanup();
     v41_vision_cleanup();
+#ifdef _WIN32
+    ds4_gpu_tensor_free(g_v41_lora);
+    g_v41_lora = NULL;
+#endif
     ds4_gpu_cleanup();
 #endif
     ds4_release_instance_lock();

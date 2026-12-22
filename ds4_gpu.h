@@ -5444,6 +5444,8 @@ int ds4_gpu_v41_hc_fused_tensor(ds4_gpu_tensor *pre, ds4_gpu_tensor *post, ds4_g
         const ds4_gpu_tensor *pre_in, const void *model_map, uint64_t model_size,
         uint64_t scale_offset, uint64_t base_offset, uint64_t norm_offset,
         uint32_t n_embd, uint32_t n_hc, uint32_t iters, float hc_eps, float norm_eps, uint32_t n_tok);
+int ds4_gpu_v41_loop_cd_tensor(ds4_gpu_tensor *last, const ds4_gpu_tensor *first,
+        uint64_t count, float omega);
 int ds4_gpu_v41_hc_post_tensor(ds4_gpu_tensor *out_hc, const ds4_gpu_tensor *y, const ds4_gpu_tensor *res,
         const ds4_gpu_tensor *post, const ds4_gpu_tensor *comb, uint32_t n_embd, uint32_t n_hc, uint32_t n_tok);
 int ds4_gpu_v41_rope_tensor(ds4_gpu_tensor *x, const ds4_gpu_tensor *pos, uint32_t n_tok, uint32_t n_head,

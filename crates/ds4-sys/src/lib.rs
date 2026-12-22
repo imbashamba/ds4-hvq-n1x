@@ -1233,6 +1233,13 @@ extern "C" {
     /* V4.1 (ds41) run surface (P5): the engine's one-shot generate with the
      * prefill-progress and emit callbacks, plus the three process switches.
      * All callbacks run on the calling thread. */
+    #[cfg(windows)]
+    pub fn ds4_bridge_v41_mount_loop(
+        params: *const f32,
+        count: u64,
+        passes: u32,
+        omega: f32,
+    ) -> c_int;
     pub fn ds4_bridge_v41_set_dspark(mode: c_int);
     pub fn ds4_bridge_v41_set_graph(on: c_int);
     pub fn ds4_bridge_v41_set_emit_trace(on: c_int);

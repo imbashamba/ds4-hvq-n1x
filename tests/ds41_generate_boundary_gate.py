@@ -84,7 +84,7 @@ def main() -> int:
         slot = forward[forward.index("#define V41_SLOT_ROWS"):forward.index("static bool v41_slot_enabled")]
         slot += named_struct(forward, "ds4_v41_feed") + "\n"
         for name in ("v41_slot_enabled", "v41_gen_cap", "v41_feed_cap", "v41_request_ctx",
-                     "v41_scratch_bytes", "v41_bytes_rows", "v41_bytes_kv", "v41_prefill_peak",
+                     "v41_window_count", "v41_scratch_bytes", "v41_bytes_rows", "v41_bytes_kv", "v41_prefill_peak",
                      "ds4_v41_prefill_bytes", "ds4_v41_text_prefill_bytes", "v41_feed_tramp", "v41_feed_wait_tramp",
                      "v41_feed_next_tramp", "v41_workspace_room", "ds4_v41_trim_attention", "ds4_v41_idle_wait_ms",
                      "v41_attn_take", "v41_attn_park", "v41_cost_start", "ds4_v41_feed_finish",

@@ -23,6 +23,7 @@
 #define DS4_N_SWA 8u
 #define DS4_N_VOCAB 4u
 #define DS4_N_LAYER 2u
+static uint32_t v41_window_count(void) { return DS4_N_LAYER; }
 static uint32_t head_dim = 8, q_rank = 1280;
 #define DS4_N_HEAD_DIM head_dim
 #define DS4_N_LORA_Q q_rank

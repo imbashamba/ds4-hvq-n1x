@@ -5,6 +5,10 @@
 #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
 mod n1x_profile;
 
+#[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+#[path = "n1x_profile/loop_adapter.rs"]
+mod loop_adapter;
+
 use ds4_core::{
     attach_host_quote, caps_from_ident, identify_gguf, probe_dspark_sidecar, probe_model_artifact,
     probe_mtp_sidecar, probe_vision_sidecar, resolve_plan, Backend, DistributedConfig,
@@ -120,6 +124,8 @@ fn main() {
     let mut tokens_set = false;
     let mut seed: Option<u64> = None;
     let mut v41_flags = V41Flags::default();
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    let mut loop_config = None;
     let mut mem_budget_mb: Option<i32> = None;
     // The reference's two exact-replay switches (`ds4_help.c:378-379`).
     let mut tool_memory = ToolMemoryConfig::default();
@@ -352,6 +358,25 @@ fn main() {
             "--v41-no-engram" => v41_flags.no_engram = true,
             "--no-dspark" => v41_flags.no_dspark = true,
             "--dspark" => v41_flags.dspark = true,
+            #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+            "--ds41-loop-adapter" => {
+                let dir = args.next().unwrap_or_else(|| usage());
+                let passes = args
+                    .next()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    .unwrap_or_else(|| usage());
+                let omega = args
+                    .next()
+                    .and_then(|s| s.parse::<f32>().ok())
+                    .unwrap_or_else(|| usage());
+                if loop_config.is_some()
+                    || !matches!(passes, 2 | 3)
+                    || !(0.0..=1.0).contains(&omega)
+                {
+                    cli_error("Use --ds41-loop-adapter DIR PASSES OMEGA once with 2 or 3 passes and omega in [0,1]");
+                }
+                loop_config = Some((dir, passes, omega));
+            }
             "--dspark-verify" => {
                 v41_flags.verify_k = args
                     .next()
@@ -527,6 +552,19 @@ fn main() {
             serve_req.ctx = cfg.ctx;
             wire
         });
+    #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+    let loop_weights = loop_config.map(|(dir, passes, omega)| {
+        if v41_wire.is_none()
+            || kv.dir().is_some()
+            || v41_flags.zchain.is_some()
+            || v41_flags.posttrain.is_some()
+        {
+            cli_error("LoopLoRA requires V4.1 without disk KV or other adapters");
+        }
+        let weights = loop_adapter::pack(Path::new(&dir))
+            .unwrap_or_else(|e| cli_error(&format!("LoopLoRA: {e}")));
+        (weights, passes, omega)
+    });
     // Auto admission needs the requested workload before any cache is sized.
     let mut preflight_options = model_options.clone();
     preflight_options.push(ModelOpenOption::ServingBudget(serve_req.clone()));
@@ -761,6 +799,22 @@ fn main() {
                     // from the metadata (core_validate_v41.c:51-53) —
                     // --ctx is refused, never silently ignored.
                     if let Some(ctx) = m.v41_ctx() {
+                        #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
+                        if let Some((weights, passes, omega)) = loop_weights {
+                            // SAFETY: startup owns the single engine. The bridge synchronously
+                            // copies the entire checked slice before this allocation drops.
+                            let ok = unsafe {
+                                ds4_sys::ds4_bridge_v41_mount_loop(
+                                    weights.as_ptr(),
+                                    weights.len() as u64,
+                                    passes,
+                                    omega,
+                                )
+                            };
+                            if ok == 0 {
+                                cli_error("LoopLoRA requires compatible 1214 wiring and adapter GPU space");
+                            }
+                        }
                         if ctx_set {
                             cli_error("ds4-server-rs: V4.1 context comes from the model metadata (deepseek4.context_length); --ctx is refused");
                         }

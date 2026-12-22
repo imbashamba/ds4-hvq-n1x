@@ -90,11 +90,9 @@ Run `.\ds4-n1x.ps1 doctor` for read-only checks of the running profile,
 model path, server, available RAM and project OpenCode settings. With no
 server running it checks hVQ. Pass -Profile to inspect a different model.
 
-The project defaults to 262,144 context tokens. To use more with hVQ, edit
-its limit.context in opencode.jsonc and reopen OpenCode. Keep limit.output
-modest (8,192 by default). A longer conversation can exhaust shared RAM
-before reaching the configured limit. Close unused applications and compact
-the chat early if available RAM approaches twice the reported prefill peak.
+OpenCode defaults to **524,288 context tokens (512K)** for hVQ and
+8,192 output tokens. To change the context limit, edit `limit.context`
+in `opencode.jsonc` and run `opencode reload` from the project directory.
 
 [OpenCode](opencode.jsonc) uses `http://127.0.0.1:8081/v1`. For reasoning, replace `#none` with `#low`, `#medium`,
 `#high` or `#max`. For the launcher, pass `-ReasoningEffort` on `run`.
@@ -119,6 +117,12 @@ For accuracy and long-context retention, use the [ds4-bench quality
 suites](docs/benchmarks/quality.md) with a running server. The source build's
 `--suite loop` runs a 12-case screen across LiveBench Reasoning, MATH-500,
 GPQA Diamond and RULER variable tracking. Use `--suite all` for the larger set.
+To test [two-pass LoopCD](native/windows/hvq-settings.md#experimental-two-pass-loopcd),
+add `-LoopPasses 2 -LoopCD 0.15` when starting the source-built server.
+The default remains one pass. The [trained 1214 LoopLoRA
+adapter](native/windows/hvq-settings.md#trained-looplora-for-1214)
+uses layers 24–35 with three passes by default. Select it with `-LoopDir`
+pointing to the extracted step-60 directory.
 
 When finished, stop the server in the same PowerShell session.
 

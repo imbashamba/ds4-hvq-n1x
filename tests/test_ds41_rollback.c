@@ -7,6 +7,9 @@
 #include <string.h>
 
 #define DS4_N_LAYER 3u
+/* Include window-only replay slots. Physical metadata ends at DS4_N_LAYER. */
+#define MOCK_WINDOWS (DS4_N_LAYER + 4u)
+static uint32_t v41_window_count(void) { return MOCK_WINDOWS; }
 #define DS4_N_HEAD_DIM 8u
 #define DS4_N_SWA 16u
 #define DS4_MTP_MAX_BLOCK 8u
@@ -18,10 +21,10 @@
 typedef struct { uint8_t *data; uint64_t bytes; } ds4_gpu_tensor;
 typedef struct {
     uint32_t cap_tok, n_past, ctx, snap_past, snap_on, snap_n;
-    ds4_gpu_tensor *win[DS4_N_LAYER], *snap_win[DS4_N_LAYER];
-    ds4_gpu_tensor *cpre_kv[DS4_N_LAYER], *cpre_sc[DS4_N_LAYER];
-    ds4_gpu_tensor *snap_cpre_kv[DS4_N_LAYER], *snap_cpre_sc[DS4_N_LAYER];
-    uint32_t ng_src[DS4_N_LAYER], cpend[DS4_N_LAYER], snap_cpend[DS4_N_LAYER];
+    ds4_gpu_tensor *win[MOCK_WINDOWS], *snap_win[MOCK_WINDOWS];
+    ds4_gpu_tensor *cpre_kv[MOCK_WINDOWS], *cpre_sc[MOCK_WINDOWS];
+    ds4_gpu_tensor *snap_cpre_kv[MOCK_WINDOWS], *snap_cpre_sc[MOCK_WINDOWS];
+    uint32_t ng_src[MOCK_WINDOWS], cpend[MOCK_WINDOWS], snap_cpend[MOCK_WINDOWS];
     ds4_gpu_tensor *mainh;
     uint32_t mainh_cap, mainh_n;
     int64_t mainh_end;
@@ -61,7 +64,7 @@ static int ds4_gpu_v41_win_ring_snap_tensor(ds4_gpu_tensor *win, ds4_gpu_tensor 
         const uint64_t cell = (uint64_t)((pos + i) % window) * ROW_BYTES;
         if (back) {
             memcpy(win->data + cell, snap->data + (uint64_t)i * ROW_BYTES, ROW_BYTES);
-            if (g_fault == WRONG_WINDOW && win == g_state->win[0] && i + 1u == n) {
+            if (g_fault == WRONG_WINDOW && win == g_state->win[MOCK_WINDOWS - 1] && i + 1u == n) {
                 win->data[cell + ROW_BYTES - 1u] ^= 1u;
             }
         } else {
@@ -118,7 +121,7 @@ static ds4_gpu_tensor *v41_alloc(uint64_t bytes, bool *ok) {
 static int snapshot_storage(uint32_t cap, int fail) {
     ds4_v41_state st = {.cap_tok = cap, .n_past = START_POS};
     uint32_t limit = cap < DS4_MTP_MAX_BLOCK + 1u ? cap : DS4_MTP_MAX_BLOCK + 1u;
-    for (uint32_t i = 0; i < DS4_N_LAYER; i++) st.win[i] = tensor(DS4_N_SWA, 0x10);
+    for (uint32_t i = 0; i < MOCK_WINDOWS; i++) st.win[i] = tensor(DS4_N_SWA, 0x10);
     g_state = &st;
     alloc_count = 0;
     fail_alloc = fail;
@@ -129,7 +132,7 @@ static int snapshot_storage(uint32_t cap, int fail) {
     int allocated = alloc_count;
     /* The next round may use every slot, with one unfinished row carried in. */
     ok = ok && v41_spec_snapshot(&st, limit) && alloc_count == allocated;
-    for (uint32_t i = 0; i < DS4_N_LAYER; i++) {
+    for (uint32_t i = 0; i < MOCK_WINDOWS; i++) {
         uint64_t expected = i == 0 ? (limit + 1u) * ROW_BYTES : 0;
         ok = ok && ds4_gpu_tensor_bytes(st.snap_win[i]) == limit * ROW_BYTES &&
              ds4_gpu_tensor_bytes(st.snap_cpre_kv[i]) == expected &&
@@ -146,17 +149,17 @@ static int run_case(const char *name, uint32_t keep, uint32_t mainh_n,
     st.ctx = MOCK_CTX; st.cap_tok = BATCH_ROWS; st.n_past = START_POS;
     st.mainh_cap = DS4_N_SWA; st.mainh_n = mainh_n;
     st.mainh_end = START_POS + BATCH_ROWS - 1u; st.mainh = tensor(1u, 0x70u);
-    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+    for (uint32_t il = 0; il < MOCK_WINDOWS; il++) {
         st.win[il] = tensor(DS4_N_SWA, 0x10u + il * DS4_N_SWA);
     }
     if (!v41_spec_snapshot(&st, BATCH_ROWS)) abort();
     st.n_past += BATCH_ROWS;
-    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+    for (uint32_t il = 0; il < MOCK_WINDOWS; il++) {
         for (uint32_t i = 0; i < BATCH_ROWS; i++) {
             const uint32_t cell = (START_POS + i) % DS4_N_SWA;
             memset(st.win[il]->data + cell * ROW_BYTES, 0xd0u + i, ROW_BYTES);
         }
-        if (!g_ds4_v41.is_kv_source[il]) { continue; }
+        if (il >= DS4_N_LAYER || !g_ds4_v41.is_kv_source[il]) { continue; }
         st.ng_src[il] = st.n_past / g_ratio[il]; st.cpend[il] = st.n_past % g_ratio[il];
         st.snap_cpend[il] = START_POS % g_ratio[il];
         if (g_ratio[il] == 1u) { continue; }
@@ -174,7 +177,7 @@ static int run_case(const char *name, uint32_t keep, uint32_t mainh_n,
     const int result = v41_spec_rollback(&st, keep);
     const int observed = mode != CHECK_ON ? (g_reads == 0u && g_syncs == 0u) :
         (g_syncs > 0u && (fault >= WRONG_PAST || g_reads > 0u));
-    const uint32_t required_reads = 2u * DS4_N_LAYER * (BATCH_ROWS - keep) +
+    const uint32_t required_reads = 2u * MOCK_WINDOWS * (BATCH_ROWS - keep) +
         4u * ((START_POS + keep) % g_ratio[0]);
     const int coverage = mode != CHECK_ON || fault != CLEAN || g_reads == required_reads;
     const int failed = result != expected || !observed || !coverage || g_bad_read_size;
@@ -182,7 +185,7 @@ static int run_case(const char *name, uint32_t keep, uint32_t mainh_n,
         printf("FAIL %s: result=%d/%d reads=%u syncs=%u observed=%d bad-read-size=%d\n",
                name, result, expected, g_reads, g_syncs, observed, g_bad_read_size);
     }
-    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+    for (uint32_t il = 0; il < MOCK_WINDOWS; il++) {
         free_tensor(st.win[il]); free_tensor(st.snap_win[il]);
         free_tensor(st.cpre_kv[il]); free_tensor(st.cpre_sc[il]);
         free_tensor(st.snap_cpre_kv[il]); free_tensor(st.snap_cpre_sc[il]);

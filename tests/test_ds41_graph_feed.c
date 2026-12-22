@@ -24,6 +24,9 @@ typedef struct {
     struct { struct { int main_proj, markov_embd, confidence; } v41_towers; } weights;
 } ds4_engine;
 typedef struct {
+    bool replay;
+    float loop_cd;
+    uint32_t lora_passes;
     uint32_t ctx, n_engram, engram_max_ngram, engram_heads, engram_head_dim;
     uint32_t mtp_towers, mtp_block, n_mtp_target;
     uint32_t candidate_topk_blocks, candidate_block_size, is_kv_source[40];
@@ -76,6 +79,8 @@ static bool v41_state_alloc(ds4_v41_state *st, uint32_t cap, uint32_t ctx, uint3
 /* 1214 hVQ shape for the native admission account. */
 #include "../ds41_kvfmt.h"
 #define DS4_N_LAYER 40u
+#define V41_LOOP_WIDTH 4u
+#define V41_LORA_TMP 520u
 #define DS4_N_HEAD_DIM 512u
 #define DS4_N_HEAD 64u
 #define DS4_N_EMBD 5120u
@@ -104,6 +109,22 @@ static void test_admission(void) {
         .n_mtp_target = 3, .candidate_topk_blocks = 2048, .candidate_block_size = 8,
         .is_kv_source = {[2]=1, [8]=1, [14]=1, [20]=1} };
     unsetenv("DS41_N1X_CHUNK");
+    const uint64_t stock = v41_prefill_peak(&e, 2048, 8192);
+    const uint64_t windows = 4ull * (DS4_N_SWA + 2048) * DS4_N_HEAD_DIM * sizeof(float);
+    g_ds4_v41.replay = true;
+    assert(v41_prefill_peak(&e, 2048, 8192) == stock + windows);
+    g_ds4_v41.loop_cd = 0.15f;
+    assert(v41_prefill_peak(&e, 2048, 8192) == stock + windows +
+           2048ull * DS4_N_HC * DS4_N_EMBD * sizeof(float));
+    g_ds4_v41.replay = false;
+    g_ds4_v41.lora_passes = 3;
+    assert(v41_window_count() == 64);
+    assert(v41_prefill_peak(&e, 2048, 8192) == stock + windows * 6 +
+           2048ull * (2 * DS4_N_HC * DS4_N_EMBD + DS4_N_HC + V41_LORA_TMP) * sizeof(float));
+    g_ds4_v41.lora_passes = 2;
+    assert(v41_window_count() == 52);
+    g_ds4_v41.lora_passes = 0;
+    g_ds4_v41.loop_cd = 0;
     assert(v41_pressure_cap(2048, 3000) == 2048);
     setenv("DS41_N1X_CHUNK", "auto", 1);
     assert(v41_pressure_cap(2048, 0) == 2048);

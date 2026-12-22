@@ -367,6 +367,24 @@ extern "C" int ds4_gpu_v41_hc_fused_tensor(ds4_gpu_tensor *pre, ds4_gpu_tensor *
     return cuda_ok(cudaGetLastError(), "v41 hc fused");
 }
 
+/* N1X hidden LoopCD, as in native/windows/stc/replay.rs::guide. Keep
+ * the final pre-mix and extrapolate every residual lane independently. */
+__global__ static void v41_loop_cd_kernel(float *last, const float *first, uint64_t count, float omega) {
+    const uint64_t i = (uint64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < count) {
+        const float x = last[i];
+        last[i] = x + omega * (x - first[i]);
+    }
+}
+extern "C" int ds4_gpu_v41_loop_cd_tensor(ds4_gpu_tensor *last, const ds4_gpu_tensor *first,
+                                          uint64_t count, float omega) {
+    if (!last || !first || last->ptr == first->ptr || !count ||
+        count > last->bytes / sizeof(float) || count > first->bytes / sizeof(float)) return 0;
+    v41_loop_cd_kernel<<<(count + 255) / 256, 256, 0, ds4_current_stream()>>>(
+        (float *)last->ptr, (const float *)first->ptr, count, omega);
+    return cuda_ok(cudaGetLastError(), "v41 hidden LoopCD");
+}
+
 /* ---- hc_post (cuda_v41_hc.inc.cu:409-430): out[k][d] = post[k]*y[d] + sum_j comb[j][k]*res[j][d] -> bf16 ---- */
 __global__ static void v41_hc_post_kernel(float *out, const float *y, const float *res, const float *post, const float *comb,
                                           uint32_t n_embd, uint32_t n_hc) {
@@ -389,3 +407,7 @@ extern "C" int ds4_gpu_v41_hc_post_tensor(ds4_gpu_tensor *out_hc, const ds4_gpu_
                                                                                              (const float *)post->ptr, (const float *)comb->ptr, n_embd, n_hc);
     return cuda_ok(cudaGetLastError(), "v41 hc post");
 }
+
+#ifdef _WIN32
+#include "ds41_lora.cuh"
+#endif

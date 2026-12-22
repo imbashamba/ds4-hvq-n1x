@@ -114,6 +114,10 @@ function Get-HvqLaunchSettings {
         # Alignment enables another arithmetic path. Request FP8 explicitly.
         DS4_DS41_VQ_FP8 = $(if ($env:DS4_DS41_VQ_FP8 -eq '1') { '1' } else { '0' })
         DS4_WEIGHT_RESIDENCY = 'eager'
+        # Unset on stock launches, including when inherited from this shell.
+        DS41_N1X_LOOP_CD = $(if (!$trainedLoop -and $LoopPasses -eq '2') {
+            $LoopCD.ToString('R', [Globalization.CultureInfo]::InvariantCulture)
+        })
         # Two unbuffered reads share the existing four upload buffers.
         DS4_N1X_DIRECT_WEIGHTS = $(if ($env:DS4_N1X_DIRECT_WEIGHTS -eq '1') { '1' }
                                   elseif ($env:DS4_N1X_DIRECT_WEIGHTS -ne '0') { '2' })
@@ -244,17 +248,16 @@ if ($Action -eq 'doctor') {
     try {
         $mb = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
         "[INFO] $mb MiB available RAM"
-        if ($mb -lt 4096) { '[WARN] Low memory. Close unused apps before sending long prompts.' }
+        if ($state.ModelId -ne $hvqId -and $mb -lt 4096) { '[WARN] Low memory. Close unused apps before sending long prompts.' }
     } catch { '[WARN] Cannot query available RAM. Check Task Manager > Performance > Memory.' }
     try {
         $config = Get-Content "$PSScriptRoot/opencode.jsonc" -Raw | ConvertFrom-Json -AsHashtable
         $entry = $config.providers['ds4-hvq-n1x'].models[$state.ModelId]
         if (!$entry.limit.context) { throw 'Missing model' }
         "[OK] Project OpenCode model ds4-hvq-n1x/$($state.ModelId), context $($entry.limit.context)"
-        if ($entry.limit.context -gt 262144) { '[WARN] Large context. Reduce limit.context in opencode.jsonc if memory runs low.' }
+        if ($state.ModelId -ne $hvqId -and $entry.limit.context -gt 262144) { '[WARN] Large context. Reduce limit.context in opencode.jsonc if memory runs low.' }
     } catch { '[WARN] Check opencode.jsonc for this model under ds4-hvq-n1x.' }
     if ($state.ModelId -eq $hvqId) {
-        '[TIP] Prefill needs twice the reported peak in free RAM. Close apps, then /compact or start a fresh chat.'
         '[TIP] For less prefill scratch, set $env:DS41_N1X_CHUNK="512" before starting hVQ. This can slow prompt processing.'
         '[TIP] Image special token error? Update the server and retry. On older builds rewind before the file read.'
     }
@@ -395,7 +398,27 @@ $log = Join-Path $PSScriptRoot 'target/n1x/http.stderr.log'
 $qwen = $Profile -eq 'qwen38fn-best'
 # The GGUF executable uses its original internal name for 1017.
 $ggufProfile = if ($qwen) { $Profile } else { 'ds41f' }
-if ($loopOptions -and (!$qwen -or $Action -ne 'start')) { throw 'Use loop settings with start -Profile qwen38fn-best.' }
+if ($loopOptions -and ($Action -ne 'start' -or !($qwen -or $hvq))) {
+    throw 'Use loop settings with start -Profile ds41f or qwen38fn-best.'
+}
+$trainedLoop = $hvq -and $PSBoundParameters.ContainsKey('LoopDir')
+if ($trainedLoop) {
+    if (!$PSBoundParameters.ContainsKey('LoopPasses')) { $LoopPasses = '3' }
+    if (!$PSBoundParameters.ContainsKey('LoopCD')) { $LoopCD = 0.15 }
+    if ($LoopPasses -notin @('2','3')) { throw '1214 LoopLoRA supports -LoopPasses 2 or 3.' }
+    if (!$LoopDir -or !(Test-Path -LiteralPath $LoopDir -PathType Container)) {
+        throw 'Point -LoopDir at the extracted v41-1214-step000060 directory.'
+    }
+    $LoopDir = (Get-Item -LiteralPath $LoopDir).FullName
+    foreach ($file in 'loop.json','entry.safetensors','core/adapter.safetensors','coda/adapter.safetensors') {
+        if (!(Test-Path -LiteralPath (Join-Path $LoopDir $file) -PathType Leaf)) {
+            throw "Missing 1214 LoopLoRA file $file in $LoopDir"
+        }
+    }
+} elseif ($hvq -and $LoopPasses -notin @('1','2')) {
+    throw 'Without an adapter 1214 hVQ supports -LoopPasses 1 or 2. Use -LoopDir for trained replay.'
+}
+if ([double]::IsNaN($LoopCD)) { throw 'LoopCD requires a finite number between zero and one.' }
 if ($LoopPasses -eq '1' -and $LoopCD -ne 0) { throw 'LoopCD needs at least two passes.' }
 $LoopPasses = $LoopPasses.ToLowerInvariant()
 if ($LoopPasses -like 'auto*' -and $MaxSeqs -gt 1) { throw 'Automatic depth needs one slot.' }
@@ -525,6 +548,11 @@ switch ($Action) {
 .\ds4-n1x.ps1 run "What is two plus two?"  Generate one answer and exit
 
 Start defaults to ds41f (1214 hVQ). The older Qwen profile requires a separate source build.
+.\ds4-n1x.ps1 start -Profile ds41f -LoopPasses 2 -LoopCD 0.15
+hVQ without an adapter repeats layers 15-18 once with -LoopPasses 2. LoopCD defaults to zero.
+.\ds4-n1x.ps1 start -Profile ds41f -LoopDir "$HOME\models\unpopulist\DS4.1-Flash-1214-LoopLoRA\v41-1214-step000060"
+With -LoopDir, hVQ repeats layers 24-35 instead. Defaults are -LoopPasses 3 -LoopCD 0.15.
+Omit both options for normal single-pass inference. No adapter is needed.
 Qwen start accepts -LoopPasses 1 (default), 2, 3, 4, auto, auto3 or auto4. LoopCD defaults to zero.
 Prepare the matching loop-tN.gguf in -LoopDir first. Use -MtpMode off for a draft-free comparison.
 ExpertPager is the default for flat hVQ. -GpuReserveMiB and -RamReserveMiB default to 3584 each. Zero disables that check.
@@ -533,7 +561,7 @@ The pager starts with up to 3072 MiB offloaded, then adapts to measured usage.
 -ParkingLimitMiB defaults to 1280 for four chats and does not set the offload limit.
 Advanced overrides: -PagerLayers, -ReclaimMiB (initial), -ReclaimLimitMiB (total including initial).
 The reserve is a soft target. Use -ExpertPager:$false to keep weights resident. Aligned prefill uses resident weights.
-1214 hVQ uses the checkpoint context and one sequence. Select -MtpMode at startup.
+1214 hVQ uses the checkpoint context and one sequence. OpenCode defaults to 524288 tokens. Select -MtpMode at startup.
 Expert prefill defaults to flat BF16. Restart after changing either variable below.
 Set DS41_N1X_STREAM_VQ=1 and DS4_DS41_VQ_FP8=1 for FP8 on eligible aligned layers.
 With DS41_N1X_STREAM_VQ=1, set DS4_DS41_VQ_FP8=0 for aligned BF16. Set both to 0 for flat BF16.
@@ -587,10 +615,19 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             $ready = Test-ProfileReady
         }
         $gpuBudget = @{}
+        $passes = $guidance = $loopLayers = $adapter = $null
         if ($resident -and $hvq) {
             # Both modes share the same executable. Read its actual startup
             # configuration, independent of the current shell's settings.
             $startup = @(Get-Content -LiteralPath $log -TotalCount 256 -ErrorAction SilentlyContinue)
+            $passes = 1
+            $loopLine = $startup -match '\[v41-loop\]' | Select-Object -First 1
+            if ($loopLine -match 'passes=(\d+) LoopCD=([0-9.eE+-]+)') {
+                $passes = [int]$Matches[1]
+                $guidance = [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture)
+            }
+            if ($loopLine -match 'layers=(\d+-\d+)') { $loopLayers = $Matches[1] }
+            if ($loopLine -match 'adapter=(\S+)') { $adapter = $Matches[1] }
             $usingPager = [bool]($startup -match '^\[pager\] paged=[1-9]')
             $line = $startup -match '^\[pager\] capacity_mib=' | Select-Object -First 1
             if ($line -match 'capacity_mib=(\d+) reserve_mib=(\d+) ceiling_mib=(\d+)') {
@@ -607,6 +644,10 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             Executable = $executable
             Built = Test-Path -LiteralPath $executable -PathType Leaf
             ExpertPager = $hvq -and $usingPager
+            LoopAdapter = $adapter
+            LoopLayers = $loopLayers
+            LoopPasses = $passes
+            LoopCD = $guidance
             GpuCapacityMiB = $gpuBudget.Capacity
             GpuReserveMiB = $gpuBudget.Reserve
             GpuCeilingMiB = $gpuBudget.Ceiling
@@ -685,6 +726,10 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     '--port', $port, '--mtp-mode', $MtpMode.ToLowerInvariant(), '--mem-budget-mb', 110000, '--mem-floor-gb', 2)
                 # The embedded drafter always proposes five. Only verification width varies.
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
+                if ($trainedLoop) {
+                    $launch.ArgumentList += @('--ds41-loop-adapter', ('"{0}"' -f $LoopDir), $LoopPasses,
+                        $LoopCD.ToString('R', [Globalization.CultureInfo]::InvariantCulture))
+                }
                 $settings = Get-HvqLaunchSettings
                 if ($ExpertPager) {
                     Write-Host "hVQ ExpertPager ($PagerLayers layers). GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB."
@@ -750,13 +795,19 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
         }
         $deadline = (Get-Date).AddMinutes(5)
         while (!$process.HasExited -and (Get-Date) -lt $deadline) {
-            try {
-                if (Test-ProfileReady) {
-                    Write-Host "Ready. Models: $url/v1/models"
-                    Write-Host "OpenAI API base URL: $url/v1"
-                    return
+            if (Test-ProfileReady) {
+                if ($hvq -and $LoopPasses -ne '1') {
+                    $marker = Get-Content -LiteralPath $log -TotalCount 256 | Where-Object { $_ -match '\[v41-loop\]' }
+                    if (!$marker -or !($marker -match "passes=$LoopPasses ") -or
+                        ($trainedLoop -and !($marker -match 'adapter=step000060'))) {
+                        throw 'The server did not confirm layer replay. Stop it and rebuild the hVQ server.'
+                    }
+                    Write-Host ($marker | Select-Object -First 1)
                 }
-            } catch {}
+                Write-Host "Ready. Models: $url/v1/models"
+                Write-Host "OpenAI API base URL: $url/v1"
+                return
+            }
             Start-Sleep -Milliseconds 500
         }
         if ($process.HasExited) { throw "Server exited with $($process.ExitCode). See $log" }

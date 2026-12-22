@@ -378,6 +378,10 @@ typedef int (*ds4_bridge_v41_next_fn)(uint32_t pos0, const int32_t *tokens, int 
 typedef int (*ds4_bridge_v41_drain_fn)(void *ud);
 typedef int (*ds4_bridge_v41_emit_fn)(int32_t token, void *ud);
 typedef int (*ds4_bridge_v41_progress_fn)(void *ud, const char *event, int32_t current, int32_t total);
+#ifdef _WIN32
+/* One mount after V4.1 open and before the first forward. Copies to the GPU. */
+int ds4_bridge_v41_mount_loop(const float *params, uint64_t count, uint32_t passes, float omega);
+#endif
 void ds4_bridge_v41_set_dspark(int mode);
 void ds4_bridge_v41_set_graph(int on);
 void ds4_bridge_v41_set_emit_trace(int on);

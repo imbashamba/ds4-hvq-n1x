@@ -1042,6 +1042,11 @@ int ds4_bridge_eval_speculative_argmax(ds4_bridge_session *s,
  * protocol unused, and the native forward then refuses by name when the
  * model carries engram layers and no rows exist. */
 
+#ifdef _WIN32
+int ds4_bridge_v41_mount_loop(const float *params, uint64_t count, uint32_t passes, float omega) {
+    return ds4_v41_mount_loop(params, count, passes, omega);
+}
+#endif
 void ds4_bridge_v41_set_dspark(int mode) { ds4_engine_v41_set_dspark(mode); }
 void ds4_bridge_v41_set_graph(int on) { ds4_engine_v41_set_graph(on); }
 void ds4_bridge_v41_set_emit_trace(int on) { ds4_engine_v41_set_emit_trace(on); }

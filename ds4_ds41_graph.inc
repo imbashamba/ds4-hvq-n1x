@@ -554,7 +554,7 @@ static bool v41_workspace_start(ds4_v41_state *st, ds4_v41_feed *f) {
     memset(st->win_from, 0, sizeof st->win_from);
     memset(st->cpend, 0, sizeof st->cpend);
     memset(st->snap_cpend, 0, sizeof st->snap_cpend);
-    for (uint32_t i = 0; i < DS4_N_LAYER; i++) {
+    for (uint32_t i = 0; i < v41_window_count(); i++) {
         if (!v41_clear_window(st, i)) {
             v41_state_free(st);
             return false;

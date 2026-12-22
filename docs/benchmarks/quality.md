@@ -33,24 +33,66 @@ Preparation downloads the requested public benchmark data and pinned
 scorers or generator, verifies SHA-256 hashes and generates RULER prompts.
 The tokenizer may fetch its vocabulary. No model weights are downloaded.
 Use `--data DIR` to move the default `target/quality-data` cache. Keep the
-same data, seed, limit and lengths for preparation and both runs.
+same data, seed, limit and lengths for preparation and all runs.
 `--dry-run` prints counts and a plan hash without contacting a server.
 
-Start the desired server separately. For a short comparison, run the first
-command on the baseline, switch the server configuration, then run the second.
-Use a fresh output directory for each arm.
+On N1X, start with the resident server stopped. Use the commands below
+for a matched comparison with a current source build. Run each arm in
+a fresh output directory. To restrict the retention check to 4K, add
+`--lengths 4096` to each benchmark invocation.
 
 ```powershell
+.\ds4-n1x.ps1 start -Profile ds41f
 & $bench --suite loop --label stock --out target/quality-stock
-& $bench --suite loop --label loop2 --out target/quality-loop2
+.\ds4-n1x.ps1 stop -Profile ds41f
+
+.\ds4-n1x.ps1 start -Profile ds41f -LoopPasses 2
+& $bench --suite loop --label plain --out target/quality-plain
+.\ds4-n1x.ps1 stop -Profile ds41f
+
+.\ds4-n1x.ps1 start -Profile ds41f -LoopPasses 2 -LoopCD 0.15
+& $bench --suite loop --label loopcd --out target/quality-loopcd
+.\ds4-n1x.ps1 stop -Profile ds41f
 ```
 
-`--label` records the configuration you chose. It does not enable looping.
+`--label` only records the configuration. The [server startup
+options](../../native/windows/hvq-settings.md#experimental-two-pass-loopcd)
+control replay and guidance.
 Check the server settings yourself and record the engine revision and model
 hashes alongside the run. The plan hash covers the case IDs, prompt and
 reference hashes, request settings and pinned inputs. Match this hash before
 comparing scores. It excludes the label and port. The same server ID can
 refer to different weights or runtime flags.
+
+## N1X 1214 hVQ two-pass comparison
+
+The Windows ARM64 pager build on RTX Spark N1X ran the same eight prompts
+once per mode with `--suite loop --lengths 4096`, seed zero, greedy
+sampling, automatic DSpark and no prompt hits. Each cell under a task
+shows total completion tokens across two cases.
+
+| Layers 15–18 | MATH-500 | GPQA Diamond | LiveBench | RULER 4K | Total tokens | Full credit |
+|---|---:|---:|---:|---:|---:|---:|
+| One pass | 2,211 | 3,072 | 1,942 | 339 | 7,564 | 5/8 |
+| Two passes | 2,222 | 3,072 | 2,322 | 256 | 7,872 | 5/8 |
+| Two passes + LoopCD 0.15 | 2,298 | 3,072 | 1,684 | 197 | 7,251 | 5/8 |
+
+All modes solved the same five items. One math question and both GPQA
+questions hit the 1,536-token limit at medium effort in every run.
+RULER used no thinking and a 256-token limit. LoopCD saved 313 tokens
+versus one pass (4.1% overall and 10.6% on the five completed answers).
+The two LiveBench cases accounted for 258 tokens of the saving.
+With only two cases per task and three capped replies, keep one pass
+as the default. The screen does not establish a general quality gain.
+
+All three modes restored a 2,178-token chat after switching away and back.
+`DS41_ROLLBACK_CHECK=1` verified the restored rows during these checks.
+The extra readbacks make these runs unsuitable for throughput comparisons.
+The benchmark plan SHA-256 was
+`7aa00162bbbcda277d58cfda970f004382bdd6d88c719b347ad77a088571da56`.
+The server was built from `e87ab3ac` with the native replay changes,
+executable SHA-256
+`f4f99fddbdbaf316b8d8bf6f16a26f483a3f37c1d27f234208d359ba01c039be`.
 
 ## What runs
 
@@ -87,6 +129,27 @@ served ID, `--port` for a different local port and `--timeout` for the HTTP
 timeout in seconds (default 1,800). For matched cache measurements use an
 idle, freshly started server per arm. Review cache counts before comparing
 timings.
+
+## Retry answers that hit the output limit
+
+After the first run completes, keep the same model, loop settings, suite,
+seed, effort, lengths and sample limit. Set a higher output cap and use
+a fresh directory. For example, for a full run capped at 4,096 tokens
+with the default seed and effort, use the following command.
+
+```powershell
+& $bench --suite all --retry-capped target/quality-4096 --max-tokens 8192 --out target/retry-8192 --label retry8192
+```
+
+Use a build that lists `--retry-capped` in `--suite all --help`. With an
+older binary, replace `& $bench` with `& $env:DS4_BENCH_PYTHON speed-bench/quality.py`
+from this checkout. Add `--dry-run` to check the selection offline.
+
+The runner checks the original plan and selects every response with
+`finish_reason=length`, including any that received credit. It retries
+each prompt from the beginning. The new summary scores only this subset.
+Its `retry` section counts gains and losses of full credit relative to
+the same cases in the original run. Keep the full-suite score separate.
 
 ## Results and recovery
 

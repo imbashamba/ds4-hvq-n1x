@@ -25,6 +25,10 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+#ifdef _WIN32
+int ds4_v41_mount_loop(const float *params, uint64_t count, uint32_t passes, float omega);
+#endif
+
 
 #define DS41_MAX_ENGRAM 4
 

@@ -294,6 +294,34 @@ def summarize(rows):
             for key, group in groups.items()}
 
 
+def capped_cases(folder, plan):
+    """Validate the original run before filtering by its recorded finish reasons."""
+    manifest = json.loads((folder / "manifest.json").read_bytes())
+    summary = json.loads((folder / "summary.json").read_bytes())
+    original = manifest["requests"]
+    expected = {g: dict(opts, max_tokens=original[g]["max_tokens"])
+                for g, opts in plan["requests"].items()}
+    parent = digest(encode(dict(plan, requests=expected)))
+    if (parent != manifest["plan_sha256"] or parent != summary["plan_sha256"]
+            or original != expected or manifest["cases"] != plan["cases"]):
+        raise ValueError("retry requires the same source plan except for --max-tokens")
+    selected = {}
+    for i, case in enumerate(plan["cases"]):
+        path = folder / f"row-{i + 1:06}.json"
+        row = json.loads(path.read_bytes())
+        if (row["plan"] != parent or any(row[k] != v for k, v in case.items())
+                or row["finish_reason"] not in ("stop", "length")):
+            raise ValueError(f"retry case mismatch in {path}")
+        if row["finish_reason"] == "length":
+            group = case["group"]
+            if plan["requests"][group]["max_tokens"] <= original[group]["max_tokens"]:
+                raise ValueError("retry requires a higher --max-tokens")
+            selected[i] = row["score"]
+    if len(selected) != sum(g["cap_hits"] for g in summary["groups"].values()):
+        raise ValueError("cap count disagrees with source summary")
+    return parent, selected
+
+
 def run(args, items, graders, sources):
     cases = [dict(group=g, id=i, sha256=digest(encode([g, i, prompt, gold])))
              for g, i, prompt, gold in items]
@@ -302,6 +330,16 @@ def run(args, items, graders, sources):
     groups = sorted({r["group"] for r in cases})
     settings = {g: options(args, g) for g in groups}
     plan = dict(protocol=1, suite=args.suite, sources=sources, requests=settings, cases=cases)
+    if args.retry_capped:
+        parent, selected = capped_cases(args.retry_capped, plan)
+        if not selected:
+            print("No capped cases to retry.")
+            return
+        cases = [cases[i] for i in selected]
+        items = [items[i] for i in selected]
+        groups = sorted({r["group"] for r in cases})
+        plan.update(cases=cases, requests={g: settings[g] for g in groups},
+                    retry_of=parent)
     fingerprint = digest(encode(plan))
     print(f"{len(items)} cases, plan SHA-256 {fingerprint}", flush=True)
     if args.prepare or args.dry_run:
@@ -337,6 +375,10 @@ def run(args, items, graders, sources):
             write(path, row)
         rows.append(row)
     report = dict(plan_sha256=fingerprint, label=args.label, groups=summarize(rows))
+    if args.retry_capped:
+        report["retry"] = dict(source_plan=parent, original_full_credit=sum(s == 1 for s in selected.values()),
+                               gained=sum(s < 1 and r["score"] == 1 for s, r in zip(selected.values(), rows)),
+                               lost=sum(s == 1 and r["score"] < 1 for s, r in zip(selected.values(), rows)))
     write(out / "summary.json", report)
     print(json.dumps(report, indent=2))
 
@@ -360,8 +402,12 @@ def main():
     p.add_argument("--effort", default="medium", choices=["none", "low", "medium", "high", "max"],
                    help="reasoning effort for non-RULER cases")
     p.add_argument("--max-tokens", type=int, help="override output caps (1536 reasoning, 256 RULER)")
+    p.add_argument("--retry-capped", type=Path, metavar="DIR",
+                   help="retry only length-limited cases from a completed run with higher --max-tokens")
     p.add_argument("--timeout", type=int, default=1800, help="HTTP timeout in seconds")
     args = p.parse_args()
+    if args.retry_capped and (args.prepare or not args.max_tokens):
+        p.error("--retry-capped requires --max-tokens and cannot be used with --prepare")
     if args.suite == "loop" and args.limit is None:
         args.limit = 2
     if not args.out and not (args.prepare or args.dry_run):

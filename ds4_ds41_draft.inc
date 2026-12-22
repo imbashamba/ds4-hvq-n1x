@@ -339,7 +339,7 @@ static bool v41_draft_block(ds4_engine *e, ds4_v41_draft *dr, uint32_t pos0) {
     if (!v41_draft_put(dr, st->pre_mix, 0, dr->p_onehot, (uint64_t)B * DS4_N_HC * 4)) return false;
     if (!v41_embed(m, st->x, st->tok, e->weights.token_embd, DS4_N_VOCAB, B, E)) return false;
     if (!ds4_gpu_v41_expand_hc_tensor(st->hc, st->x, E, DS4_N_HC, B)) return false;
-    for (uint32_t T = 0; T < v->mtp_towers; T++) if (!v41_layer(e, st, T, NULL)) return false;
+    for (uint32_t T = 0; T < v->mtp_towers; T++) if (!v41_layer(e, st, T, T, NULL)) return false;
     /* Exit: the official mtp[-1] borrows the main model's head; the norm is
      * mtp.2.norm (out_norm).  The amp correction (dr->ampK) is not ported:
      * without the sidecar it is the identity anyway (core_v41_draft.c:252). */

@@ -8,7 +8,84 @@ Automatic DSpark (`-DSparkVerify 0`) is the default. The
 [adaptive policy](../../docs/benchmarks/ds41-hvq-n1x-bench-2026-12-18/adaptive.md)
 starts sampled text at three proposals. Set `$env:DS41_N1X_ADAPTIVE='0'`
 before launch for the previous policy. Use `-DSparkVerify 3` to pin
-the width. Layer looping is unavailable on the native hVQ path.
+the width.
+
+## Trained LoopLoRA for 1214
+
+This experimental Windows ARM64 path accepts the [Unpopulist step-60
+adapter](https://huggingface.co/unpopulist/DS4.1-Flash-1214-LoopLoRA/tree/b09508b3b070349a92ed81fc6881da58ae30bda6)
+with the standard Baekpica hVQ model. Extract `v41-1214-step000060.tar.gz`
+under `$HOME\models\unpopulist\DS4.1-Flash-1214-LoopLoRA`. The server
+checks the SHA-256 of `loop.json` and all three safetensors files before
+loading the model. Keep `entry.safetensors`, `core` and `coda` beside
+the manifest. Use a current source build and start from a stopped server.
+
+```powershell
+$adapter = "$HOME\models\unpopulist\DS4.1-Flash-1214-LoopLoRA\v41-1214-step000060"
+.\ds4-n1x.ps1 start -Profile ds41f -LoopDir $adapter
+.\ds4-n1x.ps1 status -Profile ds41f
+```
+
+Check for `LoopAdapter` set to `step000060`, `LoopLayers` set to `24-35`,
+`LoopPasses` set to `3` and `LoopCD` set to `0.15`. Override the last two
+with `-LoopPasses 2` or `-LoopCD 0` for comparisons. Leaving out all
+loop options returns to ordinary single-pass inference after restart.
+
+The [trained recipe](https://github.com/unpopulist/Looped-DeepSeek-v4.1-Flash-1214-2x-DGX-Sparks/blob/loop/LOOP.md)
+runs layers 24–35 once without updates. Each extra pass starts from a
+learned blend of the layer 23 output and the preceding pass. Low-rank
+updates affect attention and shared experts on the extra passes and
+layers 36–37. Layers 38–39 keep their original weights. Guidance compares
+the last two passes and matches the final RMS separately for each of the
+four streams. The adapter replaces the 15–18 experiment below.
+
+Depth stays fixed across requests, including direct answers. Two and
+three passes use 52 and 64 window histories respectively. The adapter
+uses about 120 MiB of GPU weights plus temporary storage that scales with
+prefill size. In-memory checkpoints include every window. Disk KV and
+other adapters cannot be combined with this mode. Results from the
+publisher's dual-Spark EXL3 deployment do not establish hVQ accuracy or speed.
+
+The N1X three-pass smoke test checked generation, a structured tool call
+and chat switching. Returning to the first chat reused all 2,178 prompt
+tokens. All 27 DSpark rollback checks passed. The [eight-case quality
+comparison](../../docs/benchmarks/quality.md#n1x-1214-hvq-two-pass-comparison)
+covers only the adapter-free modes.
+
+## Experimental two-pass LoopCD
+
+Use a source build of the native hVQ server. From a stopped server,
+choose one startup command per run.
+
+| Mode | PowerShell |
+|---|---|
+| Standard (default) | `.\ds4-n1x.ps1 start -Profile ds41f` |
+| Two passes | `.\ds4-n1x.ps1 start -Profile ds41f -LoopPasses 2` |
+| Two passes with hidden guidance | `.\ds4-n1x.ps1 start -Profile ds41f -LoopPasses 2 -LoopCD 0.15` |
+
+Run `.\ds4-n1x.ps1 status -Profile ds41f` to verify the active settings.
+Run `.\ds4-n1x.ps1 stop -Profile ds41f` before switching modes. Restarting
+clears the in-memory chat cache.
+
+The second pass repeats layers 15–18 for every prompt and generated token.
+It shares the weights and layer 14's compressed KV and index selection.
+Each repeated layer gets its own sliding window. DSpark still drafts
+normally and verifies against the repeated target. The four windows add
+1 MiB per saved checkpoint. In-memory prompt, edit and turn reuse remain
+available. Replay disables disk KV import and export because the existing
+format cannot identify the guidance setting or store the extra windows.
+
+`-LoopCD` accepts 0 through 1. Zero leaves the second pass unchanged.
+Positive values apply `second + weight * (second - first)` across the four
+hidden streams before layer 19, keeping the second pass's pre-mix.
+Guidance adds 80 KiB of scratch per prefill row (160 MiB at 2,048 rows).
+This follows the [1214 replay experiment](stc/README.md#replaying-layers-on-1214).
+It needs no extra weights. Automatic depth and thinking-only replay
+are unsupported.
+
+Use the [quality suites](../../docs/benchmarks/quality.md) to compare
+scores, generated tokens and output-cap hits on matching prompts.
+A shorter answer that hits the cap or fails grading is not a quality win.
 
 ## OpenCode prompt caching
 

@@ -431,7 +431,7 @@ static bool v41_kvreuse_cp(ds4_gpu_tensor *dst, const ds4_gpu_tensor *src, uint6
 static uint64_t v41_kv_save_spans(v41_kv_slot *s, const ds4_v41_state *st, bool *ok) {
     const uint64_t rowb = (uint64_t)DS4_N_HEAD_DIM * 4;
     uint64_t total = 0;
-    for (uint32_t il = 0; il < DS4_N_LAYER && *ok; il++) {
+    for (uint32_t il = 0; il < v41_window_count() && *ok; il++) {
         *ok = v41_kvreuse_ensure(&s->win[il], (uint64_t)DS4_N_SWA * rowb) &&
               v41_kvreuse_cp(s->win[il], st->win[il], (uint64_t)DS4_N_SWA * rowb);
         total += (uint64_t)DS4_N_SWA * rowb;
@@ -463,7 +463,7 @@ static uint64_t v41_kv_save_spans(v41_kv_slot *s, const ds4_v41_state *st, bool 
 static bool v41_kv_load_spans(const v41_kv_slot *s, ds4_v41_state *st) {
     const uint64_t rowb = (uint64_t)DS4_N_HEAD_DIM * 4;
     bool ok = true;
-    for (uint32_t il = 0; il < DS4_N_LAYER && ok; il++) {
+    for (uint32_t il = 0; il < v41_window_count() && ok; il++) {
         ok = v41_kvreuse_cp(st->win[il], s->win[il], (uint64_t)DS4_N_SWA * rowb);
         if (!ok || !st->comp_kv[il]) continue;
         ok = v41_kvreuse_cp(st->comp_kv[il], s->ckv[il], (uint64_t)s->ng_src[il] * DS4_V41_CKV_BYTES) &&
@@ -486,7 +486,7 @@ static bool v41_kv_load_spans(const v41_kv_slot *s, ds4_v41_state *st) {
  * order (core_v41_kvreuse.c:118-131).  `tag` is empty for K, so K's line stays
  * byte-identical for the harness; T prints `turn `. */
 static void v41_kvreuse_adopt(ds4_v41_state *st, const v41_kv_slot *s, uint32_t np, const char *tag) {
-    for (uint32_t il = 0; il < DS4_N_LAYER; il++) {
+    for (uint32_t il = 0; il < v41_window_count(); il++) {
         st->ng_src[il] = s->ng_src[il]; st->cpend[il] = s->cpend[il]; st->win_from[il] = s->win_from[il];
     }
     if (st->mainh) { st->mainh_end = s->mainh_end; st->mainh_n = s->mainh_n; }
@@ -856,6 +856,9 @@ static uint64_t v41_kvreuse_payload_bytes(const uint32_t *ng_src, const uint32_t
  * in-memory checkpoint is exactly the prompt being served, the turn class at
  * the end of a run. */
 int v41_kvreuse_export(const char *path, int cls) {
+    /* Disk ABI 3 has no replay identity or extra windows. Never mix it
+     * with a replay session. All in-memory classes still support reuse. */
+    if (v41_window_count() != DS4_N_LAYER) return 0;
     const v41_kv_class kind = (v41_kv_class)cls;
     v41_kv_slot *s = v41_kv_class_slot(kind);
     if (!g_v41_kv_reuse || !s || !s->valid || !s->n || !path) return 0;
@@ -910,6 +913,7 @@ static bool v41_kvreuse_import_span(void *ud, ds4_gpu_tensor **slot, uint64_t by
  * class and every size against the live configuration. */
 int v41_kvreuse_import(const char *path, uint64_t offset, uint64_t bytes,
                        const int32_t *tokens, uint32_t n) {
+    if (v41_window_count() != DS4_N_LAYER) return 0;
     if (!g_v41_kv_reuse || !path || !tokens || !n) return 0;
     if (n > g_ds4_v41.ctx) { return 0; }
     const uint64_t meta = v41_kvreuse_meta_bytes();

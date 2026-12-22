@@ -39,7 +39,7 @@ class Quality(unittest.TestCase):
             out = Path(d) / "test"
             args = argparse.Namespace(suite="gpqa", seed=2, port=8081, model_id="test",
                                       max_tokens=16, effort="none", label="stock",
-                                      prepare=False, dry_run=False, out=out, resume=False)
+                                      prepare=False, dry_run=False, out=out, resume=False, retry_capped=None)
             cases = [("gpqa/diamond", str(i), "Q" + str(i), "B") for i in range(2)]
             models = {"data": [{"id": "test"}]}
             response = dict(model="test", choices=[dict(message=dict(content="Answer: B"),
@@ -64,6 +64,40 @@ class Quality(unittest.TestCase):
             self.assertEqual((results["full_credit"], results["cap_hits"]), (2, 2))
             with self.assertRaisesRegex(ValueError, "already complete"):
                 q.run(args, cases, {}, {})
+
+    def test_retry_capped(self):
+        with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()):
+            source = Path(d) / "original"
+            args = argparse.Namespace(suite="gpqa", seed=2, port=8081, model_id="test",
+                                      max_tokens=16, effort="none", label="stock", prepare=False,
+                                      dry_run=False, out=source, resume=False, retry_capped=None)
+            cases = [("gpqa/diamond", str(i), "Q" + str(i), "B") for i in range(3)]
+            models = {"data": [{"id": "test"}]}
+
+            def reply(finish, answer):
+                return dict(model="test", choices=[dict(message=dict(content=answer), finish_reason=finish)],
+                            usage=dict(prompt_tokens=14, completion_tokens=16))
+
+            with patch.object(q, "request", side_effect=[models, reply("length", ""),
+                                                         reply("stop", "Answer: A"),
+                                                         reply("length", "Answer: B")]):
+                q.run(args, cases, {}, {})
+            args.out = Path(d) / "retry"
+            args.retry_capped = source
+            with self.assertRaisesRegex(ValueError, "higher"):
+                q.run(args, cases, {}, {})
+            args.max_tokens = 32
+            with self.assertRaisesRegex(ValueError, "same source plan"):
+                q.run(args, cases[::-1], {}, {})
+            with patch.object(q, "request", side_effect=[models, reply("stop", "Answer: B"),
+                                                         reply("length", "")]) as req:
+                q.run(args, cases, {}, {})
+                bodies = [call.args[1] for call in req.call_args_list[1:]]
+                self.assertEqual([b["messages"][0]["content"] for b in bodies], ["Q0", "Q2"])
+                self.assertTrue(all(b["max_tokens"] == 32 for b in bodies))
+            retry = json.loads((args.out / "summary.json").read_bytes())["retry"]
+            self.assertEqual((retry["original_full_credit"], retry["gained"], retry["lost"]), (1, 1, 1))
+            self.assertFalse((source / "row-000001.json").samefile(args.out / "row-000001.json"))
 
     def test_bad_server_responses(self):
         args = argparse.Namespace(seed=0, model_id="m", max_tokens=None, effort="medium")

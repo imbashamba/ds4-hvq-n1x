@@ -162,6 +162,10 @@ try {
         Invoke-Checked "$out/ds4.exe" @('--help')
         Invoke-Checked "$out/ds4-server.exe" @('--version')
         Invoke-Checked "$out/ds4-bench.exe" @('--help')
+        Invoke-Checked $clang ($cflags + @('-c', 'tests/test_ds41_loop.c', '-o', "$out/test_ds41_loop.obj"))
+        Invoke-Checked link.exe (@('/NOLOGO', '/OPT:REF', "/OUT:$out/test_ds41_loop.exe",
+                                   "$out/test_ds41_loop.obj") + $objects + $libdirs + $libs)
+        Invoke-Checked "$out/test_ds41_loop.exe" @()
         Invoke-Checked $nvcc ($gpuFlags + @('-c', 'tests/test_ds41_vq.cu', '-o', "$out/test_ds41_vq.obj"))
         Invoke-Checked link.exe (@('/NOLOGO', '/OPT:REF', "/OUT:$out/test_ds41_vq.exe",
                                    "$out/test_ds41_vq.obj") + $objects + $libdirs + $libs)
