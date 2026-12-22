@@ -4260,12 +4260,27 @@ fn meminfo_available() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+fn meminfo_available() -> u64 {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    // SAFETY: Win32 fills this structure synchronously after checking dwLength.
+    unsafe {
+        let mut info: MEMORYSTATUSEX = std::mem::zeroed();
+        info.dwLength = std::mem::size_of_val(&info) as u32;
+        if GlobalMemoryStatusEx(&mut info) != 0 {
+            info.ullAvailPhys
+        } else {
+            0
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn meminfo_available() -> u64 {
     meminfo_kb("MemAvailable:")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn meminfo_kb(prefix: &str) -> u64 {
     let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
         return 0;
