@@ -106,6 +106,8 @@ pub use bind::{
     DSPARK_MARKOV_RANK, DSPARK_N_LAYER, HOST_BIND_MISS,
 };
 pub use engram::{EngramError, EngramHash, EngramRow, EngramShard, EDIO_ALIGN};
+#[cfg(windows)]
+pub use file_at::identity as file_identity;
 pub use gguf::{GgufError, GgufFile};
 pub use identify::{dump_parse, identify_file, identify_gguf, Identified, IdentifyError};
 pub use iquest::{IQuestCache, IQuestPlan};
