@@ -148,16 +148,49 @@ fn digest(files: &Value, settings: &str) -> [u8; 32] {
     .into()
 }
 
-fn stamp(metadata: &fs::Metadata) -> Result<Value, String> {
-    #[cfg(unix)]
-    return Ok(json!({"device": metadata.dev(), "inode": metadata.ino(),
-        "bytes": metadata.len(), "mtime": [metadata.mtime(), metadata.mtime_nsec()],
-        "ctime": [metadata.ctime(), metadata.ctime_nsec()]}));
-    #[cfg(not(unix))]
-    {
-        let _ = metadata;
-        Err("local-file-stat-v1 requires Unix file identity".into())
-    }
+#[cfg(unix)]
+fn stamp_meta(metadata: &fs::Metadata) -> Value {
+    json!({
+        "device": metadata.dev(),
+        "inode": metadata.ino(),
+        "bytes": metadata.len(),
+        "mtime": [metadata.mtime(), metadata.mtime_nsec()],
+        "ctime": [metadata.ctime(), metadata.ctime_nsec()],
+    })
+}
+
+#[cfg(unix)]
+fn stamp_file(file: &fs::File) -> Result<Value, String> {
+    Ok(stamp_meta(&file.metadata().map_err(|e| e.to_string())?))
+}
+
+#[cfg(windows)]
+fn stamp_file(file: &fs::File) -> Result<Value, String> {
+    let [volume, index, bytes, mtime, ctime] =
+        ds4_core::file_identity(file).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "volume": volume,
+        "file_index": index,
+        "bytes": bytes,
+        "last_write_time": mtime,
+        "change_time": ctime,
+    }))
+}
+
+#[cfg(not(any(unix, windows)))]
+fn stamp_file(_file: &fs::File) -> Result<Value, String> {
+    Err("local-file-stat-v1 requires Unix or Windows file identity".into())
+}
+
+#[cfg(unix)]
+fn stamp_path(path: &Path) -> Result<Value, String> {
+    Ok(stamp_meta(&fs::metadata(path).map_err(|e| e.to_string())?))
+}
+
+#[cfg(not(unix))]
+fn stamp_path(path: &Path) -> Result<Value, String> {
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    stamp_file(&file)
 }
 
 fn snapshot(inputs: &[Input]) -> Result<Value, String> {
@@ -171,7 +204,7 @@ fn snapshot(inputs: &[Input]) -> Result<Value, String> {
             }
             Err(e) => return Err(format!("{}: {e}", input.path.display())),
         };
-        let before = stamp(&file.metadata().map_err(|e| e.to_string())?)?;
+        let before = stamp_file(&file)?;
         let path = input.path.canonicalize().map_err(|e| e.to_string())?;
         let hash = if input.contents {
             let mut bytes = Vec::new();
@@ -194,10 +227,8 @@ fn snapshot(inputs: &[Input]) -> Result<Value, String> {
         } else {
             None
         };
-        let after = stamp(&file.metadata().map_err(|e| e.to_string())?)?;
-        if before != after
-            || before != stamp(&fs::metadata(&input.path).map_err(|e| e.to_string())?)?
-        {
+        let after = stamp_file(&file)?;
+        if before != after || before != stamp_path(&input.path)? {
             return Err(format!(
                 "identity input changed while reading: {}",
                 path.display()

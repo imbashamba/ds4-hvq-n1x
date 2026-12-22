@@ -28,10 +28,10 @@ impl FileExt for std::fs::File {
     }
 }
 
-/// Stable identity for a disk-backed Engram shard, taken from its open handle.
+/// Stable local file identity taken from an open Windows handle.
 /// ChangeTime also distinguishes in-place edits that preserve LastWriteTime.
 #[cfg(windows)]
-pub(crate) fn identity(file: &std::fs::File) -> std::io::Result<[u64; 5]> {
+pub fn identity(file: &std::fs::File) -> std::io::Result<[u64; 5]> {
     use std::mem::{size_of_val, zeroed};
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
