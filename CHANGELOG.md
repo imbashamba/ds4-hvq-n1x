@@ -8,6 +8,24 @@ for exact provenance. Historical entries retain their original scope.
 
 ## Unreleased
 
+- Baekpica sped up NemoChonk-Flash Preview hVQ prefill again on GB10.
+  With three proposals the 64K incremental frontier rose from 1,239.86
+  to 1,542.16 tok/s and the 512K → 1M step from 978.55 to 1,109.67. In an
+  agent transcript, time to first token after 2–5K-token tool results
+  fell 16–19%. GDP layers convolve inside the recurrence, and the passes
+  that produce Q4_K inputs now write them as E4M3 or BF16.
+  [PR #182](https://github.com/Baekpica/ds4-dfm-rs/pull/182) · [Measurements](docs/evidence/campaigns/2026-12/nemochonk-optimization.md#prefill-passes-and-projection-inputs)
+
+- Baekpica sped up NemoChonk-Flash Preview hVQ prefill on GB10. With
+  three proposals, extending a 128K prompt to 256K rose from 247.40 to
+  1,189.65 tok/s and the 64K incremental frontier from 1,137.92 to
+  1,239.86 tok/s. A 1,047,552-token story prefilled at 1,066 tok/s
+  overall. Sparse layers keep 524,288 K/V rows and stage spilled rows
+  for wide appends. Frontier logits match the previous build wherever
+  it kept rows resident. Disk records now restore after a restart, and
+  a live rewind wins over a shallower record in every family.
+  [PR #181](https://github.com/Baekpica/ds4-dfm-rs/pull/181) · [Measurements](docs/evidence/campaigns/2026-12/nemochonk-optimization.md#long-context-prefill)
+
 - Baekpica added [NemoChonk-Flash Preview hVQ](docs/models/nemochonk-vq.md)
   to the CUDA hosts, including Pixtral, tool calls, two text banks and
   serial MTP. With three proposals the GB10 64K frontier measured

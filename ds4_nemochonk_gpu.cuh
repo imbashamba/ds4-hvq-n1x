@@ -200,7 +200,7 @@ extern "C" nemo_gpu_graph *ds4_gpu_nemochonk_create(uint32_t ctx, uint32_t cap, 
     g->fd = -1;
     g->ctx = ctx;
     g->cap = cap;
-    g->hot = std::min<uint32_t>(ctx, NEMO_HOT);
+    g->hot = nemo_hot_rows(ctx);
     const uint64_t cold = nemo_cold_bytes(ctx, cap);
 
     // K/V rows older than the ring live in a temporary file on disk.
@@ -249,7 +249,7 @@ extern "C" nemo_gpu_graph *ds4_gpu_nemochonk_create(uint32_t ctx, uint32_t cap, 
     } else {
         if (cold) {
             g->cold = ds4_gpu_tensor_alloc(cold);
-            g->host_cold = new (std::nothrow) uint8_t[cold];
+            g->host_cold = new (std::nothrow) uint8_t[nemo_cold_tile(cap)];
             g->host_selected = new (std::nothrow) uint32_t[(size_t)NEMO_ATT_ROWS * NEMO_TOPK];
         }
         g->work = ds4_gpu_tensor_alloc(nemo_work_bytes(cap));
@@ -349,9 +349,65 @@ static bool nemo_exact_lin(const nemo_run &r, const uint8_t *w, float *out, int 
     return true;
 }
 
+// Wide Q4_K rows of width k take E4M3 activations: one scale per row.
+// DS4_NEMOCHONK_RELU_FP8=0 keeps the squared-ReLU down inputs in FP16.
+static bool nemo_q4f8(const nemo_run &r, int k) {
+#ifdef DS4_CUDA_HAVE_MXF4
+    static const bool fp8 = !getenv("DS4_NEMOCHONK_EXACT") && !ax_env_off("DS4_NEMOCHONK_Q4F8") &&
+                            glmvq_q4f8_init() == cudaSuccess;
+    static const bool relu = !ax_env_off("DS4_NEMOCHONK_RELU_FP8");
+    return fp8 && r.q4p && r.n >= GLMVQ_Q4P_BN && (relu || (k != nemo::FFN && k != nemo::DENSE));
+#else
+    return false;
+#endif
+}
+
+// nemo_lin's E4M3 path, writing F32 or BF16 rows; `ready` holds x's E4M3 rows when a stream read wrote them.
+template <class OUT, class T = float>
+static bool nemo_lin8(const nemo_run &r, const uint8_t *const *w, OUT *const *out, const int *m, int count,
+                      const T *x, int k, const glmvq_q4f8_input *ready = nullptr) {
+#ifdef DS4_CUDA_HAVE_MXF4
+    const auto in = ready ? *ready : glmvq_q4f8_layout(r.v.q4p, r.n, k);
+    if (!ready && glmvq_q4f8_prepare(in, x, r.n, k, r.st) != cudaSuccess) { return false; }
+    for (int i = 0; i < count; i++) {
+        if (glmvq_q4f8_gemm(w[i], in, out[i], m[i], k, r.n, r.st) != cudaSuccess) { return false; }
+    }
+    return true;
+#else
+    return false;
+#endif
+}
+
+// nemo_lin's FP16 path. With T = act_row, both paths activate F32 rows as they prepare them.
+template <class OUT, class T>
+static bool nemo_lin16(const nemo_run &r, const uint8_t *const *w, OUT *const *out, const int *m, int count,
+                       const T *x, int k) {
+    const auto in = glmvq_q4p_layout(r.v.q4p, r.n, k);
+    if (glmvq_q4p_prepare(in, x, r.n, k, r.st) != cudaSuccess) { return false; }
+    for (int i = 0; i < count; i++) {
+        if (glmvq_q4p_gemm<OUT>(w[i], in, out[i], m[i], k, r.n, r.st) != cudaSuccess) { return false; }
+    }
+    return true;
+}
+
+// nemo_lin1's wide Q4_K path, for any input and F32 or BF16 output rows.
+template <class OUT, class T>
+static bool nemo_wide(const nemo_run &r, const uint8_t *w, OUT *out, int m, const T *x, int k,
+                      const glmvq_q4f8_input *ready = nullptr) {
+    return nemo_q4f8(r, k) ? nemo_lin8(r, &w, &out, &m, 1, x, k, ready) : nemo_lin16(r, &w, &out, &m, 1, x, k);
+}
+
+// Wide Q4_K products write BF16 rows where the reader rounds them to BF16 first: a mixer's or dense
+// FFN's update and the FFN rows act reads. DS4_NEMOCHONK_ROWS_BF16=0 keeps F32.
+static bool nemo_rows16(const nemo_run &r, uint32_t quant) {
+    static const bool on = !ax_env_off("DS4_NEMOCHONK_ROWS_BF16") && !ax_env_off("DS4_NEMOCHONK_STREAMS") &&
+                           !getenv("DS4_NEMOCHONK_EXACT");
+    return on && quant == NEMO_Q4_K && r.q4p && r.n >= GLMVQ_Q4P_BN;
+}
+
 // out[i] [n][m_i] = x [n][k] W_i^T for Q4_K or Q8_0 matrices sharing x.
 static bool nemo_lin(const nemo_run &r, const uint8_t *const *w, float *const *out, const int *m, int count,
-                     uint32_t quant, const float *x, int k) {
+                     uint32_t quant, const float *x, int k, const glmvq_q4f8_input *ready = nullptr) {
     const int n = (int)r.n;
     static const bool exact = getenv("DS4_NEMOCHONK_EXACT") != nullptr;
     if (exact && quant == NEMO_Q4_K) {
@@ -361,24 +417,7 @@ static bool nemo_lin(const nemo_run &r, const uint8_t *const *w, float *const *o
         return true;
     }
     if (quant == NEMO_Q4_K && r.q4p && n >= (int)GLMVQ_Q4P_BN) {
-#ifdef DS4_CUDA_HAVE_MXF4
-        // One E4M3 scale per row. Keep the squared-ReLU down inputs in FP16.
-        static const bool fp8 = !ax_env_off("DS4_NEMOCHONK_Q4F8") && glmvq_q4f8_init() == cudaSuccess;
-        if (fp8 && k != nemo::FFN && k != nemo::DENSE) {
-            const auto in = glmvq_q4f8_layout(r.v.q4p, n, k);
-            if (glmvq_q4f8_prepare(in, x, n, k, r.st) != cudaSuccess) { return false; }
-            for (int i = 0; i < count; i++) {
-                if (glmvq_q4f8_gemm(w[i], in, out[i], m[i], k, n, r.st) != cudaSuccess) { return false; }
-            }
-            return true;
-        }
-#endif
-        const auto in = glmvq_q4p_layout(r.v.q4p, n, k);
-        if (glmvq_q4p_prepare(in, x, n, k, r.st) != cudaSuccess) { return false; }
-        for (int i = 0; i < count; i++) {
-            if (glmvq_q4p_gemm<float>(w[i], in, out[i], m[i], k, n, r.st) != cudaSuccess) { return false; }
-        }
-        return true;
+        return nemo_q4f8(r, k) ? nemo_lin8(r, w, out, m, count, x, k, ready) : nemo_lin16(r, w, out, m, count, x, k);
     }
     const auto *weights = (const void *const *)w;
     if (n > 4) {
@@ -389,8 +428,34 @@ static bool nemo_lin(const nemo_run &r, const uint8_t *const *w, float *const *o
                                 : ds4_mmq_q8_0_dense_vec_many(weights, out, m, count, x, n, k, r.st));
 }
 
-static bool nemo_lin1(const nemo_run &r, const uint8_t *w, float *out, int m, uint32_t quant, const float *x, int k) {
-    return nemo_lin(r, &w, &out, &m, 1, quant, x, k);
+static bool nemo_lin1(const nemo_run &r, const uint8_t *w, float *out, int m, uint32_t quant, const float *x, int k,
+                      const glmvq_q4f8_input *ready = nullptr) {
+    return nemo_lin(r, &w, &out, &m, 1, quant, x, k, ready);
+}
+
+// Wide Q4_K FFN products activate their input rows as they prepare them.
+static bool nemo_fold(const nemo_run &r, uint32_t quant) {
+    static const bool fold = !ax_env_off("DS4_NEMOCHONK_FFN_ACT") && !getenv("DS4_NEMOCHONK_EXACT");
+    return fold && quant == NEMO_Q4_K && r.q4p && r.n >= GLMVQ_Q4P_BN;
+}
+
+// mid = x W^T: BF16 rows where nemo_act_lin activates them in preparation.
+static bool nemo_gate_lin(const nemo_run &r, const uint8_t *w, void *mid, int m, uint32_t quant, const float *x, int k,
+                          const glmvq_q4f8_input *ready) {
+    if (nemo_fold(r, quant) && nemo_rows16(r, quant)) { return nemo_wide(r, w, (nemo::bf *)mid, m, x, k, ready); }
+    return nemo_lin1(r, w, (float *)mid, m, quant, x, k, ready);
+}
+
+// out = act(mid) W^T. Wide Q4_K products activate rows as they prepare them; MMQ takes a pass first.
+template <class OUT>
+static bool nemo_act_lin(const nemo_run &r, const uint8_t *w, OUT *out, int m, uint32_t quant, void *mid, int k) {
+    if (nemo_fold(r, quant)) {
+        if (nemo_rows16(r, quant)) { return nemo_wide(r, w, out, m, (const nemo::act_bf *)mid, k); }
+        return nemo_wide(r, w, out, m, (const nemo::act_row *)mid, k);
+    }
+    nemo::act_rows<<<nemo_blocks((uint64_t)r.n * k), 256, 0, r.st>>>((float *)mid, (size_t)r.n * k);
+    if constexpr (std::is_same_v<OUT, float>) { return nemo_lin1(r, w, out, m, quant, (const float *)mid, k); }
+    return nemo_wide(r, w, out, m, (const float *)mid, k);
 }
 
 // out [n][m] (row stride ld) = xb [n][H] W^T for a BF16 matrix [m][H].
@@ -401,7 +466,23 @@ static bool nemo_bf_lin(const nemo_run &r, const uint8_t *w, float *out, int m, 
                                   CUBLAS_GEMM_DEFAULT_TENSOR_OP), "NemoChonk BF16 projection") != 0;
 }
 
-static bool nemo_gdp(const nemo_run &r, const nemo_gpu_layer &l, unsigned index) {
+// update = go(RMSNorm(o) * silu(gate)); wide E4M3 products take the rows as gdp_out8 writes them.
+static bool nemo_gdp_out(const nemo_run &r, const nemo_gpu_layer &l, float *o, const void *gate, nemo::proj_type type) {
+    using namespace nemo;
+    static const bool direct = !ax_env_off("DS4_NEMOCHONK_GDP_OUT8");
+    const bool b16 = nemo_rows16(r, NEMO_Q4_K);
+    if (direct && nemo_q4f8(r, GDP_O)) {
+        const glmvq_q4f8_input e8 = glmvq_q4f8_layout(r.v.q4p, r.n, GDP_O);
+        gdp_out8<<<r.n, ROW_THREADS, 0, r.st>>>(e8, o, gate, type, (const bf *)l.gn);
+        return b16 ? nemo_wide(r, l.go, (bf *)r.v.update, H, o, GDP_O, &e8)
+                   : nemo_lin1(r, l.go, (float *)r.v.update, H, NEMO_Q4_K, o, GDP_O, &e8);
+    }
+    gdp_out<<<nemo_blocks((uint64_t)r.n * GDP_HEADS * 32), 256, 0, r.st>>>(o, gate, type, (const bf *)l.gn, r.n);
+    return b16 ? nemo_wide(r, l.go, (bf *)r.v.update, H, o, GDP_O)
+               : nemo_lin1(r, l.go, (float *)r.v.update, H, NEMO_Q4_K, o, GDP_O);
+}
+
+static bool nemo_gdp(const nemo_run &r, const nemo_gpu_layer &l, unsigned index, const glmvq_q4f8_input *ready) {
     using namespace nemo;
     const size_t cap = r.g->cap;
     const unsigned n = r.n;
@@ -410,16 +491,27 @@ static bool nemo_gdp(const nemo_run &r, const nemo_gpu_layer &l, unsigned index)
     const uint8_t *const w[] = {l.gq, l.gk, l.gv, l.gg};
     float *const out[] = {yq, yk, yv, gate};
     const int m[] = {GDP_Q, GDP_KD, GDP_VD, GDP_O};
-    if (!nemo_lin(r, w, out, m, 4, NEMO_Q4_K, x, H) ||
+    static const bool half = !ax_env_off("DS4_NEMOCHONK_GDP_BF16");
+    const proj_type type = half && nemo_q4f8(r, H) ? PROJ_BF16 : PROJ_F32;
+    if (!(type == PROJ_BF16 ? nemo_lin8(r, w, (bf *const *)out, m, 4, x, H, ready)
+                            : nemo_lin(r, w, out, m, 4, NEMO_Q4_K, x, H, ready)) ||
         !nemo_bf_lin(r, l.gd, gates, GDP_HEADS, GDP_GATES, (const bf *)r.v.xb) ||
         !nemo_bf_lin(r, l.gb, gates + GDP_HEADS, GDP_HEADS * GDP_STEPS, GDP_GATES, (const bf *)r.v.xb)) {
         return false;
     }
     auto *state = (float *)r.g->gdp->ptr + (size_t)index * NEMO_GDP_FLOATS, *tail = state + GDP_HEADS * GDP_V * GDP_K;
-    const gdp_in in{{yq, yk, yv}, {(const bf *)l.cq, (const bf *)l.ck, (const bf *)l.cv}};
+    const gdp_in in{{yq, yk, yv}, {(const bf *)l.cq, (const bf *)l.ck, (const bf *)l.cv}, type};
     gdp_gates<<<nemo_blocks((uint64_t)n * GDP_GATES), 256, 0, r.st>>>(gates, (const bf *)l.ga, (const bf *)l.gt, n);
-    gdp_prep<<<nemo_blocks((uint64_t)n * GDP_BLOCKS * 32), 256, 0, r.st>>>(prep, in, tail, n);
     float *cuts = r.g->trial_n ? (float *)r.g->cuts->ptr + (size_t)index * NEMO_GDP_FLOATS : nullptr;
+    // A tile or more without verify cuts: convolution and recurrence in one kernel, before the tail moves.
+    static const bool fuse = !ax_env_off("DS4_NEMOCHONK_GDP_FUSE") &&
+        cudaFuncSetAttribute(gdp_fused, cudaFuncAttributeMaxDynamicSharedMemorySize, 2 * sizeof(gdp_tile)) == cudaSuccess;
+    if (fuse && n >= GDP_TILE && !cuts) {
+        gdp_fused<<<GDP_HEADS, GDP_FUSED_THREADS, 2 * sizeof(gdp_tile), r.st>>>(state, o, in, tail, gates, n);
+        gdp_tail<<<nemo_blocks(GDP_IN), 256, 0, r.st>>>(tail, in, n, nullptr);
+        return nemo_gdp_out(r, l, o, gate, type);
+    }
+    gdp_prep<<<nemo_blocks((uint64_t)n * GDP_BLOCKS * 32), 256, 0, r.st>>>(prep, in, tail, n);
     gdp_tail<<<nemo_blocks(GDP_IN), 256, 0, r.st>>>(tail, in, n, cuts ? cuts + GDP_O * GDP_K : nullptr);
     static const bool pair = !ax_env_off("DS4_NEMOCHONK_GDP_PAIR");
     if (pair && n >= 128 && !cuts) {
@@ -431,8 +523,7 @@ static bool nemo_gdp(const nemo_run &r, const nemo_gpu_layer &l, unsigned index)
     } else {
         gdp_step<false><<<dim3(GDP_HEADS, GDP_V / GDP_ROWS_PER_BLOCK), GDP_ROWS_PER_BLOCK * 32, 0, r.st>>>(state, o, prep, gates, n);
     }
-    gdp_out<<<nemo_blocks((uint64_t)n * GDP_HEADS * 32), 256, 0, r.st>>>(o, gate, (const bf *)l.gn, n);
-    return nemo_lin1(r, l.go, (float *)r.v.update, H, NEMO_Q4_K, o, GDP_O);
+    return nemo_gdp_out(r, l, o, gate, type);
 }
 
 // Rows the chunk pushes out of the ring go to the file first.
@@ -473,6 +564,64 @@ static bool nemo_cold_rows(const nemo_run &r, unsigned layer, const uint32_t *se
     return cudaMemcpy(g->cold->ptr, g->host_cold, slots * NEMO_KV, cudaMemcpyHostToDevice) == cudaSuccess;
 }
 
+/* A wide append's selections cover the whole spill (index scores have little
+ * recency bias: 26% of a 131K-262K append's rows were spilled ones), so one
+ * sequential read of the layer's spill replaces a file read per selected row. */
+static bool nemo_stage_cold(const nemo_run &r, unsigned layer, unsigned oldest) {
+    const nemo_gpu_graph *g = r.g;
+    const unsigned step = (unsigned)(nemo_cold_tile(g->cap) / NEMO_KV);
+    // Earlier kernels may still read the previous layer's rows.
+    if (cudaStreamSynchronize(r.st) != cudaSuccess) { return false; }
+    for (unsigned row = 0; row < oldest; row += step) {
+        const size_t bytes = (size_t)std::min(step, oldest - row) * NEMO_KV;
+        if (!nemo_file(g->fd, false, g->host_cold, bytes, nemo_file_at(g, layer, row)) ||
+            cudaMemcpy((uint8_t *)g->cold->ptr + (size_t)row * NEMO_KV, g->host_cold, bytes, cudaMemcpyHostToDevice) !=
+                cudaSuccess) { return false; }
+    }
+    return true;
+}
+
+/* A wide append's selections at a long context, without the score rows (see
+ * score_fp8). `done` is false when some row's floor kept too few or too many
+ * pairs: the caller then scores every tile in full. The pairs borrow the GDP
+ * rows and the sampled scores the experts' intermediate, both idle here. */
+static bool nemo_pick(const nemo_run &r, const uint8_t *keys, bool *done) {
+    using namespace nemo;
+    enum { HEAD = 64, PAIRS = NEMO_ROW_prep, SAMPLES = NEMO_ROW_mid8 };
+    static_assert(PICK_CAP * sizeof(uint2) <= PAIRS && HEAD + NEMO_MAX_CHUNK * 8 <= NEMO_SCORE_BYTES);
+    static const bool ready = cudaFuncSetAttribute(pick_select, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                   pick_bytes()) == cudaSuccess;
+    *done = false;
+    if (!ready) { return true; }
+    const size_t cap = r.g->cap;
+    const unsigned n = r.n, nkeys = r.pos + n, columns = (nkeys + PICK_STEP - 1) / PICK_STEP;
+    auto *failed = (uint32_t *)r.g->scores->ptr, *count = failed + HEAD / sizeof(uint32_t);
+    auto *floor = (float *)(count + cap);
+    auto *picked = (uint2 *)r.v.prep;
+    auto *sample = (float *)r.v.mid8;
+    const uint8_t *codes = r.v.icodes;
+    const auto *wq = (const float *)r.v.iwq;
+    const auto blocks = [](unsigned rows) { return (rows + SCORE_ROWS - 1) / SCORE_ROWS; };
+    if (cudaMemsetAsync(failed, 0, HEAD + cap * sizeof(uint32_t), r.st) != cudaSuccess) { return false; }
+
+    const unsigned fit = (unsigned)std::min<uint64_t>(n, cap * SAMPLES / ((uint64_t)columns * sizeof(float)));
+    for (unsigned a = 0; a < n; a += fit) {
+        const unsigned rows = std::min(fit, n - a);
+        score_fp8<SCORE_SAMPLE><<<dim3(blocks(rows), 1), SCORE_WARPS * 32, 0, r.st>>>(
+            {sample, columns, nullptr, nullptr, nullptr}, codes + (size_t)a * IDX_Q, wq + (size_t)a * IDX_HEADS, keys,
+            rows, r.pos + a, nkeys);
+        pick_floor<<<rows, 256, 0, r.st>>>(floor + a, sample, columns, columns);
+    }
+    score_fp8<SCORE_PICK><<<dim3(blocks(n), (nkeys + PICK_STRIPE - 1) / PICK_STRIPE), SCORE_WARPS * 32, 0, r.st>>>(
+        {nullptr, 0, floor, count, picked}, codes, wq, keys, n, r.pos, nkeys);
+    pick_select<<<n, PICK_THREADS, pick_bytes(), r.st>>>((uint32_t *)r.v.selected, failed, count, picked);
+    uint32_t flag = 1;
+    if (cudaStreamSynchronize(r.st) != cudaSuccess ||
+        cudaMemcpy(&flag, failed, sizeof(flag), cudaMemcpyDeviceToHost) != cudaSuccess) { return false; }
+    *done = !flag;
+    return cudaGetLastError() == cudaSuccess;
+}
+
 /* Attention over tiles of queries. While a tile's last position is below
  * TOPK its queries share the causal prefix (one K and V, masked softmax);
  * later tiles gather each query's index selection. */
@@ -489,6 +638,14 @@ static bool nemo_attend(const nemo_run &r, unsigned layer, const uint8_t *keys, 
     const float one = 1.f, zero = 0.f;
     const unsigned shared = std::min<unsigned>(r.pos + r.n, TOPK);
     const bool draft = layer == NEMO_DSA;
+    static const bool pick = !ax_env_off("DS4_NEMOCHONK_PICK");
+    bool picked = false;
+    if (pick && !draft && r.n >= NEMO_PICK_ROWS && r.pos >= NEMO_PICK_KEYS && !nemo_pick(r, keys, &picked)) {
+        return false;
+    }
+    // Narrow calls keep the per-tile gather and its row reads.
+    const bool staged = oldest && !draft && r.n >= NEMO_PICK_ROWS;
+    if (staged && !nemo_stage_cold(r, layer, oldest)) { return false; }
     if (draft && r.pos < TOPK) {
         draft_gather<<<nemo_blocks(shared * DSA_D / 8), 256, 0, r.st>>>(kt, vt, (const bf *)pool, nullptr, shared);
     } else if (r.pos < TOPK) { kv_expand<<<nemo_blocks((uint64_t)shared * 4 * 32), 256, 0, r.st>>>(kt, vt, pool, shared); }
@@ -511,23 +668,29 @@ static bool nemo_attend(const nemo_run &r, unsigned layer, const uint8_t *keys, 
 
         // Index scores and top-k, as many queries at a time as the score rows allow.
         const unsigned fit = std::max<uint64_t>(1, g->scores->bytes / ((uint64_t)(last + 1) * sizeof(float)));
-        for (unsigned sa = a; sa < a + count; sa += fit) {
+        for (unsigned sa = a; sa < a + count && !picked; sa += fit) {
             const unsigned rows = std::min(fit, a + count - sa), nkeys = r.pos + sa + rows;
             const unsigned gx = (rows + SCORE_ROWS - 1) / SCORE_ROWS, tiles = (nkeys + SCORE_KEYS - 1) / SCORE_KEYS;
             const unsigned gy = std::max(1u, std::min(tiles, 4u * (unsigned)g_cuda_sm_count / gx));
-            score_fp8<<<dim3(gx, gy), SCORE_WARPS * 32, 0, r.st>>>(scores, r.v.icodes + (size_t)sa * IDX_Q,
-                (const float *)r.v.iwq + (size_t)sa * IDX_HEADS, keys, rows, r.pos + sa, nkeys, nkeys);
+            score_fp8<SCORE_STORE><<<dim3(gx, gy), SCORE_WARPS * 32, 0, r.st>>>(
+                {scores, nkeys, nullptr, nullptr, nullptr}, r.v.icodes + (size_t)sa * IDX_Q,
+                (const float *)r.v.iwq + (size_t)sa * IDX_HEADS, keys, rows, r.pos + sa, nkeys);
             axk2_topk_kernel<TOPK><<<rows, AXK2_TOPK_THREADS, 0, r.st>>>(selected + (size_t)sa * TOPK, scores, nkeys,
                                                                        nkeys);
         }
         const uint32_t *chosen = selected + (size_t)a * TOPK;
         // Before the first eviction, a selected logical row is its physical slot.
         static const bool fused = !ax_env_off("DS4_NEMOCHONK_FLASH");
-        if (fused && !draft && !oldest && r.pos + a >= TOPK && count >= 32) {
+        if (fused && !draft && (!oldest || staged) && r.pos + a >= TOPK && (count >= 32 || staged)) {
             constexpr unsigned splits = 4;
             static_assert(DSA_HEADS * splits * (DSA_D + 2) * sizeof(float) <= NEMO_ATT_ROW);
             auto *tmp = (float *)g->att->ptr;
-            flash<<<dim3(splits, count), 128, 0, r.st>>>(tmp, pool, chosen, q, splits);
+            if (staged) {
+                flash<true><<<dim3(splits, count), 128, 0, r.st>>>(tmp, pool, chosen, q, splits,
+                                                                (const uint8_t *)g->cold->ptr, g->hot, oldest);
+            } else {
+                flash<false><<<dim3(splits, count), 128, 0, r.st>>>(tmp, pool, chosen, q, splits, nullptr, 0, 0);
+            }
             flash_merge<<<heads, DSA_D, 0, r.st>>>(out, tmp, splits);
             continue;
         }
@@ -572,7 +735,8 @@ static bool nemo_dsa_cache(const nemo_run &r, const nemo_gpu_layer &l, unsigned 
     return cudaGetLastError() == cudaSuccess;
 }
 
-static bool nemo_dsa(const nemo_run &r, const nemo_gpu_layer &l, unsigned index) {
+static bool nemo_dsa(const nemo_run &r, const nemo_gpu_layer &l, unsigned index,
+                     const glmvq_q4f8_input *ready = nullptr) {
     using namespace nemo;
     nemo_gpu_graph *g = r.g;
     const size_t cap = g->cap;
@@ -586,36 +750,45 @@ static bool nemo_dsa(const nemo_run &r, const nemo_gpu_layer &l, unsigned index)
     auto *keys = draft ? (uint8_t *)g->draft_keys->ptr : (uint8_t *)g->keys->ptr + (size_t)index * g->ctx * KEY_ROW;
     auto *pool = draft ? (uint8_t *)g->draft_kv->ptr : (uint8_t *)g->pool->ptr + (size_t)index * g->hot * KV_ROW;
 
-    if (!nemo_lin1(r, l.dq, q, DSA_Q, l.dq_type, x, H) || !nemo_dsa_cache(r, l, index, kv) ||
-        !nemo_bf_lin(r, l.iw, iw, IDX_HEADS, IDX_HEADS, xb)) { return false; }
-    bf_rows<<<nemo_blocks((uint64_t)n * DSA_Q), 256, 0, r.st>>>(qb, q, (size_t)n * DSA_Q);
+    // E4M3 products write the BF16 query rows themselves, rounded as bf_rows would.
+    static const bool half = !ax_env_off("DS4_NEMOCHONK_DSA_BF16");
+    const bool direct = half && l.dq_type == NEMO_Q4_K && nemo_q4f8(r, H);
+    const int rows = DSA_Q;
+    if (!(direct ? nemo_lin8(r, &l.dq, &qb, &rows, 1, x, H, ready) : nemo_lin1(r, l.dq, q, DSA_Q, l.dq_type, x, H, ready)) ||
+        !nemo_dsa_cache(r, l, index, kv) || !nemo_bf_lin(r, l.iw, iw, IDX_HEADS, IDX_HEADS, xb)) { return false; }
+    if (!direct) { bf_rows<<<nemo_blocks((uint64_t)n * DSA_Q), 256, 0, r.st>>>(qb, q, (size_t)n * DSA_Q); }
     layer_norm<<<n, 256, 0, r.st>>>(qin, x, (const bf *)l.qw, (const bf *)l.qb);
     if (!nemo_lin1(r, l.iq, iq, IDX_Q, NEMO_Q8_0, qin, H)) { return false; }
     index_query<<<nemo_blocks((uint64_t)n * IDX_HEADS * 32), 256, 0, r.st>>>(r.v.icodes, (float *)r.v.iwq, iq, iw, n);
-    return nemo_attend(r, index, keys, pool, qb, o) &&
-           nemo_lin1(r, l.dout, (float *)r.v.update, H, l.dq_type, o, DSA_Q);
+    if (!nemo_attend(r, index, keys, pool, qb, o)) { return false; }
+    return nemo_rows16(r, l.dq_type) ? nemo_wide(r, l.dout, (bf *)r.v.update, H, o, DSA_Q)
+                                     : nemo_lin1(r, l.dout, (float *)r.v.update, H, l.dq_type, o, DSA_Q);
 }
 
 // Router ids and weights and the experts' E4M3 input, from `sc` (F32) and `scb` (BF16).
-static bool nemo_route(const nemo_run &r, const nemo_gpu_layer &l, const float *sc, const nemo::bf *scb) {
+static bool nemo_route(const nemo_run &r, const nemo_gpu_layer &l, const float *sc, const nemo::bf *scb,
+                       const glmvq_q4f8_input *ready = nullptr) {
     using namespace nemo;
     const unsigned n = r.n;
     auto *logit = (float *)r.v.logit, *latent = (float *)r.v.latent;
     if (!nemo_bf_lin(r, l.gate, logit, EXPERTS, EXPERTS, scb)) { return false; }
     route<<<n, EXPERTS, 0, r.st>>>((int *)r.v.ids, (float *)r.v.weights, logit, (const float *)l.bias);
-    if (!nemo_lin1(r, l.down, latent, LATENT, l.down_type, sc, H)) { return false; }
+    if (!nemo_lin1(r, l.down, latent, LATENT, l.down_type, sc, H, ready)) { return false; }
     const uint64_t blocks = (uint64_t)n * LATENT / GLMVQ_MMA8_K;
     mw_quant<<<nemo_blocks(blocks * 32), 256, 0, r.st>>>(r.v.latent8, (float *)(r.v.latent8 + (size_t)r.g->cap * LATENT),
                                                          latent, blocks);
     return cudaGetLastError() == cudaSuccess;
 }
 
+// Routed experts into r.v.latent, or into up's E4M3 rows `up8`.
 template <bool RES>
-static bool nemo_experts(const nemo_run &r, const nemo_gpu_layer &l) {
+static bool nemo_experts(const nemo_run &r, const nemo_gpu_layer &l, const glmvq_q4f8_input *up8) {
     using namespace nemo;
     static const bool ready =
         cudaFuncSetAttribute(mw_kernel<GLMVQ_MMA_GATE, RES, mw_device_count>,
                              cudaFuncAttributeMaxDynamicSharedMemorySize, mw_bytes<RES>()) == cudaSuccess &&
+        cudaFuncSetAttribute(mw_kernel<GLMVQ_MMA_GATE, RES, mw_device_count, expert_act>,
+                             cudaFuncAttributeMaxDynamicSharedMemorySize, mw_act_bytes<RES>()) == cudaSuccess &&
         cudaFuncSetAttribute(mw_kernel<GLMVQ_MMA_DOWN, RES, mw_device_count>,
                              cudaFuncAttributeMaxDynamicSharedMemorySize, mw_bytes<RES>()) == cudaSuccess;
     if (!ready) { return false; }
@@ -629,35 +802,44 @@ static bool nemo_experts(const nemo_run &r, const nemo_gpu_layer &l) {
     const unsigned sms = g_cuda_sm_count;
 
     route_items<<<1, EXPERTS, 0, r.st>>>(items, capacity, count, tokens, inverse, (const int *)r.v.ids, l.expert, pairs);
-    mw_kernel<GLMVQ_MMA_GATE, RES, mw_device_count><<<sms, MW_THREADS, mw_bytes<RES>(), r.st>>>(
-        items, {count}, l.book, l.resbook, r.v.latent8, lscale, tokens, gate, nullptr, FFN, LATENT);
-    act_quant<<<nemo_blocks((uint64_t)pairs * (FFN / GLMVQ_MMA8_K) * 32), 256, 0, r.st>>>(r.v.mid8, mscale, gate, pairs);
+    static const bool fused = !ax_env_off("DS4_NEMOCHONK_ACT");
+    if (fused) {
+        mw_kernel<GLMVQ_MMA_GATE, RES, mw_device_count, expert_act><<<sms, MW_THREADS, mw_act_bytes<RES>(), r.st>>>(
+            items, {count}, l.book, l.resbook, r.v.latent8, lscale, tokens, nullptr, nullptr, FFN, LATENT, r.v.mid8,
+            mscale);
+    } else {
+        mw_kernel<GLMVQ_MMA_GATE, RES, mw_device_count><<<sms, MW_THREADS, mw_bytes<RES>(), r.st>>>(
+            items, {count}, l.book, l.resbook, r.v.latent8, lscale, tokens, gate, nullptr, FFN, LATENT);
+        act_quant<<<nemo_blocks((uint64_t)pairs * (FFN / GLMVQ_MMA8_K) * 32), 256, 0, r.st>>>(r.v.mid8, mscale, gate,
+                                                                                         pairs);
+    }
     mw_kernel<GLMVQ_MMA_DOWN, RES, mw_device_count><<<sms, MW_THREADS, mw_bytes<RES>(), r.st>>>(
         items + capacity, {count}, l.book, l.resbook, r.v.mid8, mscale, tokens, nullptr, down, LATENT, FFN);
-    routed_norm<<<r.n, 256, 0, r.st>>>((float *)r.v.latent, down, inverse, (const float *)r.v.weights, (const bf *)l.rn);
+    routed_norm<<<r.n, 256, 0, r.st>>>(up8 ? nullptr : (float *)r.v.latent, up8 ? *up8 : glmvq_q4f8_input{}, down,
+                                       inverse, (const float *)r.v.weights, (const bf *)l.rn);
     return cudaGetLastError() == cudaSuccess;
 }
 
-// update = up(norm(routed)) + shared(x); x is the MoE's normed input.
-static bool nemo_moe(const nemo_run &r, const nemo_gpu_layer &l) {
+// update + x = shared(x) + up(norm(routed)); x arrives as the MoE's normed input.
+static bool nemo_moe(const nemo_run &r, const nemo_gpu_layer &l, const glmvq_q4f8_input *ready = nullptr) {
     using namespace nemo;
-    const unsigned n = r.n;
-    auto *x = (float *)r.v.x, *mid = (float *)r.v.big, *update = (float *)r.v.update;
-    if (!nemo_lin1(r, l.s1, mid, FFN, l.down_type, x, H)) { return false; }
-    act_rows<<<nemo_blocks((uint64_t)n * FFN), 256, 0, r.st>>>(mid, (size_t)n * FFN);
-    if (!nemo_lin1(r, l.s2, update, H, l.down_type, mid, FFN) ||
-        !(l.resbook ? nemo_experts<true>(r, l) : nemo_experts<false>(r, l)) ||
-        !nemo_lin1(r, l.up, x, H, l.down_type, (const float *)r.v.latent, LATENT)) { return false; }
-    add_rows<<<nemo_blocks((uint64_t)n * H), 256, 0, r.st>>>(update, x, (size_t)n * H);
+    auto *x = (float *)r.v.x, *update = (float *)r.v.update;
+    // With the reads' E4M3 rows the routed norm writes up's too, once s2 is done with q4p.
+    const glmvq_q4f8_input up8 = glmvq_q4f8_layout(r.v.q4p, r.n, LATENT), *upr = ready ? &up8 : nullptr;
+    void *mid = r.v.big;
+    if (!nemo_gate_lin(r, l.s1, mid, FFN, l.down_type, x, H, ready)) { return false; }
+    if (!nemo_act_lin(r, l.s2, update, H, l.down_type, mid, FFN) ||
+        !(l.resbook ? nemo_experts<true>(r, l, upr) : nemo_experts<false>(r, l, upr)) ||
+        !nemo_lin1(r, l.up, x, H, l.down_type, (const float *)r.v.latent, LATENT, upr)) { return false; }
     return cudaGetLastError() == cudaSuccess;
 }
 
-static bool nemo_dense(const nemo_run &r, const nemo_gpu_layer &l) {
+static bool nemo_dense(const nemo_run &r, const nemo_gpu_layer &l, const glmvq_q4f8_input *ready) {
     using namespace nemo;
-    auto *mid = (float *)r.v.big;
-    if (!nemo_lin1(r, l.w1, mid, DENSE, NEMO_Q4_K, (const float *)r.v.x, H)) { return false; }
-    act_rows<<<nemo_blocks((uint64_t)r.n * DENSE), 256, 0, r.st>>>(mid, (size_t)r.n * DENSE);
-    return nemo_lin1(r, l.w2, (float *)r.v.update, H, NEMO_Q4_K, mid, DENSE);
+    void *mid = r.v.big;
+    if (!nemo_gate_lin(r, l.w1, mid, DENSE, NEMO_Q4_K, (const float *)r.v.x, H, ready)) { return false; }
+    if (nemo_rows16(r, NEMO_Q4_K)) { return nemo_act_lin(r, l.w2, (bf *)r.v.update, H, NEMO_Q4_K, mid, DENSE); }
+    return nemo_act_lin(r, l.w2, (float *)r.v.update, H, NEMO_Q4_K, mid, DENSE);
 }
 
 // glmvq_q4p folds each block's scales into FP16; MMQ stays when any trunk matrix leaves that range.
@@ -722,32 +904,79 @@ extern "C" bool ds4_gpu_nemochonk_rows(nemo_gpu_graph *g, const nemo_gpu_weights
     }
     embed<<<n, 256, 0, st>>>(streams, (const bf *)g->embed->ptr);
 
+    // Every write is followed by a read: it waits for that read and shares its pass (write_read).
+    static const bool fuse = !ax_env_off("DS4_NEMOCHONK_STREAMS");
+    struct {
+        const mix *keep, *gain;
+        const float *add;
+        proj_type rows;  // the update rows' type (nemo_rows16)
+    } wait{};
+    const auto write = [&](const mix &keep, const mix &gain, const float *add, proj_type rows = PROJ_F32) {
+        if (fuse) {
+            wait = {&keep, &gain, add, rows};
+            return;
+        }
+        if (add) { add_rows<<<nemo_blocks((uint64_t)n * H), 256, 0, st>>>(update, add, (size_t)n * H); }
+        write_streams<<<n, 256, 0, st>>>(streams, update, keep, gain);
+    };
+    const auto read = [&](const stream_read &a, const stream_read *b = nullptr) {
+        if (!wait.keep) {
+            read_norm<<<n, ROW_THREADS, 0, st>>>(streams, a);
+            if (b) { read_norm<<<n, ROW_THREADS, 0, st>>>(streams, *b); }
+            return;
+        }
+        const auto pass = [&](const auto *u) {
+            if (b) {
+                write_read<2><<<n, ROW_THREADS, 0, st>>>(streams, u, wait.add, *wait.keep, *wait.gain, {{a, *b}});
+            } else {
+                write_read<1><<<n, ROW_THREADS, 0, st>>>(streams, u, wait.add, *wait.keep, *wait.gain, {{a}});
+            }
+        };
+        if (wait.rows == PROJ_BF16) {
+            pass((const bf *)update);
+        } else {
+            pass((const float *)update);
+        }
+        wait = {};
+    };
+
+    /* Wide reads also write the E4M3 rows (glmvq_q4f8 input) of the trunk's
+     * Q4_K products of H columns: x's (mixer, FFN) and the shortcut's, in two
+     * q4p regions. F32 rows stay where a later pass reads them: DSA's index
+     * norm takes x. */
+    static const bool fp8_reads = !ax_env_off("DS4_NEMOCHONK_NORM_FP8");
+    const bool e8 = fp8_reads && nemo_q4f8(r, H);
+    const glmvq_q4f8_input none{}, ex = e8 ? glmvq_q4f8_layout(r.v.q4p, n, H) : none,
+        es = e8 ? glmvq_q4f8_layout((uint8_t *)r.v.q4p + (glmvq_q4f8_bytes(n, H) + 255) / 256 * 256, n, H) : none;
+    const glmvq_q4f8_input *rx = e8 ? &ex : nullptr, *rs = e8 ? &es : nullptr;
+    float *const fx = e8 ? nullptr : x;
+    const auto update_rows = [&](uint32_t quant) { return nemo_rows16(r, quant) ? PROJ_BF16 : PROJ_F32; };
+
     unsigned gdp = 0, dsa = 0;
     for (unsigned i = 0; i < NEMO_SUBLAYERS; i++) {
         const char kind = nemo_kind(i);
         const auto &l = w->layer[i];
         if (kind == 'E') { continue; }
         if (kind == '-') {
-            read_norm<<<n, 256, 0, st>>>(x, nullptr, streams, l.ffn_read, (const bf *)l.fn);
-            if (!nemo_dense(r, l)) { return false; }
-            write_streams<<<n, 256, 0, st>>>(streams, update, l.ffn_keep, l.ffn_gain);
+            read({fx, nullptr, l.ffn_read, (const bf *)l.fn, ex});
+            if (!nemo_dense(r, l, rx)) { return false; }
+            write(l.ffn_keep, l.ffn_gain, nullptr, update_rows(NEMO_Q4_K));
             continue;
         }
         const bool moe = nemo_has_moe(i);
-        read_norm<<<n, 256, 0, st>>>(x, xb, streams, l.read, (const bf *)l.an);
-        if (moe) {
-            // The shortcut reads the streams before the mixer writes them.
-            read_norm<<<n, 256, 0, st>>>(update, (bf *)r.v.big, streams, l.shortcut, (const bf *)l.sn);
-            if (!nemo_route(r, l, update, (const bf *)r.v.big)) { return false; }
-        }
-        if (!(kind == 'M' ? nemo_gdp(r, l, gdp++) : nemo_dsa(r, l, dsa++))) { return false; }
-        write_streams<<<n, 256, 0, st>>>(streams, update, l.keep, l.gain);
+        // The shortcut reads the streams before the mixer writes them.
+        const stream_read mixer{kind == 'M' ? fx : x, xb, l.read, (const bf *)l.an, ex};
+        const stream_read shortcut{e8 ? nullptr : update, (bf *)r.v.big, l.shortcut, (const bf *)l.sn, es};
+        read(mixer, moe ? &shortcut : nullptr);
+        if (moe && !nemo_route(r, l, update, (const bf *)r.v.big, rs)) { return false; }
+        if (!(kind == 'M' ? nemo_gdp(r, l, gdp++, rx) : nemo_dsa(r, l, dsa++, rx))) { return false; }
+        write(l.keep, l.gain, nullptr, update_rows(kind == 'M' ? NEMO_Q4_K : l.dq_type));
         if (!moe) { continue; }
-        read_norm<<<n, 256, 0, st>>>(x, nullptr, streams, l.ffn_read, (const bf *)l.fn);
-        if (!nemo_moe(r, l)) { return false; }
-        write_streams<<<n, 256, 0, st>>>(streams, update, l.ffn_keep, l.ffn_gain);
+        read({fx, nullptr, l.ffn_read, (const bf *)l.fn, ex});
+        if (!nemo_moe(r, l, rx)) { return false; }
+        write(l.ffn_keep, l.ffn_gain, x);
     }
-    read_norm<<<n, 256, 0, st>>>(x, nullptr, streams, w->readout, w->norm);
+    read({x, nullptr, w->readout, w->norm, none});
     if (logits || g->trial_n) {
         nemo_run last = r;
         last.n = g->trial_n ? n : 1;
