@@ -44,6 +44,8 @@ param(
     [ValidateRange(0.0, 1.0)]
     [double]$LoopCD = 0,
     [string]$LoopDir = "$PSScriptRoot/target/qfn-loop",
+    [string]$ListenHost = '127.0.0.1',
+    [string]$KvDiskDir,
     [string]$Python = 'python'
 )
 
@@ -52,7 +54,15 @@ $ErrorActionPreference = 'Stop'
 $stcExe = Join-Path $PSScriptRoot 'target/stc-test/ds4-stc.exe'
 $stcLog = Join-Path $PSScriptRoot 'target/stc-test/server.stderr.log'
 $port = 8081
-$url = "http://127.0.0.1:$port"
+function Get-EndpointUrl([string]$BindHost, [int]$Port) {
+    # Wildcard binds (0.0.0.0 / ::) are not connectable client targets on Windows.
+    $probe = if (!$BindHost -or $BindHost -eq '0.0.0.0') { '127.0.0.1' }
+             elseif ($BindHost -in @('::', '[::]')) { '[::1]' }
+             elseif ($BindHost -like '*:*' -and $BindHost -notmatch '^\[.*\]$') { "[$BindHost]" }
+             else { $BindHost }
+    return "http://${probe}:$Port"
+}
+$url = Get-EndpointUrl $ListenHost $port
 $stcResident = @(Get-Process -Name ds4-stc -ErrorAction SilentlyContinue)
 $nativeServer = Join-Path $PSScriptRoot 'target/n1x/ds4-server.exe'
 $pagerServer = Join-Path $PSScriptRoot 'target/n1x-pager/ds4-server.exe'
@@ -97,6 +107,34 @@ if ($ExpertPager) {
     $PagerLayers, $ReclaimMiB, $ReclaimLimitMiB = Resolve-HvqPagerBudget $GpuReserveMiB $PagerLayers $PSBoundParameters
     if ($Action -eq 'start' -and $env:DS41_N1X_STREAM_VQ -eq '1') {
         throw 'ExpertPager requires flat hVQ weights. Unset DS41_N1X_STREAM_VQ first.'
+    }
+}
+if ($PSBoundParameters.ContainsKey('ListenHost')) {
+    if ($Action -ne 'start' -or !($hvqProfile -or $Profile -eq 'qwen38fn-best')) {
+        throw 'Use -ListenHost with start -Profile ds41f or qwen38fn-best.'
+    }
+    if ([string]::IsNullOrWhiteSpace($ListenHost) -or $ListenHost -match '\s') {
+        throw 'ListenHost must be a non-empty hostname or IP address without whitespace.'
+    }
+    if ($ListenHost -match '^\[(.+)\]$') { $ListenHost = $Matches[1] }
+    $url = Get-EndpointUrl $ListenHost $port
+}
+if ($PSBoundParameters.ContainsKey('KvDiskDir')) {
+    if (!$hvqProfile -or $Action -ne 'start') {
+        throw 'Use -KvDiskDir with start -Profile ds41f-1214-hVQ.'
+    }
+    if ([string]::IsNullOrWhiteSpace($KvDiskDir)) {
+        throw 'KvDiskDir must be a non-empty directory path.'
+    }
+    if (Test-Path -LiteralPath $KvDiskDir -PathType Leaf) {
+        throw "KvDiskDir points to a file, not a directory: $KvDiskDir"
+    }
+    if ($LoopPasses -ne '1' -or $PSBoundParameters.ContainsKey('LoopDir')) {
+        throw 'Disk KV cannot be combined with layer replay (-LoopPasses or -LoopDir).'
+    }
+    $KvDiskDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($KvDiskDir).TrimEnd('\', '/')
+    if ($KvDiskDir -match '^[A-Za-z]:$') {
+        throw 'Point -KvDiskDir at a subdirectory, not a drive root.'
     }
 }
 $ggufServer = Join-Path $PSScriptRoot 'target/n1x/ds4-gguf-server.exe'
@@ -213,7 +251,16 @@ function Get-N1xOwners {
             if ($cmd -match '(?:^|\s)--native-(?:profile|one-shot)(?:\s|$)') { continue }
             $name = 'ds41f-1017'
         } else { continue }
-        [pscustomobject]@{ Profile=$name; ProcessId=$item.ProcessId; ExecutablePath=$item.ExecutablePath }
+        $boundHost = if ($cmd -match '(?:^|\s)--host\s+(?:"([^"]+)"|(\S+))') {
+            if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        } else { '127.0.0.1' }
+        $diskDir = if ($cmd -match '(?:^|\s)--kv-disk-dir\s+(?:"([^"]+)"|(\S+))') {
+            if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+        } else { $null }
+        [pscustomobject]@{
+            Profile=$name; ProcessId=$item.ProcessId; ExecutablePath=$item.ExecutablePath
+            ListenHost=$boundHost; KvDiskDir=$diskDir
+        }
     }
 }
 
@@ -280,6 +327,11 @@ if ($Action -eq 'status' -and !$owners.Count) {
     try { Assert-PortFree } catch { Write-Warning $_.Exception.Message }
 }
 if ($Profile -eq 'ds41f') { $Profile = 'ds41f-1214-hVQ' }
+$activeOwner = $owners | Where-Object { $_.Profile -eq $Profile } | Select-Object -First 1
+if ($activeOwner -and !$PSBoundParameters.ContainsKey('ListenHost')) {
+    $ListenHost = $activeOwner.ListenHost
+    $url = Get-EndpointUrl $ListenHost $port
+}
 $fixedStc = $Profile -eq 'ds41f-1214-2.19'
 $loopOptions = @('LoopPasses', 'LoopDir', 'LoopCD') | Where-Object { $PSBoundParameters.ContainsKey($_) }
 $isStc = $fixedStc -or $Profile -eq 'ds41f-1214'
@@ -538,6 +590,7 @@ switch ($Action) {
 .\ds4-n1x.ps1 doctor                       Check setup, memory and OpenCode without loading a model
 .\ds4-n1x.ps1 status                       Detect the running server or check a specific -Profile
 .\ds4-n1x.ps1 start                        Serve DeepSeek 1214 hVQ on localhost:8081
+.\ds4-n1x.ps1 start -ListenHost 0.0.0.0 -KvDiskDir C:\models\ds4-cache   Bind all interfaces with disk KV cache
 .\ds4-n1x.ps1 start -Profile qwen38fn-best -LoopPasses auto   Stock direct answers, two passes for thinking (one slot)
 .\ds4-n1x.ps1 start -Profile qwen38fn-best -LoopPasses 3   Fixed three passes with the T3 adapter
 .\ds4-n1x.ps1 stop                         Stop the active server in this checkout or specify -Profile
@@ -579,6 +632,8 @@ Set DS41_N1X_PACK_O=1 to save 77.25 MiB at 2,048 rows. Retrieval can be slower.
 Set DS41_N1X_ATTN_REUSE=1 for rapid large appends. Retains 512 MiB for five idle seconds and can slow short prompts.
 Idle verification workspace is released after 60 seconds. DS41_N1X_GRAPH_IDLE_SEC=0 disables the timer.
 Use -DSparkVerify 1 through 5 to pin hVQ verification width for comparisons. Zero selects automatic.
+Use -ListenHost <addr> with start -Profile ds41f or qwen38fn-best to bind a non-loopback address (default 127.0.0.1).
+Use -KvDiskDir <dir> with start -Profile ds41f to persist V4.1 KV checkpoints on disk (incompatible with -LoopPasses/-LoopDir).
 The 1214 STC profiles use CUDA, a single text sequence and embedded DSpark.
 Start and run default to high reasoning (75). Use -ReasoningEffort none, low, high, max or 1-100.
 An API reasoning_effort overrides the server default for one request.
@@ -638,8 +693,10 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
             Profile = $Profile
             ModelId = $modelId
             ServerPid = @($resident | Select-Object -ExpandProperty Id) -join ', '
+            ListenHost = $ListenHost
             Endpoint = "$url/v1"
             Ready = $ready
+            KvDiskDir = if ($activeOwner) { $activeOwner.KvDiskDir } else { $null }
             ServerLog = $log
             Executable = $executable
             Built = Test-Path -LiteralPath $executable -PathType Leaf
@@ -682,12 +739,13 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
         $resident = Get-ResidentServer
         if ($resident) {
             $launchOptions = @('Model','Context','Backend','MaxSeqs','MtpMode','DraftModel','MtpDraft',
-                               'DSparkVerify','ExpertPager','LoopPasses','LoopCD','LoopDir') + $pagerOptions
+                               'DSparkVerify','ExpertPager','LoopPasses','LoopCD','LoopDir','ListenHost','KvDiskDir') + $pagerOptions
             if ($launchOptions | Where-Object { $PSBoundParameters.ContainsKey($_) }) {
                 throw "Stop the running $Profile server before applying launch options."
             }
             if (Test-ProfileReady) {
                 Write-Host "$Profile is already ready (PID $($resident.Id))."
+                if ($ListenHost -ne '127.0.0.1') { Write-Host "Listening on ${ListenHost}:$port" }
                 Write-Host "Models: $url/v1/models"
                 Write-Host "OpenAI API base URL: $url/v1"
                 return
@@ -723,7 +781,8 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                 }
                 $launch.ArgumentList = @('--cuda', '-m', ('"{0}"' -f $shard), '--model-id', $modelId,
                     '--engram-dir', ('"{0}"' -f $engram), '--vision-gguf', ('"{0}"' -f $vision),
-                    '--port', $port, '--mtp-mode', $MtpMode.ToLowerInvariant(), '--mem-budget-mb', 110000, '--mem-floor-gb', 2)
+                    '--host', $ListenHost, '--port', $port, '--mtp-mode', $MtpMode.ToLowerInvariant(), '--mem-budget-mb', 110000, '--mem-floor-gb', 2)
+                if ($KvDiskDir) { $launch.ArgumentList += @('--kv-disk-dir', ('"{0}"' -f $KvDiskDir)) }
                 # The embedded drafter always proposes five. Only verification width varies.
                 if ($DSparkVerify -gt 0) { $launch.ArgumentList += @('--dspark-verify', $DSparkVerify) }
                 if ($trainedLoop) {
@@ -735,8 +794,9 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     Write-Host "hVQ ExpertPager ($PagerLayers layers). GPU reserve $GpuReserveMiB MiB, RAM reserve $RamReserveMiB MiB."
                     Write-Host "Initial offload $ReclaimMiB MiB of $ReclaimLimitMiB MiB total. Chat parking up to $ParkingLimitMiB MiB."
                 }
+                if ($KvDiskDir) { Write-Host "KV disk cache: $KvDiskDir" }
             } elseif ($qwen) {
-                $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--port', $port)
+                $launch.ArgumentList = @('--profile', $Profile, '-m', ('"{0}"' -f $shard), '--backend', $Backend, '--host', $ListenHost, '--port', $port)
                 if ($PSBoundParameters.ContainsKey('MtpMode')) { $launch.ArgumentList += @('--mtp-mode', $MtpMode.ToLowerInvariant()) }
                 if ($LoopPasses -like 'auto*') { $launch.ArgumentList += @('--max-seqs', 1) }
                 if ($PSBoundParameters.ContainsKey('Context')) { $launch.ArgumentList += @('--ctx', $Context) }
@@ -804,6 +864,7 @@ Run also accepts -MaxTokens (default 64) and -Context (default 512).
                     }
                     Write-Host ($marker | Select-Object -First 1)
                 }
+                if ($ListenHost -ne '127.0.0.1') { Write-Host "Listening on ${ListenHost}:$port" }
                 Write-Host "Ready. Models: $url/v1/models"
                 Write-Host "OpenAI API base URL: $url/v1"
                 return
